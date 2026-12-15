@@ -1,0 +1,162 @@
+# 文件结构设计
+
+状态：规划。本文出现的目录与代码文件在实现对应功能时创建；本次仅新增和更新设计文档。
+
+## 1. 顶层目录
+
+```text
+quant/
+├── README.md                 # 项目说明与文档入口
+├── pyproject.toml            # Python 项目、依赖与工具配置
+├── .gitignore                # 本地数据、运行结果与凭证的忽略规则
+├── .env.example              # 环境变量名称示例，不包含真实凭证
+├── configs/                  # 可提交、可复用的实验配置
+├── docs/                     # 架构、约定和人工撰写的研究结论
+├── src/ashare_quant/         # 可复用的业务代码
+├── notebooks/                # 临时探索与分析过程
+├── tests/                    # 按业务模块验证关键行为
+├── data/                     # 本地数据与快照
+└── runs/                     # 按实验运行归档的结果
+```
+
+先采用一个 Python 包，各模块随功能实现展开，不提前创建空文件。示意树省略包初始化文件。依赖工具确定后，将相应的锁文件提交到根目录。
+
+具体实施阶段、待办项及后续研究扩展文件见[开发 TODO](../TODO.md)。它沿用本文件的模块边界，将历史股票池安排在首次正式回测前，并在首个完整实验中交付基本报告。
+
+## 2. 配置与文档
+
+```text
+configs/
+├── data/
+│   └── daily.yaml            # 数据源、数据集、抓取范围
+├── universes/
+│   └── baseline.yaml         # 市场范围与股票池筛选条件
+├── strategies/
+│   └── baseline.yaml         # 策略名称、参数与调仓频率
+├── rules/
+│   └── <ruleset_id>.yaml      # 交易规则数值、生效区间与官方依据
+└── experiments/
+    └── baseline.yaml         # 组合上述配置，指定区间与数据快照
+
+docs/
+├── architecture.md           # 模块关系与执行流程
+├── file-structure.md         # 本文：文件放哪里、由谁负责
+├── data-contracts.md         # 字段、单位、时点与缺失值约定
+├── backtest-assumptions.md   # 成交、估值、费用等模拟假设
+└── research/                 # 人工整理的研究笔记与结论
+```
+
+配置使用相对项目根目录的明确引用，加载时校验字段和未知参数；暂不设计多层隐式继承。运行前解析引用，把实际生效的完整配置写入运行目录，避免后续修改配置影响旧实验的解释。
+
+交易规则的数据放在 `configs/rules/`；选择和执行规则的逻辑放在 `src/ashare_quant/rules/`。规则必须有生效区间，不能用一个当前规则文件覆盖全部历史。
+
+## 3. 业务代码
+
+```text
+src/ashare_quant/
+├── models.py                 # 跨模块交换的目标组合、订单、成交、账户快照
+├── cli.py                    # 命令行参数与入口
+├── data/
+│   ├── providers/            # 每个供应商一个适配文件，选定后创建
+│   ├── ingest.py             # 下载编排、增量获取、失败恢复
+│   ├── normalize.py          # 数据源字段映射、单位和类型转换
+│   ├── quality.py            # 主键、缺失、重复和异常检查
+│   ├── storage.py            # Parquet 写入与 DuckDB 查询
+│   ├── snapshots.py          # 不可变数据版本与文件清单
+│   └── view.py               # 按决策时点提供受控数据视图
+├── universe/
+│   └── selection.py          # 按历史时点筛选证券
+├── features/
+│   ├── pipeline.py           # 特征计算编排与缓存键
+│   └── price.py              # 价格与成交量类特征
+├── strategies/
+│   ├── base.py               # 策略输入、输出约定
+│   └── baseline.py           # 首个简单基线策略
+├── portfolio/
+│   ├── constraints.py        # 权重、集中度与现金预留
+│   └── orders.py             # 根据目标与实际账户生成差额订单
+├── rules/
+│   ├── registry.py           # 按证券属性与日期选择规则
+│   ├── trading.py            # 可卖数量、数量单位与价格限制
+│   └── fees.py               # 费用计算和舍入
+├── backtest/
+│   ├── engine.py             # 按交易日与事件顺序推进回测
+│   └── execution.py          # 成交模型、部分成交与拒绝原因
+├── accounting/
+│   ├── ledger.py             # 现金、持仓与可卖数量的唯一更新入口
+│   ├── corporate_actions.py  # 分红、送转等公司行动
+│   └── valuation.py          # 持仓估值与账户净值
+├── analytics/
+│   ├── metrics.py            # 收益、回撤、换手和基准比较
+│   └── report.py             # 图表与 HTML 报告
+└── experiments/
+    ├── config.py             # 配置加载、解析与校验
+    ├── runner.py             # 连接数据、策略与回测，管理运行状态
+    └── artifacts.py          # 运行清单、版本和结果归档
+```
+
+`models.py` 只放跨模块传递的结构与基本约束，模块内部类型就近定义。`data-contracts.md` 说明市场数据表结构，数据模块按约定转换并校验；不要把所有数据表都塞进 `models.py`。
+
+`cli.py` 只处理操作入口，业务逻辑位于对应模块。`experiments/runner.py` 管一次实验，`backtest/engine.py` 管一次回测内部的时间推进。Notebook 调用这些模块，可复用逻辑整理进 `src/`。
+
+依赖方向为：实验编排调用业务模块；策略依赖数据视图和公共模型；订单生成读取账户快照与规则；撮合返回成交和订单状态；记账更新账户；分析读取结果。策略不直接抓取数据或修改账户。
+
+## 4. 数据与运行产物
+
+```text
+data/
+├── raw/<provider>/<batch_id>/      # 原始响应、请求参数与抓取记录
+├── curated/<dataset>/<version>/   # 标准化后的不可变 Parquet 文件
+├── snapshots/<snapshot_id>/
+│   ├── manifest.json             # 文件引用、校验和、口径与覆盖范围
+│   └── quality.json              # 数据质量检查结果
+├── cache/                        # 可重建的特征等计算缓存
+└── catalog.duckdb                # 本地索引与元数据
+
+runs/<run_id>/
+├── manifest.json                 # 运行状态、版本、快照 ID、时间与异常
+├── config.resolved.yaml          # 实际生效的完整配置
+├── targets.parquet               # 策略目标仓位
+├── orders.parquet                # 委托及最终状态
+├── fills.parquet                 # 实际模拟成交与费用
+├── ledger.parquet                # 现金、持仓及公司行动流水
+├── positions.parquet             # 每日实际持仓
+├── equity.parquet                # 每日现金、市值与净值
+├── metrics.json                  # 绩效指标
+├── report.html                   # 可查看的实验报告
+└── run.log                       # 运行日志
+```
+
+`snapshot_id` 固定一次研究读到哪些市场数据；`run_id` 标识使用这些数据做的某一次实验。多个实验可以共享快照，每次实验单独留档。
+
+`data/cache/` 的缓存键包含数据快照、特征参数与实现版本，缓存不能成为唯一的数据来源。原始数据和被快照引用的文件需要保留，删除缓存后仍应能重跑。
+
+`orders.parquet` 保存订单最终状态，状态转换和成交事件记录在日志及成交表；后续如需完整的结构化订单事件追踪，再增加事件表。运行失败时允许只产生部分结果，但 `manifest.json` 必须明确失败状态，不能把未完成的运行当作有效报告。
+
+## 5. 研究与验证文件
+
+```text
+notebooks/
+└── 001-data-overview.ipynb    # 编号加主题，方便阅读顺序
+
+tests/
+├── fixtures/                 # 小型合成数据，无需在线下载
+├── data/                     # 字段、质量、快照和可用时间
+├── strategies/               # 信号输入、目标权重与空组合行为
+├── portfolio/                # 差额订单与组合约束
+├── rules/                    # 生效日期、板块差异与费用
+├── backtest/                 # 事件顺序与成交边界
+├── accounting/               # 账本、公司行动与净值关系
+└── integration/              # 完整实验的可重复运行
+```
+
+运行生成的图表和报告统一放在 `runs/`；人工撰写、值得长期保留的研究结论放在 `docs/research/`，并引用对应的运行 ID。这样不另设职责重复的顶层 `reports/`。
+
+## 6. 命名和版本管理
+
+- Python 模块使用 `snake_case`，按业务职责命名；暂不设通用的 `utils/`、`common/` 或 `services/` 目录。
+- 配置文件按用途命名，新增具体策略时再添加相应配置和实现。
+- `run_id` 可使用 UTC 时间戳加随机短 ID，避免重复；目录中不编码全部策略参数，参数保存在清单里。
+- 代码、文档、配置、依赖锁文件和小型合成样本进入版本库。
+- 本地 `data/`、`runs/`、真实 `.env`、Notebook 检查点和临时文件由未来的 `.gitignore` 忽略。
+- 真实数据路径、缓存和运行产物由程序创建；设计阶段只维护本文与架构文档。
