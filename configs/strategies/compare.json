@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "cases": {
+    "mom20": {
+      "portfolio": { "universe": "csi300", "exposure": 0.95, "interval": 20 },
+      "strategies": [
+        { "name": "momentum", "weight": 1, "count": 10, "params": { "lookback": 20 } }
+      ]
+    },
+    "ma5_20": {
+      "portfolio": { "universe": "csi300", "exposure": 0.95, "interval": 20 },
+      "strategies": [
+        { "name": "double_ma", "weight": 1, "count": 10, "params": { "fast": 5, "slow": 20 } }
+      ]
+    },
+    "mix60_40": {
+      "portfolio": { "universe": "csi300", "exposure": 0.95, "interval": 20 },
+      "strategies": [
+        { "name": "momentum", "weight": 0.6, "count": 10, "params": { "lookback": 20 } },
+        { "name": "double_ma", "weight": 0.4, "count": 10, "params": { "fast": 5, "slow": 20 } }
+      ]
+    }
+  }
+}

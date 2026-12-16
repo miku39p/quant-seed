@@ -13,15 +13,109 @@
 
 ## 当前状态
 
-项目刚开始，目前尚未确定具体策略、数据源或技术栈。README 先作为项目约定和规划入口；后续实现时应根据实际选择更新本文档。
+使用 Python 3.11 和 Qlib 对[本地日频数据](https://github.com/chenditc/investment_data/releases/tag/2026-12-14)进行单策略、组合和多方案回测。开发环境以 editable 模式加载 `refs/qlib` 子模块。发布环境安装从该子模块指定提交编译的 wheel。
 
-已有一份[架构设计草案](docs/architecture.md)，提出从本地 Python 模块化项目起步，说明数据时点、策略接口、回测与记账边界，以及分阶段实现计划。方案尚未落地，具体选型待确认。
+## 快速运行
 
-[文件结构设计](docs/file-structure.md)进一步约定目录、模块文件、配置和运行结果的归属；其中列出的代码文件尚未创建。
+准备好下方数据后，从项目根目录运行。首次安装需要 Git、uv、网络、C++ 编译器和 Python 3.11 开发头文件。
+
+```bash
+git submodule update --init refs/qlib
+uv sync --locked
+uv run quant-seed backtest --config configs/strategies/momentum.json --start 2023-01-01 --end 2026-12-14
+```
+
+回测统一使用 `backtest`。必填项是配置文件、开始日期和结束日期。可选的 `--data` 默认为 `data/qlib/2026-12-14`，`--cash` 默认为每个账户 100 万元。股票池、仓位、调仓周期和信号参数写在 JSON 中。
+
+```bash
+uv run quant-seed backtest --config configs/strategies/compare.json --start 2025-01-01 --end 2025-12-31 --cash 1000000 --data data/qlib/2026-12-14
+```
+
+| [配置文件](configs/strategies/) | 回测内容 |
+| --- | --- |
+| `momentum.json` | 20 日动量 |
+| `reversal.json` | 10 日反转 |
+| `double_ma.json` | 5 日和 20 日双均线强度 |
+| `combined.json` | 一个账户内合并 60% 动量和 40% 双均线强度 |
+| `compare.json` | 分别回测动量、双均线强度和两者的组合 |
+| `compare_universes.json` | 在沪深 300、中证 500 对比同一动量策略 |
+
+每次运行输出到 `runs/<运行编号>/`，原始配置为 `input.json`，实际生效的参数和版本为 `config.json`，执行状态为 `manifest.json`。各方案的报告在 `cases/<方案键>/report.html`。多个方案全部成功后，打开根目录的 `comparison.html` 可叠加对比净值、回撤和分年表现，数据见 `comparison.csv`、`equity.csv`。离线查看时请保留目录结构。
+
+修改 `refs/qlib/qlib/` 下的 Python 文件后，重新运行回测即可生效。修改 Cython 扩展后需要[重新编译](docs/references/qlib.md#本地开发)。
+
+## 清理历史回测
+
+在项目根目录运行 `uv run quant-seed clean --dry-run`，预览待删除的目录和预计释放空间。确认后，运行 `uv run quant-seed clean` 会永久删除符合条件的整个回测目录。可在两条命令中加上 `--days 14`，只为本次操作指定保留天数。
+
+默认规则见 [configs/runtime.json](configs/runtime.json)。
+
+- `days: 7` 只清理启动至今超过 7 天的回测，按运行编号里的 UTC 时间计算。
+- `keep_latest: 5` 始终保留最近 5 次已结束的回测。要长期保留某次结果，在对应的 `runs/<运行编号>/` 下新建空文件 `.keep`。
+- `auto_clean: false` 默认只手动清理。改为 `true` 后，每次回测通过配置和数据准备阶段时自动清理一次。没有回测时不会触发，也无需后台任务。
+
+手动和自动清理都只处理能核对运行编号、方案和结束状态的目录，包括已结束但有失败的回测。运行中、缺少状态文件的旧目录和状态异常的目录会跳过。
+
+## 新增策略
+
+| 策略名 | 排名分数 |
+| --- | --- |
+| `momentum` | 回看期内的涨幅 |
+| `reversal` | 回看期内涨幅的相反数 |
+| `double_ma` | 短均线除以长均线再减一，要求长窗口内收盘价齐全。按强度排序，不要求发生金叉 |
+
+新增等权选股策略时，在 [strategies](src/ashare_quant/strategies/) 下复制 `momentum.py` 并改名为 `my_signal.py`，在配置的 `strategies` 中填写 `"name": "my_signal"`。文件名采用 Python 标识符，以下划线开头的辅助模块会被忽略。
+
+1. 保留 `class Strategy(EqualWeightStrategy)`，设置 `title` 和报告中的 `description(args)`。
+2. 用 `fields(args)` 声明额外的 Qlib 表达式。框架提供 `close`，选股只能引用信号日及之前的数据。
+3. 在 `score(sample, args)` 返回以股票代码为索引的分数序列。分数越大越优先，缺失或非有限分数会被剔除。并列时按代码排序。
+4. 默认继承正整数参数 `lookback`。要换参数与预热期，参考 [double_ma.py](src/ashare_quant/strategies/double_ma.py) 的 `parameters` 和 `history`。
+5. 运行时自动发现策略。用 `uv run python -m ashare_quant.config > docs/config/config.schema.json` 同步编辑器 Schema。
+
+三种策略共用调仓、成交、账户和报告流程。改变权重或下单规则时，需相应扩展 [交易逻辑](src/ashare_quant/portfolio.py)。开发环境下执行 `uv run --frozen python -m unittest discover -s tests -v` 可运行无需行情的测试。
+
+## 构建发布包
+
+开发环境执行 `uv run --frozen python scripts/build_release.py`。将生成的 `dist/quant-seed-版本-提交号/` 整个目录复制到兼容的目标机器。请使用该脚本构建正式版本，普通 `uv build` 不会为主程序锁定定制 Qlib。详见[发布安装与验证](docs/references/qlib.md#发布安装与验证)。
+
+## 沪深 300 动量基线
+
+1. 快速运行示例从 2023 年首个交易日开始，每 20 个交易日调仓一次，结束于 2026-12-14。按前一交易日的沪深 300 成分选股，首次调仓使用区间前的数据预热。
+2. 用信号日的 Qlib 收盘价除以 20 个交易日前的收盘价再减一。排除两端缺价或非正的证券，取涨幅最高的 10 只，同分按代码排序。有效候选不足时中止。
+3. 以账户总值的 95% 等权分配，按信号日收盘价算出目标数量，与实际持仓相减。下个交易日开盘按 Qlib 调整价格模拟先卖后买，买单按排名依次执行。未成交部分到期，下一次调仓重新计算。
+4. 买卖费率分别假设为 0.05% 和 0.15%，每笔最低 5 元。按 100 股交易单位近似取整。开盘较前收上涨至少 9.5% 限买，下跌至少 9.5% 限卖。开盘价、前收或因子缺失时跳过。Qlib 以缺失收盘价作为停牌代理，缺价持仓沿用上次估值。
+5. 以期初现金为净值基准，期末按持仓市值结算，保留未平仓头寸。基准使用数据包内 SH000300 的收盘价变化。策略与指数的分红口径可能不同。
+
+这些参数用于检验研究流程。当前模拟简化了不同板块的历史交易限制，未独立处理公司行动、退市清算、滑点或成交容量。详见[样本覆盖初查](docs/data-source-evaluation.md)。
+
+| CSV 文件 | 内容 |
+| --- | --- |
+| `targets.csv` | 合并后的目标证券、前收参考价和目标权重 |
+| `contributions.csv` | 合并前各策略的数组下标、名称、排名、分数和权重贡献 |
+| `orders.csv`、`fills.csv` | 全部委托与有成交的委托。带 `_adj` 的列为 Qlib 调整单位。因取整或余额不足而缩量的委托标记为 `reduced` |
+| `positions.csv` | 每日真实模拟持仓、调整价格、市值和权重 |
+| `equity.csv`、`yearly.csv` | 每日账户和分年区间收益。每日 `return` 为费用前收益率，`cost` 为当日费用率，`nav` 已扣费 |
+
+## 本地数据
+
+- Qlib 数据根目录（`provider_uri`）为 `data/qlib/2026-12-14/`，包含 `calendars/`、`instruments/` 和 `features/`。
+- [原始压缩包](https://github.com/chenditc/investment_data/releases/download/2026-12-14/qlib_bin.tar.gz)保存在 `data/raw/investment_data/2026-12-14/qlib_bin.tar.gz`。解压到上述根目录时去掉外层 `qlib_bin/`。
+- SHA-256 为 `3c69aa49f12f63ec58045e073d2cf14ed6ee7eb42745e21b10cef03c2db20ac3`，与 GitHub 发布记录一致。
+- 日历覆盖 2000-01-04 至 2026-12-14，共 6,530 个交易日。`all.txt` 收录 6,182 个标的代码，各标的起止日期不同。价格复权口径、历史状态与公司行动覆盖仍待评估。
+
+`data/` 由 Git 忽略。在新环境中使用时需单独下载数据。
+
+## 项目文档
+
+[策略配置 v1](docs/config/README.md)说明如何用同一格式描述单策略、组合与多方案对比。
+
+[架构设计草案](docs/architecture.md)记录原始方案及评审。当前基线复用 Qlib 的数据、交易执行、账户和持仓模块。
+
+[文件结构设计](docs/file-structure.md)列出长期规划。当前实现主要在 [策略](src/ashare_quant/strategies/)、[回测入口](src/ashare_quant/cli.py) 和 [报告](src/ashare_quant/report.py)。
 
 [开发 TODO](TODO.md)列出分阶段的模块、文件职责、依赖关系与验收条件，结合架构评审和复核意见安排实施顺序。
 
-[Qlib 参考笔记](docs/references/qlib.md)记录本地参考源码 `refs/qlib/` 的检出方式、版本、阅读路径和复用评估事项。
+[Qlib 开发笔记](docs/references/qlib.md)记录源码版本、本地开发方式、阅读路径和待验证事项。
 
 ## 建议的研究流程
 
@@ -43,27 +137,18 @@
 
 这些只是候选方向，不代表项目已经选定其中任何一种。
 
-## 初始技术路线（待定）
-
-可先采用 Python 作为研究语言，围绕以下模块逐步搭建：
-
-- 数据获取与本地存储
-- 数据清洗和特征计算
-- 信号研究
-- 组合与回测
-- 绩效分析和可视化
-- 实验记录与配置管理
-
-数据源、存储格式、回测框架及依赖版本尚未确定。选择时应优先考虑数据授权与使用条款、历史数据质量、复权和存续偏差处理，以及工具的可维护性。
-
 ## 项目结构（规划）
 
 ```text
 .
-├── configs/       # 数据、策略、规则与实验配置
+├── configs/       # 项目配置
+│   └── strategies/ # 单策略、组合与对比配置
 ├── docs/          # 设计文档与研究结论
 ├── data/          # 本地数据（通常不提交到版本库）
 ├── notebooks/     # 探索性分析
+├── refs/qlib/     # Qlib 源码子模块
+├── scripts/       # 构建发布包
+├── dist/          # 本地构建产物，Git 忽略
 ├── src/ashare_quant/ # 可复用的研究与回测代码
 ├── tests/         # 数据处理和策略逻辑测试
 ├── runs/          # 每次实验的结果、图表和报告
@@ -71,10 +156,6 @@
 ```
 
 目录可以随着项目实际发展调整。原始数据、账户凭证和其他敏感信息不应提交到版本库。
-
-## 开始使用
-
-目前尚未提供可运行代码或依赖清单。待确定技术栈并完成首个研究模块后，将在此补充安装、配置和运行说明。
 
 ## 研究记录建议
 

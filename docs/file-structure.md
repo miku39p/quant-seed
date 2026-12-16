@@ -1,6 +1,6 @@
 # 文件结构设计
 
-状态：规划。本文出现的目录与代码文件在实现对应功能时创建；本次仅新增和更新设计文档。
+本文为长期规划。当前版本由 `cli.py` 编排实验，`config.py` 校验输入，`backtest.py` 读取行情并运行 Qlib，`portfolio.py` 合并目标并记录订单，`report.py` 生成独立报告和对比报告。策略目录下已有动量、反转和双均线强度三个示例。Qlib 提供交易执行与账户管理，`scripts/build_release.py` 构建主程序和 Qlib 安装包。实际运行方法和产物见 [README](../README.md#快速运行)。
 
 ## 1. 顶层目录
 
@@ -25,18 +25,24 @@ quant/
 
 ## 2. 配置与文档
 
+[策略配置 v1](config/README.md)统一使用 JSON 描述一个或多个独立方案。数据路径、起止日期和资金由回测命令传入。下方数据、股票池和规则目录保留为长期规划。
+
 ```text
 configs/
+├── runtime.json              # 本地回测结果的保留期限、保留数量与自动清理开关
 ├── data/
 │   └── daily.yaml            # 数据源、数据集、抓取范围
 ├── universes/
 │   └── baseline.yaml         # 市场范围与股票池筛选条件
 ├── strategies/
-│   └── baseline.yaml         # 策略名称、参数与调仓频率
-├── rules/
-│   └── <ruleset_id>.yaml      # 交易规则数值、生效区间与官方依据
-└── experiments/
-    └── baseline.yaml         # 组合上述配置，指定区间与数据快照
+│   ├── momentum.json          # 动量策略
+│   ├── reversal.json          # 反转策略
+│   ├── double_ma.json         # 双均线强度策略
+│   ├── combined.json          # 组合策略
+│   ├── compare.json           # 多方案对比
+│   └── compare_universes.json # 跨股票池对比
+└── rules/
+    └── <ruleset_id>.yaml     # 交易规则数值、生效区间与官方依据
 
 docs/
 ├── architecture.md           # 模块关系与执行流程
@@ -46,7 +52,7 @@ docs/
 └── research/                 # 人工整理的研究笔记与结论
 ```
 
-配置使用相对项目根目录的明确引用，加载时校验字段和未知参数；暂不设计多层隐式继承。运行前解析引用，把实际生效的完整配置写入运行目录，避免后续修改配置影响旧实验的解释。
+运行命令中的相对路径从工作目录解析。加载时校验字段和未知参数，归档原始输入和实际生效配置。
 
 交易规则的数据放在 `configs/rules/`；选择和执行规则的逻辑放在 `src/ashare_quant/rules/`。规则必须有生效区间，不能用一个当前规则文件覆盖全部历史。
 
@@ -56,6 +62,7 @@ docs/
 src/ashare_quant/
 ├── models.py                 # 跨模块交换的目标组合、订单、成交、账户快照
 ├── cli.py                    # 命令行参数与入口
+├── cleanup.py                # 识别已结束的回测，预览或清理过期结果
 ├── data/
 │   ├── providers/            # 每个供应商一个适配文件，选定后创建
 │   ├── ingest.py             # 下载编排、增量获取、失败恢复
@@ -115,7 +122,8 @@ data/
 
 runs/<run_id>/
 ├── manifest.json                 # 运行状态、版本、快照 ID、时间与异常
-├── config.resolved.yaml          # 实际生效的完整配置
+├── input.json                    # 配置模式下的原始策略输入
+├── config.json                   # 实际生效的完整配置
 ├── targets.parquet               # 策略目标仓位
 ├── orders.parquet                # 委托及最终状态
 ├── fills.parquet                 # 实际模拟成交与费用

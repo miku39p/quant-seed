@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "cases": {
+    "mom20": {
+      "portfolio": { "universe": "csi300", "exposure": 0.95, "interval": 20 },
+      "strategies": [
+        { "name": "momentum", "weight": 1, "count": 10, "params": { "lookback": 20 } }
+      ]
+    }
+  }
+}

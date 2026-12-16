@@ -1,0 +1,7 @@
+{
+  "cleanup": {
+    "auto_clean": false,
+    "days": 7,
+    "keep_latest": 5
+  }
+}

@@ -1,2 +1,13 @@
-# 本地检出的第三方参考源码
-/refs/qlib/
+# 本地行情、数据快照与下载缓存
+/data/
+
+# 本地环境和回测结果
+/.venv/
+/runs/
+/mlruns/
+__pycache__/
+*.egg-info/
+.env
+
+# 本地发布包
+/dist/

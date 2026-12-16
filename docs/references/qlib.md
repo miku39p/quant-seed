@@ -1,16 +1,16 @@
-# Qlib 参考笔记
+# Qlib 开发笔记
 
-查阅日期为 2026-12-15。本笔记基于公开仓库与官方文档的初步阅读，尚未安装、运行或完成源码级验证。查阅的 GitHub `main` 分支和 `latest` 文档会变化，实际试用时应固定版本，并记录对应文档。
+2026-12-16 更新。[本地开发](../../README.md#快速运行)直接使用 `refs/qlib` 中的 Qlib 源码，发布时从同一个子模块构建 wheel。初始基线取自上游 `main` 的 [8a1650373148](https://github.com/microsoft/qlib/tree/8a165037314818e6d6b93dc165841e5582063a74)，本地开发版本为 `0.9.9.dev1`。
 
 ## 1. 在本项目中的用途
 
-[Microsoft Qlib](https://github.com/microsoft/qlib) 是面向 AI 量化研究的平台，其介绍覆盖数据处理、模型、策略、回测和分析。现阶段将它列为架构参考和组件复用候选，具体接入范围待评估。
+[Microsoft Qlib](https://github.com/microsoft/qlib) 提供数据接口、历史股票池、交易日历、策略基类、模拟执行与账户管理。本项目用 `BaseStrategy` 生成按前收定量的订单，继承 `Exchange` 适配开盘跳空限制，用 `backtest_daily` 运行回测。实验记录先写入本地目录。
 
 本项目以单机、日频、只做多的简单基线起步。是否采用模型训练、自动化研究等功能，由实际研究问题决定。
 
 ### 本地阅读源码
 
-从项目根目录进入 `refs/qlib/` 即可阅读源码。该目录是独立的浅克隆，首次检出的是 `main` 分支的 [8a1650373148](https://github.com/microsoft/qlib/tree/8a165037314818e6d6b93dc165841e5582063a74)。项目根目录的 `.gitignore` 已列入该路径。Qlib 暂未作为运行依赖。
+项目通过 Git 子模块记录 Qlib 的具体提交。上游 `main` 有更新时，已有实验环境不会自动跟进。
 
 | 想了解的内容 | 相对 `refs/qlib/` 的路径 |
 | --- | --- |
@@ -20,18 +20,44 @@
 | 执行、交易约束与账户 | `qlib/backtest/executor.py`、`exchange.py`、`account.py`（同目录） |
 | 实验记录 | `qlib/workflow/recorder.py` |
 
-在新环境中若缺少本地副本，可在项目根目录执行以下命令获取当时最新的默认分支源码。
+### 本地开发
+
+新环境中从项目根目录初始化子模块。uv 读取 `pyproject.toml` 中的本地路径并以 editable 模式安装 Qlib。首次编译需要 C++ 编译器和匹配的 Python 3.11 开发头文件。
 
 ```bash
-git clone --depth 1 https://github.com/microsoft/qlib.git refs/qlib
+git submodule update --init refs/qlib
+uv sync --locked
+uv run --frozen python -c "import qlib; print(qlib.__file__)"
 ```
 
-使用 `git -C refs/qlib rev-parse HEAD` 查看当前提交。若需复现首次查阅的版本，在克隆后执行以下命令。
+修改 `refs/qlib/qlib/` 下的 Python 源码后，重启 Python 进程即可。修改 `.pyx` 后需要重新编译扩展。
 
 ```bash
-git -C refs/qlib fetch --depth 1 origin 8a165037314818e6d6b93dc165841e5582063a74
-git -C refs/qlib switch --detach 8a165037314818e6d6b93dc165841e5582063a74
+uv sync --locked --reinstall-package pyqlib
 ```
+
+如果使用系统 Python 且开发头文件只放在虚拟环境内，编译前可在项目根目录执行 `export CPATH="$PWD/.venv/include/python3.11:$PWD/.venv/include${CPATH:+:$CPATH}"`。
+
+回测的 `config.json` 记录安装版本 `pyqlib`。能读取子模块的 Git 信息时，还会记录 `qlib_commit` 和 `qlib_dirty`。后者为 `true` 表示有本地改动，仅靠提交号无法复现这些改动。
+
+子模块有独立的 Git 历史。新克隆通常停在项目指定的提交上，开发前可从该提交创建本地分支。若要共享自定义改动，先将 Qlib 提交推到可访问的 fork，再更新主项目的子模块地址和提交指针。
+
+### 发布安装与验证
+
+1. 将要发布的 Qlib 源码提交到子模块，在主项目核对后用 `git add refs/qlib` 记录新指针。若改动了依赖，更新 `uv.lock`。正式发行前还要提交主项目改动并更新项目版本号。
+2. 在已完成开发安装的根目录执行 `uv run --frozen python scripts/build_release.py`。脚本检查 Qlib 工作区是否干净、提交是否与主项目索引一致，并校验锁文件。主程序从当前 `src/` 构建，Qlib 从提交归档重新编译。已有同名产物时请先归档。
+3. 构建输出在 `dist/quant-seed-版本-提交号/`。主程序 wheel 精确依赖 `pyqlib==上游版本+quantseed.g完整提交号`。同目录还有六份示例配置、配置 Schema、Qlib wheel、许可证和带 SHA-256 的 `requirements.txt`。在开发机可用 `RELEASE_DIR=实际发布目录 uv run --frozen python -m unittest discover -s tests -v` 验证产物。
+4. 将整个输出目录复制到目标机。Qlib 包含原生扩展，构建机和目标机需使用兼容的操作系统、CPU 架构和 Python 3.11 环境。当前验证平台为 Linux x86-64。其他第三方依赖仍需从包索引下载，行情数据单独准备。
+
+在目标机进入复制好的目录，使用独立虚拟环境安装。下面的示例将行情快照放在 `/data/qlib/2026-12-14`。
+
+```bash
+uv venv --python 3.11 .venv
+uv pip install --require-hashes -r requirements.txt --strict
+.venv/bin/quant-seed backtest --config configs/strategies/momentum.json --data /data/qlib/2026-12-14 --start 2023-01-01 --end 2026-12-14
+```
+
+目标机无需检出 Git 仓库。直接执行虚拟环境中的入口，避免在源码目录运行 `uv sync` 把环境切回 editable。发布回测的 `config.json` 应包含 `qlib_install` 为 `wheel` 和对应的 `qlib_commit`。若要回滚，在新虚拟环境中安装旧版完整目录即可。
 
 ## 2. 值得对照的设计
 
@@ -42,11 +68,11 @@ git -C refs/qlib switch --detach 8a165037314818e6d6b93dc165841e5582063a74
 | `strategies/`、`portfolio/` | [Portfolio Strategy](https://qlib.readthedocs.io/en/latest/component/strategy.html) | 从预测信号或目标权重生成交易决策和订单 |
 | 简单研究示例与后续模型实验 | [LightGBM 与 Alpha158 示例](https://github.com/microsoft/qlib/blob/main/examples/benchmarks/LightGBM/workflow_config_lightgbm_Alpha158.yaml) | 观察完整实验配置、训练验证测试区间和评估组织方式，参数按本项目场景重新确定 |
 
-## 3. 接入前需要核对的差异
+## 3. 接入后需要核对的差异
 
 ### 数据格式与价格口径
 
-Qlib 数据层文档描述了专用的 `.bin` 数据格式，以及经调整、归一化的价量数据。当前方案使用 Parquet 与 DuckDB，并要求用原始交易价格进行账户记账。若采用 Qlib 组件，需要明确数据转换、复权因子、数量单位和资产估值口径。详见[数据格式说明](https://qlib.readthedocs.io/en/latest/component/data.html)。
+当前基线读取 Qlib 的 `.bin` 数据，按调整后的价格和数量模拟交易。架构草案还规划了 Parquet 与 DuckDB，以及按原始交易价格记账的方案。后续需核对数据转换、复权因子、数量单位和资产估值口径。详见[数据格式说明](https://qlib.readthedocs.io/en/latest/component/data.html)。
 
 ### 空结果的语义
 
@@ -60,10 +86,10 @@ Qlib 的工作流示例展示了成交价格、费用和价格限制等配置。
 
 ## 4. 对应 TODO
 
-- [ ] 固定候选版本和对应文档，确认依赖与本地环境兼容。
+- [x] 使用默认参数对比 [v0.9.7](https://github.com/microsoft/qlib/tree/v0.9.7) 和上述 `main` 提交。956 个交易日的选股结果一致，898 笔委托、888 笔成交、持仓与净值明细在浮点误差范围内一致。
 - [ ] 对照数据层、策略和实验记录接口，标明可直接复用、需要适配及需自行实现的范围。
 - [ ] 在实现评估阶段，用小型可手工核对的数据验证决策时点、价格口径、卖出失败后的余额和公司行动。
 - [ ] 比较运行产物，确认目标仓位、订单、成交、账本和净值能够追溯。
-- [ ] 根据验证结果决定仅参考设计、复用部分组件，或采用 Qlib 作为主要研究框架，并回写架构与开发清单。
+- [x] 采用 Qlib 作为首版研究框架，记录基线的职责划分。
 
-如果采用 Qlib 的回测与账户实现，应将它们纳入同一套对外契约，明确本项目和 Qlib 各自负责的状态，避免同时维护两套彼此独立的账户结果。
+Qlib 管理回测中的现金和持仓。本项目负责生成策略订单、适配开盘交易约束、导出明细和报告。

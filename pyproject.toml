@@ -1,0 +1,29 @@
+[project]
+name = "quant-seed"
+version = "0.2.0"
+description = "A 股日频研究与 Qlib 策略回测"
+requires-python = ">=3.11,<3.12"
+dependencies = [
+    "pyqlib",
+    "jsonschema>=4.18,<5",
+    "numpy==1.26.4",
+    "pandas==2.3.3",
+    "mlflow==2.22.5",
+    "matplotlib>=3.7,<4",
+]
+
+[project.scripts]
+quant-seed = "ashare_quant.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.9,<0.14"]
+build-backend = "uv_build"
+
+[tool.uv.sources]
+pyqlib = { path = "refs/qlib", editable = true }
+
+[tool.uv]
+build-constraint-dependencies = ["numpy==1.26.4"]
+
+[tool.uv.build-backend]
+module-name = "ashare_quant"

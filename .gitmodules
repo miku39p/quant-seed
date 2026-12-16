@@ -1,0 +1,4 @@
+[submodule "refs/qlib"]
+	path = refs/qlib
+	url = https://github.com/microsoft/qlib.git
+	branch = main
