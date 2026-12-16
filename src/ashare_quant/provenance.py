@@ -46,7 +46,8 @@ def project_info():
     build = PACKAGE / "_build_info.json"
     if build.exists():
         return json.loads(build.read_text(encoding="utf-8"))
-    source, _ = tree_digest(PACKAGE, sorted(PACKAGE.rglob("*.py")))
+    sources = sorted(path for path in PACKAGE.rglob("*") if path.suffix in {".py", ".js", ".css", ".html"})
+    source, _ = tree_digest(PACKAGE, sources)
     info = dict(project_commit=None, project_dirty=None, source_sha256=source, lock_sha256=None)
     if PROJECT / "src/ashare_quant" != PACKAGE:
         return info

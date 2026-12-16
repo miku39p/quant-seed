@@ -1,0 +1,16 @@
+[Unit]
+Description=Quant Seed single-user research dashboard
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/quant
+ExecStart=%h/quant/.venv/bin/quant-seed serve
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=45
+UMask=0077
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

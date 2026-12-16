@@ -11,6 +11,7 @@ import numpy as np
 import pandas as pd
 
 from ashare_quant.cli import parse_args, run_experiment
+from ashare_quant.web import results
 
 
 def snapshot(root):
@@ -56,15 +57,44 @@ class BacktestTests(unittest.TestCase):
         data[index + 1] = value
         data.tofile(path)
 
-    def execute(self, cases, end="2025-01-15", extra=()):
+    def execute(self, cases, end="2025-01-15", extra=(), export=True):
         config = {"version": 1, "cases": cases}
         Path("test.json").write_text(json.dumps(config))
-        args = parse_args(["backtest", "--config", "test.json", "--start", "2025-01-09",
+        flags = ["--export-html"] if export else []
+        args = parse_args(["backtest", *flags, "--config", "test.json", "--start", "2025-01-09",
                            "--end", end, "--data", ".", "--cash", "100000", *extra])
         root = run_experiment(args)
         self.assertEqual(json.loads((root / "input.json").read_text()), config)
         self.assertEqual(json.loads((root / "manifest.json").read_text())["status"], "success")
         return root
+
+    def test_compact_run_and_on_demand_reports(self):
+        root = self.execute({"a": case(), "b": case("csi500")}, export=False)
+        html = results.report(root.name, "a")
+        for title in ("期末模拟持仓", "成本/股", "最近交易记录", "委托参考价/股", "成交股数"):
+            self.assertIn(title, html)
+        series = results.series(root.name, "a", daily=True)
+        days = series["account"]
+        self.assertEqual([row["positions"] for row in days], [1] * 5)
+        self.assertEqual([row["orders"] for row in days[:3]], [1, 0, 2])
+        self.assertAlmostEqual(days[0]["cash"] + days[0]["value"], days[0]["total"])
+        first = results.records(root.name, "a", "orders", series["dates"][0], 1)["rows"][0]
+        self.assertEqual(first["execution"], "部分成交 · 申报数量取整")
+        self.assertEqual(float(first["reference_cny"]), 10.70)
+        self.assertEqual(float(first["price_cny"]), 10.71)
+        self.assertEqual(float(first["filled_shares"]), 7500)
+        self.assertGreater(float(first["requested_shares"]), 7500)
+        self.assertIn('href="cases/a/report.html"', results.report(root.name, None))
+        download = results.report(root.name, None, link_cases=False)
+        self.assertIn("绩效对比", download)
+        self.assertNotIn('href="cases/', download)
+        self.assertFalse(list(root.rglob("*.html")))
+        self.assertFalse(list(root.rglob("*.png")))
+        equity = root / "cases/a/equity.csv"
+        equity.unlink()
+        equity.symlink_to((root / "cases/b/equity.csv").resolve())
+        with self.assertRaises(FileNotFoundError):
+            results.report(root.name, "a")
 
     def test_net_orders_and_independent_accounts(self):
         mixed = case(windows=(1, 2))
@@ -72,6 +102,22 @@ class BacktestTests(unittest.TestCase):
         root = self.execute({"mixed": mixed, "other": other})
         self.assertTrue((root / "comparison.html").is_file())
         folder = root / "cases/mixed"
+        daily = pd.read_csv(folder / "equity.csv")
+        np.testing.assert_allclose(daily.net_return, daily["return"] - daily.cost, atol=1e-12)
+        self.assertAlmostEqual(daily.net_return.iloc[0], daily.nav.iloc[0] - 1)
+        monthly = pd.read_csv(root / "monthly.csv").set_index("case")
+        self.assertEqual(set(monthly.index), {"mixed", "other"})
+        self.assertAlmostEqual(monthly.loc["mixed", "net_return"], daily.nav.iloc[-1] - 1)
+        comparison = pd.read_csv(root / "comparison.csv").set_index("case")
+        metrics = json.loads((folder / "metrics.json").read_text())
+        for field in ("annualized_return", "max_drawdown", "average_daily_turnover", "monthly_win_rate"):
+            self.assertAlmostEqual(comparison.loc["mixed", field], metrics[field])
+        for path in (folder / "report.html", root / "comparison.html"):
+            html = path.read_text(encoding="utf-8")
+            self.assertIn('id="timeline"', html)
+            self.assertIn(f'<b>{metrics["net_return"]:+.2%}</b>', html)
+            self.assertIn("样本不足一个交易年", html)
+            self.assertNotIn("<script src=", html)
         targets = pd.read_csv(folder / "targets.csv")
         self.assertEqual(targets.instrument.tolist(), ["SH600001", "SH600002", "SH600002"])
         np.testing.assert_allclose(targets.target_weight, 0.8)
@@ -86,6 +132,9 @@ class BacktestTests(unittest.TestCase):
         self.assertEqual(other_targets.instrument.tolist(), ["SH600002"] * 5)
         alone = self.execute({"mixed": mixed})
         self.assertFalse((alone / "comparison.html").exists())
+        self.assertFalse((alone / "monthly.csv").exists())
+        pd.testing.assert_frame_equal(pd.read_csv(folder / "monthly.csv"),
+                                      pd.read_csv(alone / "cases/mixed/monthly.csv"))
         pd.testing.assert_frame_equal(pd.read_csv(folder / "equity.csv"),
                                       pd.read_csv(alone / "cases/mixed/equity.csv"))
 
@@ -109,6 +158,10 @@ class BacktestTests(unittest.TestCase):
         self.assertEqual(sell.reason, "limit_down")
         self.assertEqual(sell.status, "unfilled")
         self.assertEqual((sell.value, sell.cost), (0, 0))
+        self.assertEqual(sell.reference_cny, 9.81)
+        self.assertAlmostEqual(sell.requested_shares, buy.filled_shares)
+        self.assertEqual(sell.filled_shares, 0)
+        self.assertTrue(pd.isna(sell.price_cny))
         self.assertEqual(next_buy.reason, "cash")
         self.assertEqual(next_buy.status, "reduced")
         self.assertAlmostEqual(next_buy.cash_before, buy.cash_after)
@@ -129,8 +182,36 @@ class BacktestTests(unittest.TestCase):
         folder = self.execute({"a": case(count=2)}, "2025-01-09") / "cases/a"
         first, second = pd.read_csv(folder / "orders.csv").itertuples()
         self.assertEqual(first.reason, "invalid_factor")
+        self.assertTrue(pd.isna(first.requested_shares))
+        self.assertTrue(pd.isna(first.reference_cny))
+        self.assertEqual(first.filled_shares, 0)
         self.assertEqual(second.filled_adj, 4000)
         self.assertEqual(second.reason, "filled")
+
+    def test_adjusted_shares_and_buy_fees(self):
+        self.set_quote("factor", 3, 0.5)
+        folder = self.execute({"a": case()}, "2025-01-10") / "cases/a"
+        buy, = pd.read_csv(folder / "orders.csv").itertuples()
+        first, second = pd.read_csv(folder / "positions.csv").itertuples()
+        self.assertEqual(buy.filled_shares, 3700)
+        self.assertEqual(buy.reference_cny, 21.4)
+        self.assertEqual(first.shares, buy.filled_shares)
+        self.assertAlmostEqual(first.cost_per_share, (buy.value + buy.cost) / first.shares)
+        self.assertAlmostEqual(second.shares, 2 * first.shares)
+        self.assertAlmostEqual(second.cost_per_share, first.cost_per_share / 2)
+
+    def test_average_cost_after_add_trim_sell_and_reentry(self):
+        from ashare_quant.report import holding_details
+
+        holdings = pd.DataFrame(dict(date=[1, 2, 3, 5], instrument=["A"] * 4, amount_adj=[100, 300, 200, 100]))
+        quotes = holdings.set_index(["instrument", "date"]).assign(**{"$factor": 1})
+        fills = pd.DataFrame([
+            (1, "A", "BUY", 100, 1000, 5), (2, "A", "BUY", 200, 2400, 5),
+            (3, "A", "SELL", 100, 1500, 5), (4, "A", "SELL", 200, 2800, 5),
+            (5, "A", "BUY", 100, 800, 5),
+        ], columns=["trade_date", "instrument", "side", "filled_adj", "value", "cost"])
+        holding_details(holdings, fills, quotes)
+        np.testing.assert_allclose(holdings.cost_per_share, [10.05, 3410/300, 3410/300, 8.05])
 
     def test_close_not_used_at_open_and_stale_valuation_flagged(self):
         self.set_quote("close", 3, np.nan)

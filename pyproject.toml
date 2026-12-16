@@ -1,6 +1,6 @@
 [project]
 name = "quant-seed"
-version = "0.2.1"
+version = "0.4.2"
 description = "A 股日频研究与 Qlib 策略回测"
 requires-python = ">=3.11,<3.12"
 dependencies = [
@@ -9,7 +9,8 @@ dependencies = [
     "numpy==1.26.4",
     "pandas==2.3.3",
     "mlflow==2.22.5",
-    "matplotlib>=3.7,<4",
+    "starlette>=1.10,<2",
+    "uvicorn>=0.57,<1",
 ]
 
 [project.scripts]

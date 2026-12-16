@@ -10,6 +10,9 @@ from jsonschema import Draft202012Validator
 
 from . import strategies
 
+ANNUAL_DAYS = 252
+RISK_FREE_RATE = 0.0
+
 UNIVERSES = {
     "csi300": "沪深 300", "csi500": "中证 500", "csi800": "中证 800",
     "csi1000": "中证 1000", "csiall": "中证全指",
@@ -71,8 +74,8 @@ def runtime_section(name):
         doc = json.loads(raw, object_pairs_hook=_unique)
     except ValueError as exc:
         raise ValueError(f"{path} 解析失败，{exc}") from exc
-    if not isinstance(doc, dict) or set(doc) - {"trading", "cleanup"}:
-        raise ValueError(f"{path} 只支持 trading 和 cleanup 配置对象")
+    if not isinstance(doc, dict) or set(doc) - {"trading", "cleanup", "resources"}:
+        raise ValueError(f"{path} 只支持 trading、cleanup 和 resources 配置对象")
     section = doc.get(name, {})
     if not isinstance(section, dict):
         raise ValueError(f"{path} 的 {name} 必须是对象")

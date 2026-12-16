@@ -15,6 +15,12 @@
 
 使用 Python 3.11 和 Qlib 对[本地日频数据](https://github.com/chenditc/investment_data/releases/tag/2026-12-14)进行单策略、组合和多方案回测。开发环境以 editable 模式加载 `refs/qlib` 子模块。发布环境安装从该子模块指定提交编译的 wheel。
 
+## v0.4.2 网页工作台
+
+在 Linux 上完成下方开发环境准备后，运行 `uv run --locked quant-seed serve`，打开 [本机工作台](http://127.0.0.1:8765)。手机或电脑可通过受 Cloudflare Access 保护的现有 Tunnel 访问。外部域名需要显式配置，详见[网页使用与远程部署](docs/web.md)。
+
+从模板或历史记录发起回测，编辑组合策略和成本，查看进度、取消或重试任务。历史回测支持改名、备注和收藏。勾选方案可对比指标与参数差异，点击方案名可按日查看持仓和交易记录。网页与命令行共用回测引擎，同一工作目录串行执行。关闭网页后，已提交任务继续在服务端运行。
+
 ## 快速运行
 
 准备好下方数据后，从项目根目录运行。首次安装需要 Git、uv、网络、C++ 编译器和 Python 3.11 开发头文件。
@@ -55,7 +61,17 @@ uv run quant-seed backtest --config configs/strategies/compare.json --start 2025
 | `compare.json` | 分别回测动量、双均线强度和两者的组合 |
 | `compare_universes.json` | 在沪深 300、中证 500 对比同一动量策略 |
 
-每次运行输出到 `runs/<运行编号>/`，原始配置为 `input.json`，实际生效的参数和版本为 `config.json`，执行状态为 `manifest.json`。各方案的报告在 `cases/<方案键>/report.html`。多个方案全部成功后，打开根目录的 `comparison.html` 可叠加对比净值、回撤和分年表现，数据见 `comparison.csv`、`equity.csv`。离线查看时请保留目录结构。
+每次运行输出到 `runs/<运行编号>/`，原始配置为 `input.json`，实际生效的参数和版本为 `config.json`，执行状态为 `manifest.json`。
+
+## 查看回测报告
+
+默认只保存 CSV 和 JSON。在网页中点击「查看对比报告」或进入账户查看报告，可以按需打开和下载 HTML，无需重新回测。导出的页面内含图表数据，交互曲线需要浏览器启用 JavaScript。
+
+命令行回测加 `--export-html` 可在运行目录中同时保存以下离线页面。
+
+- 单个账户打开 `cases/<方案键>/report.html`。切换净值和回撤，拖动时间轴查看指定交易日，再往下查看月度热力图、分年收益、期末持仓与最近交易记录。
+- 多个方案全部成功后，打开运行目录下的 `comparison.html`。勾选曲线、左右滑动对比表、切换热力图的方案。点击方案名可查看独立账户，跳转时需保留 `cases/` 的相对位置。
+- 各账户的指标保存在 `metrics.json`。多方案另在运行目录生成 `comparison.csv`、`equity.csv` 和 `monthly.csv`，分别记录综合指标和分年收益、各账户与基准的每日净值、按方案和月份排列的收益。
 
 每次回测会记录主仓库提交和工作区状态、项目源码与依赖锁摘要。每个成功方案的 `manifest.json` 条目含输入数据摘要。若要额外核对完整快照，可在回测命令后加 `--hash-snapshot`，程序会读取快照下的行情、交易日历和成分文件，耗时随文件数量增加。
 
@@ -68,7 +84,7 @@ uv run quant-seed backtest --config configs/strategies/compare.json --start 2025
 默认规则见 [configs/runtime.json](configs/runtime.json)。
 
 - `days: 7` 只清理启动至今超过 7 天的回测，按运行编号里的 UTC 时间计算。
-- `keep_latest: 5` 始终保留最近 5 次已结束的回测。要长期保留某次结果，在对应的 `runs/<运行编号>/` 下新建空文件 `.keep`。
+- `keep_latest: 5` 始终保留最近 5 次已结束的回测。要长期保留某次结果，在网页点「收藏」，或在对应的 `runs/<运行编号>/` 下新建空文件 `.keep`。
 - `auto_clean: false` 默认只手动清理。改为 `true` 后，每次回测通过配置和数据准备阶段时自动清理一次。没有回测时不会触发，也无需后台任务。
 
 手动和自动清理都只处理能核对运行编号、方案和结束状态的目录，包括已结束但有失败的回测。运行中、缺少状态文件的旧目录和状态异常的目录会跳过。
@@ -110,9 +126,26 @@ uv run quant-seed backtest --config configs/strategies/compare.json --start 2025
 | `coverage.csv` | 每个信号日的成分数、有效收盘数、缺价数和缺价证券代码 |
 | `targets.csv` | 合并后的目标证券、前收参考价和目标权重 |
 | `contributions.csv` | 合并前各策略的数组下标、名称、排名、分数和权重贡献 |
-| `orders.csv`、`fills.csv` | 全部委托与有成交的委托。带 `_adj` 的列为 Qlib 调整单位。`status` 标记足额、缩量或未成交，`reason` 说明原因。记录成交前后现金、滑点成本、前日成交额和本次限额 |
-| `positions.csv` | 每日模拟持仓、调整价格、市值和权重，`stale` 标记当日缺有效收盘价 |
-| `equity.csv`、`yearly.csv` | 每日账户和分年区间收益。每日 `return` 为费用前收益率，`cost` 为当日费用率，`nav` 已扣费 |
+| `orders.csv`、`fills.csv` | 全部委托与有成交的委托。`reference_cny` 是滑点前的开盘参考价，`price_cny` 是实际模拟成交价。`requested_shares` 是取整前的委托股数，`filled_shares` 是成交股数。带 `_adj` 的列为 Qlib 调整单位。`status` 标记足额、缩量或未成交，`reason` 说明原因。记录成交前后现金、滑点成本、前日成交额和本次限额 |
+| `positions.csv` | 每日持仓股数 `shares`、含买入费用的每股成本 `cost_per_share`、市值及占总资产的比例。`stale` 标记当日缺有效收盘价 |
+| `equity.csv` | 每日账户、净值、回撤和超额收益。`return` 为费用前收益率，`cost` 为当日费用率，`net_return` 与 `nav` 已扣费 |
+| `monthly.csv`、`yearly.csv` | 每月、每年的策略净收益、基准收益、超额收益和实际交易日数 |
+
+## 绩效指标口径
+
+[指标模块](src/ashare_quant/metrics.py)从期初净值 1 开始，用含滑点和费用的每日账户总值计算收益和回撤。年化天数与无风险利率固定为 252 和 0%，记录在运行目录的 `config.json` 与各账户的 `metrics.json` 中。
+
+| 指标 | 计算方法 |
+| --- | --- |
+| 年化收益 | 使用 Qlib 的 `risk_analysis` 复利模式，等于期末净值的 `252 / 交易日数` 次方减 1。样本不足 252 天时报告会提示 |
+| 年化波动率、夏普比率 | 日净收益率样本标准差乘 √252。夏普比率用日均净收益率乘 252 再除以年化波动率 |
+| 最大回撤、卡玛比率 | 每日净值除以截至当日的最高净值再减 1，取最小值。卡玛比率用年化收益除以最大回撤的绝对值 |
+| 回撤恢复 | 取首次最深谷底之前最近的高点。`recovery_days` 从谷底算到首次收复高点，`drawdown_duration` 从高点算到恢复日，均按交易日差计算。尚未恢复时前者为空，后者算到期末 |
+| 月度胜率 | 净收益严格大于零的月份数除以有交易日的月份数。月、年收益按期末净值相对于上期末计算，首尾期只计回测覆盖部分 |
+| 超额收益 | 同一区间的策略净收益减沪深 300 收益。`excess_return` 用小数，`excess_pp` 用百分点 |
+| 双边换手率 | Qlib 每日买卖成交金额合计除以前一日账户总值，首日用初始资金。日均值包含无成交日，累计值为各日之和 |
+
+只有一个交易日时波动率为空。波动率为零时夏普比率为空，无回撤时卡玛比率为空。未定义的指标在 JSON 中为 `null`，在报告中显示为“—”或对应的恢复状态。
 
 ## 本地数据
 
@@ -169,7 +202,7 @@ uv run quant-seed backtest --config configs/strategies/compare.json --start 2025
 ├── dist/          # 本地构建产物，Git 忽略
 ├── src/ashare_quant/ # 可复用的研究与回测代码
 ├── tests/         # 数据处理和策略逻辑测试
-├── runs/          # 每次实验的结果、图表和报告
+├── runs/          # 每次实验的记录及可选离线报告
 └── README.md
 ```
 

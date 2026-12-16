@@ -2103,25 +2103,27 @@ wheels = [
 
 [[package]]
 name = "quant-seed"
-version = "0.2.1"
+version = "0.4.2"
 source = { editable = "." }
 dependencies = [
     { name = "jsonschema" },
-    { name = "matplotlib" },
     { name = "mlflow" },
     { name = "numpy" },
     { name = "pandas" },
     { name = "pyqlib" },
+    { name = "starlette" },
+    { name = "uvicorn" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "jsonschema", specifier = ">=4.18,<5" },
-    { name = "matplotlib", specifier = ">=3.7,<4" },
     { name = "mlflow", specifier = "==2.22.5" },
     { name = "numpy", specifier = "==1.26.4" },
     { name = "pandas", specifier = "==2.3.3" },
     { name = "pyqlib", editable = "refs/qlib" },
+    { name = "starlette", specifier = ">=1.10,<2" },
+    { name = "uvicorn", specifier = ">=0.57,<1" },
 ]
 
 [[package]]

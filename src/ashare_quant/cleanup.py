@@ -4,6 +4,7 @@ import json
 import re
 import shutil
 import sys
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -63,6 +64,18 @@ def finished_run_start(path):
         return None
 
 
+@contextmanager
+def archive_lock():
+    """Serialize bookmark changes with the last retention check and removal."""
+    import fcntl
+
+    state = Path("state")
+    state.mkdir(mode=0o700, exist_ok=True)
+    with (state / "archive.lock").open("a") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+
+
 def clean_runs(policy, *, dry_run=False, now=None, automatic=False):
     root = Path("runs")
     if root.is_symlink():
@@ -84,9 +97,10 @@ def clean_runs(policy, *, dry_run=False, now=None, automatic=False):
         total = sum(p.stat().st_size for p in files)
         if not dry_run:
             # Recheck after scanning, in case another process protected the run.
-            if root.is_symlink() or finished_run_start(path) != stamp or marker.is_symlink() or marker.exists():
-                continue
-            shutil.rmtree(path)
+            with archive_lock():
+                if root.is_symlink() or finished_run_start(path) != stamp or marker.is_symlink() or marker.exists():
+                    continue
+                shutil.rmtree(path)
         print(f"{'将删除' if dry_run else '已删除'} {path}  {total / 1024**2:.2f} MiB")
         size += total
         count += 1

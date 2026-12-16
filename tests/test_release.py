@@ -40,6 +40,8 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual(shipped["trading"], {**TRADING_DEFAULTS, "slippage_bps": 7})
             self.assertFalse(shipped["cleanup"]["auto_clean"])
             self.assertEqual(shipped["cleanup"]["days"], 30)
+            self.assertEqual(shipped["resources"]["max_concurrent_jobs"], 1)
+            self.assertEqual(shipped["resources"]["job_timeout_minutes"], 30)
             expected = provenance.project_info()
             with patch.object(provenance, "PACKAGE", root / "package"):
                 self.assertEqual(provenance.project_info(), expected)
@@ -63,6 +65,10 @@ class ReleaseTests(unittest.TestCase):
                 packages[metadata["Name"]] = metadata
                 if metadata["Name"] == "quant-seed":
                     self.assertIn("ashare_quant/_build_info.json", archive.namelist())
+                    self.assertIn("ashare_quant/report.css", archive.namelist())
+                    self.assertIn("ashare_quant/report.js", archive.namelist())
+                    for asset in ("index.html", "app.js", "style.css"):
+                        self.assertIn(f"ashare_quant/web/static/{asset}", archive.namelist())
         self.assertEqual(set(packages), {"pyqlib", "quant-seed"})
         version = packages["pyqlib"]["Version"]
         self.assertTrue(version.endswith("+quantseed.g" + build_release.pinned_commit()))

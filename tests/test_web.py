@@ -1,0 +1,246 @@
+"""Single-user HTTP, queue and historical artifact boundaries without external services."""
+
+import asyncio
+import json
+import sqlite3
+import tempfile
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import chdir
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from ashare_quant.cli import parse_args, write_json
+from ashare_quant.web import jobs, results
+from ashare_quant.web.app import create_app, validate
+from ashare_quant.web.resources import Resources, load_resources
+
+ROOT = Path(__file__).resolve().parents[1]
+LOCAL = "127.0.0.1:8765"
+RUN = "backtest-20261216T080943136782Z"
+
+
+async def http(app, path, body=None, host=LOCAL, origin="http://" + LOCAL, extra=None):
+    headers = {"host": host, "origin": origin, "content-type": "application/json",
+               "x-quant-seed": "1", **(extra or {})}
+    scope = dict(type="http", http_version="1.1", scheme="http", path=path,
+                 method="GET" if body is None else "POST", query_string=b"",
+                 headers=[(k.encode(), v.encode()) for k, v in headers.items()])
+    messages = []
+    done = asyncio.Event()
+
+    async def receive():
+        if not done.is_set():
+            done.set()
+            return {"type": "http.request", "body": json.dumps(body).encode()}
+        await asyncio.Event().wait()
+
+    async def send(message):
+        messages.append(message)
+
+    await asyncio.wait_for(app(scope, receive, send), timeout=10)
+    return messages[0]["status"], b"".join(m.get("body", b"") for m in messages[1:])
+
+
+class WebTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(chdir(self.enterContext(tempfile.TemporaryDirectory())))
+        Path("calendars").mkdir()
+        Path("calendars/day.txt").write_text("2025-01-02\n2025-01-03\n")
+        self.payload = dict(config=json.loads((ROOT / "configs/strategies/combined.json").read_text()),
+                            start="2025-01-02", end="2025-01-03", trading={}, cash=1000000)
+        jobs.initialize()
+        self.app = create_app(parse_args(["serve", "--data", ".", "--public-host", "quant.example.com"]))
+
+    def request(self, *args, **kwargs):
+        return asyncio.run(http(self.app, *args, **kwargs))
+
+    def test_host_origin_and_trusted_proxy_boundary(self):
+        self.assertEqual(self.request("/")[0], 200)
+        self.assertEqual(self.request("/api/jobs", host="bad.example.com")[0], 403)
+        self.assertEqual(self.request("/api/jobs", host="quant.example.com")[0], 403)
+        self.assertEqual(self.request("/api/jobs", self.payload, origin="https://other.test")[0], 403)
+        self.assertEqual(self.request("/api/jobs", self.payload, extra={"x-quant-seed": ""})[0], 403)
+        self.assertFalse(jobs.recent())
+        status, body = self.request("/api/jobs", self.payload, host="quant.example.com",
+                                    origin="https://quant.example.com", extra={"cf-access-jwt-assertion": "proxy"})
+        self.assertEqual(status, 202)
+        key = json.loads(body)["id"]
+        self.assertEqual(self.request(f"/api/jobs/{key}/cancel", {})[0], 200)
+        self.assertEqual(self.request(f"/api/jobs/{key}/cancel", {})[0], 409)
+        self.assertEqual(jobs.recent()[0]["status"], "cancelled")
+
+    def test_reject_invalid_input(self):
+        for change in (dict(data="/tmp"), dict(trading={"cmd": "no"}), dict(start="2024-01-01"),
+                       dict(cash=False), dict(cash=0), dict(config={}), dict(trading={"max_participation": 2})):
+            self.assertEqual(self.request("/api/jobs", self.payload | change)[0], 400, change)
+        self.payload["config"]["cases"]["mix60_40"]["strategies"][0]["weight"] = 0.8
+        self.assertEqual(self.request("/api/jobs", self.payload)[0], 400)
+        self.assertEqual(self.request("/api/jobs", "x" * 65536)[0], 413)
+        self.assertFalse(jobs.recent())
+
+    def test_queued_snapshot_memory_and_lock(self):
+        params = validate(self.payload, Path("."))
+        self.assertEqual(params["trading"]["max_participation"], 0)
+        jobs.submit(params)
+        jobs.initialize()
+        with jobs.engine_lock() as lock, patch.object(jobs, "available_mb", return_value=30):
+            with self.assertRaises(jobs.Busy), jobs.engine_lock():
+                pass
+            jobs.Scheduler(Resources()).dispatch(lock)
+        self.assertIn("512", jobs.recent()[0]["stage"])
+        self.assertEqual(jobs.recent()[0]["status"], "queued")
+
+    def test_interrupted_job_recovery(self):
+        key = jobs.submit(self.payload)
+        root = Path("runs") / RUN
+        root.mkdir(parents=True)
+        write_json(root / "manifest.json", dict(status="running", cases={"a": {"status": "pending"}}))
+        with jobs.database() as db:
+            db.execute("UPDATE jobs SET status='running',run_id=? WHERE id=?", (RUN, key))
+        jobs.cancel(key)
+        with jobs.engine_lock() as lock:
+            jobs.Scheduler(Resources()).dispatch(lock)
+        self.assertEqual(jobs.recent()[0]["status"], "cancelled")
+        self.assertEqual(results.read(root, "manifest.json")["status"], "incomplete")
+
+    def test_submit_replay_duplicate_and_retry(self):
+        token = {"idempotency-key": "request_1234"}
+        status, body = self.request("/api/jobs", self.payload, extra=token)
+        self.assertEqual(status, 202)
+        key = json.loads(body)["id"]
+        other = self.payload | {"cash": 500}
+        self.assertEqual(self.request("/api/jobs", other, extra=token)[0], 409)
+        params = validate(self.payload, Path("."))
+        self.assertEqual(jobs.submit(params, limit=1), key)
+        with self.assertRaises(jobs.Busy):
+            jobs.submit(other, limit=1)
+        self.assertNotIn("data", json.loads(self.request(f"/api/jobs/{key}/options")[1]))
+        jobs.cancel(key)
+        self.assertEqual(json.loads(self.request("/api/jobs", self.payload, extra=token)[1])["id"], key)
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            retries = set(pool.map(jobs.submit, [params] * 4))
+        self.assertEqual(len(retries), 1)
+        self.assertNotIn(key, retries)
+        self.assertEqual(len(jobs.recent()), 2)
+
+    def test_locked_database_does_not_cancel_worker(self):
+        proc = Mock(pid=12345, returncode=0)
+        proc.poll.side_effect = [None, 0]
+        scheduler = jobs.Scheduler(Resources())
+        with (patch.object(jobs, "database", side_effect=sqlite3.OperationalError("database is locked")),
+              patch.object(jobs, "available_mb", return_value=1024),
+              patch.object(jobs, "free_disk_mb", return_value=2048),
+              patch.object(jobs, "worker_memory", return_value=(200, 230)),
+              patch.object(jobs, "terminate") as terminate, patch.object(jobs, "finish") as finish,
+              patch.object(scheduler.stop, "wait")):
+            scheduler.monitor("key", proc)
+        terminate.assert_not_called()
+        self.assertEqual(finish.call_args.args[2], 230)
+
+    def test_corrupt_run_does_not_block_queue(self):
+        key = jobs.submit(self.payload)
+        root = Path("runs") / RUN
+        root.mkdir(parents=True)
+        (root / "manifest.json").write_text("{")
+        with jobs.database() as db:
+            db.execute("UPDATE jobs SET status='running',run_id=? WHERE id=?", (RUN, key))
+        new = jobs.submit(self.payload | {"cash": 123})
+        with (jobs.engine_lock() as lock, patch.object(jobs, "available_mb", return_value=1024),
+              patch.object(jobs, "free_disk_mb", return_value=2048),
+              patch.object(jobs.subprocess, "Popen", side_effect=OSError("启动异常")) as launch):
+            jobs.Scheduler(Resources()).dispatch(lock)
+        launch.assert_called_once()
+        errors = {j["id"]: j["error"] for j in jobs.recent() if j["status"] == "failed"}
+        self.assertIn("损坏", errors[key])
+        self.assertIn("启动异常", errors[new])
+
+    def test_resource_config_and_disk_wait(self):
+        for values in (dict(max_concurrent_jobs=2), dict(job_timeout_minutes=0),
+                       dict(max_queued_jobs=True), dict(memory_reserve_mb=-1)):
+            with self.assertRaises(ValueError):
+                Resources(**values)
+        Path("configs").mkdir()
+        write_json(Path("configs/runtime.json"), {"resources": {"min_free_disk_mb": 400}})
+        policy = load_resources(600)
+        self.assertEqual(policy.min_available_memory_mb, 600)
+        jobs.submit(self.payload)
+        with (jobs.engine_lock() as lock, patch.object(jobs, "available_mb", return_value=700),
+              patch.object(jobs, "free_disk_mb", return_value=399)):
+            jobs.Scheduler(policy).dispatch(lock)
+        self.assertIn("400", jobs.recent()[0]["stage"])
+        self.assertEqual(jobs.recent()[0]["status"], "queued")
+
+    def test_running_limits(self):
+        scheduler = jobs.Scheduler(Resources(job_timeout_minutes=1))
+        for elapsed, rss, free, disk, reason in [
+            (61, 200, 500, 2000, "时限"), (3, 1025, 500, 2000, "回测内存"),
+            (3, 400, 127, 2000, "系统可用内存"), (3, 300, 500, 1023, "磁盘"),
+        ]:
+            key = jobs.submit(self.payload)
+            with jobs.database() as db:
+                db.execute("UPDATE jobs SET status='running' WHERE id=?", (key,))
+            proc = Mock(pid=12345)
+            proc.poll.side_effect = [None, 0]
+            with (patch.object(jobs, "worker_memory", return_value=(rss, rss+5)),
+                  patch.object(jobs, "available_mb", return_value=free),
+                  patch.object(jobs, "free_disk_mb", return_value=disk),
+                  patch.object(jobs.time, "monotonic", side_effect=[0, elapsed, elapsed+1]),
+                  patch.object(jobs, "terminate") as terminate):
+                scheduler.monitor(key, proc)
+            terminate.assert_called_once_with(proc)
+            job = jobs.recent()[0]
+            self.assertIn(reason, job["error"])
+            self.assertEqual((job["peak_mb"], job["seconds"]), (rss+5, elapsed+1))
+
+    def archive(self):
+        root = Path("runs") / RUN
+        folder = root / "cases/mix60_40"
+        folder.mkdir(parents=True)
+        write_json(root / "config.json", dict(self.payload["config"], run_id=RUN))
+        write_json(root / "manifest.json", dict(status="success", cases={"mix60_40": {"status": "success"}}))
+        write_json(folder / "metrics.json", {"net_return": 0.1})
+        return root, folder
+
+    def test_index_refresh_and_favorites(self):
+        root, folder = self.archive()
+        write_json(root / "manifest.json", dict(status="running", cases={"mix60_40": {"status": "pending"}}))
+        self.assertEqual(results.history()[0]["status"], "running")
+        write_json(root / "manifest.json", dict(status="success", cases={"mix60_40": {"status": "success"}}))
+        self.assertEqual(results.history()[0]["status"], "success")
+        url = f"/api/runs/{RUN}/notes"
+        self.assertEqual(self.request(url, {"name": "实验", "note": "备注", "favorite": True})[0], 200)
+        self.assertTrue((root / ".keep").exists())
+        self.assertTrue(results.history()[0]["favorite"])
+        with jobs.database() as db:
+            db.execute("DELETE FROM runs")
+        item = json.loads(self.request("/api/runs/reindex", {})[1])[0]
+        self.assertEqual((item["name"], item["note"]), ("实验", "备注"))
+        self.assertEqual(self.request(url, {"favorite": False})[0], 200)
+        self.assertFalse((root / ".keep").exists())
+        self.assertEqual(self.request(url, {"note": "a"*2001})[0], 400)
+        (root / ".keep").symlink_to(folder / "metrics.json")
+        self.assertEqual(self.request(url, {"favorite": False})[0], 400)
+        (root / "manifest.json").unlink()
+        self.assertEqual(results.history(force=True), [])
+
+    def test_order_pages_use_trade_date(self):
+        _, folder = self.archive()
+        (folder / "orders.csv").write_text("signal_date,trade_date,instrument\n"
+            + "2025-01-01,2025-01-02,A\n" * 31 + "2025-01-02,2025-01-03,B\n")
+        rows = results.records(RUN, "mix60_40", "orders", "2025-01-02", 2)
+        self.assertEqual(rows["total"], 31)
+        self.assertEqual([r["instrument"] for r in rows["rows"]], ["A"])
+        self.assertEqual(results.records(RUN, "mix60_40", "orders", "2025-01-03", 1)["total"], 1)
+
+    def test_only_completed_allowlisted_results(self):
+        root, folder = self.archive()
+        (folder / "positions.csv").write_text("date,instrument\n" + "2025-01-02,A\n" * 31)
+        (folder / "orders.csv").symlink_to(root.resolve() / "config.json")
+        self.assertEqual(self.request(f"/api/runs/{RUN}/mix60_40/orders")[0], 404)
+        self.assertEqual(len(results.history()), 1)
+        self.assertEqual(results.records(RUN, "mix60_40", "positions", "2025-01-03", 1)["total"], 0)
+        self.assertEqual(len(results.records(RUN, "mix60_40", "positions", None, 2)["rows"]), 1)
+        self.assertEqual(self.request(f"/reports/{RUN}/cases/mix60_40/report.html")[0], 404)
+        for path in ("/static/..", "/static/secret", "/api/runs/../a/orders", f"/api/runs/{RUN}/mix60_40/config"):
+            self.assertEqual(self.request(path)[0], 404)

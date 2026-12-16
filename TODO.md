@@ -14,6 +14,25 @@
 - [x] 用 Git 子模块固定 Qlib 提交，配置 uv editable 安装，在回测配置中记录源码提交和本地修改状态。
 - [x] 用 `scripts/build_release.py` 生成主程序和定制 Qlib 的 wheel 及带哈希的安装清单，在独立环境中验证。
 
+### v0.4 单用户网页
+
+- [x] `web/app.py` 与 `web/static/` 提供手机工作台、策略模板、组合参数、交易成本编辑和任务操作。
+- [x] `web/jobs.py` 串行调度独立回测进程，记录进度，支持取消与重启核对。
+- [x] `web/results.py` 读取历史结果，支持跨实验对比和持仓、成交、委托查询。
+- [x] `docs/web.md` 记录本机使用、Cloudflare Access、Tunnel 回源和资源控制。
+
+### v0.4.1 任务队列与资源控制
+
+- [x] `web/jobs.py` 合并重复任务，隔离损坏记录，记录耗时、内存峰值和失败阶段，支持重试。
+- [x] `web/resources.py` 读取 `configs/runtime.json`，检查可用内存、磁盘、子进程内存和超时。
+- [x] `web/static/app.js` 按任务状态调整刷新频率，页面隐藏时暂停轮询。
+
+### v0.4.2 历史回测与报告
+
+- [x] `web/results.py` 增量索引、重建索引、按日分页、名称、备注和收藏保护。
+- [x] `web/static/app.js` 筛选收藏，高亮方案参数和成本差异。
+- [x] `report_view.py` 按需生成报告，命令行可用 `--export-html` 保存离线页面，默认省略 HTML 和 PNG。
+
 ## 2. 实施顺序
 
 | 阶段 | 交付结果 | 依赖 |
@@ -193,21 +212,24 @@
 - [x] 加载策略 JSON 和命令行运行参数，校验字段与跨字段约束，记录生效配置和软件版本。
 - [x] 补充方案输入数据摘要、可选的全量快照校验、主仓库提交与依赖锁摘要。
 - [x] 核对单方案与原命令行结果，验证多方案账户隔离和顺序无关性，再验证重合持仓的订单合并。
-- [ ] 创建运行 ID，连接数据、策略、回测与报告，区分成功和失败状态。
+- [x] 创建运行 ID，连接数据、策略、回测与报告，区分成功和失败状态。
 - [ ] 保存目标、订单、成交、流水、持仓、净值、指标和日志。
-- [x] `report.py` 生成 HTML 报告、净值图和明细 CSV，记录未成交原因分类，核对资金和持仓。
+- [x] `report.py` 生成绩效数据、明细 CSV 和可选的 HTML 报告，记录未成交原因分类，核对资金和持仓。
+- [x] v0.3 统一单账户和多方案的年化收益、波动率、夏普、卡玛、超额收益、换手率、月度胜率和回撤恢复口径。
+- [x] v0.3 支持离线切换净值和回撤、按交易日读数、按方案查看月度热力图及导出分月收益。
 - [x] 支持预览、手动清理和回测启动时自动清理，保护最近的结果和带 `.keep` 的目录。
 - [ ] 为数据准备、运行实验和重新生成报告提供命令行入口。
 
 | 文件 | 功能 |
 | --- | --- |
 | `src/ashare_quant/config.py` | 加载显式配置引用、校验字段并生成完整生效配置 |
-| `configs/runtime.json` | 配置交易成本、最小滑点、容量、自动清理开关、保留天数和最近保留次数 |
+| `configs/runtime.json` | 配置交易成本、最小滑点、容量、网页资源限制、自动清理开关、保留天数和最近保留次数 |
 | `src/ashare_quant/cleanup.py` | 校验回测状态，按保留规则预览或删除过期结果 |
 | `src/ashare_quant/experiments/runner.py` | 编排一次实验并处理运行状态与错误 |
 | `src/ashare_quant/experiments/artifacts.py` | 保存版本清单和结果，关联运行 ID 与快照 ID |
-| `src/ashare_quant/analytics/metrics.py` | 计算基本收益、回撤、换手和费用，明确基准口径 |
-| `src/ashare_quant/analytics/report.py` | 将运行产物组织为基本报告 |
+| `src/ashare_quant/metrics.py` | 从账户净值计算风险、收益、换手和分期表现 |
+| `src/ashare_quant/report.py` | 核对交易流水、账户与持仓，导出明细和对比结果 |
+| `src/ashare_quant/report_view.py`、`report.css`、`report.js` | 生成手机和桌面共用的离线报告 |
 | `src/ashare_quant/cli.py` | 解析命令行参数并调用业务入口 |
 | `docs/config/config.schema.json` | 统一策略输入的结构与字段约束，回测区间、数据和初始资金由命令行传入 |
 
@@ -297,7 +319,7 @@
 | `runs/<run_id>/positions.parquet` | 每日实际持仓 |
 | `runs/<run_id>/equity.parquet` | 现金、市值与净值序列 |
 | `runs/<run_id>/metrics.json` | 绩效指标 |
-| `runs/<run_id>/report.html` | 实验报告 |
+| `runs/<run_id>/cases/<key>/report.html`、`runs/<run_id>/comparison.html` | 可选离线报告 |
 | `runs/<run_id>/run.log` | 执行日志与失败原因 |
 | `runs/<run_id>/research.parquet` | 独立研究的样本或统计结果，仅在对应研究中产生 |
 

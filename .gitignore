@@ -4,6 +4,7 @@
 # 本地环境和回测结果
 /.venv/
 /runs/
+/state/
 /mlruns/
 __pycache__/
 *.egg-info/

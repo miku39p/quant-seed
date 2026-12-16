@@ -13,13 +13,6 @@ RULESET = "cn-open-v3"
 TICK_CNY = 0.01
 PREVIOUS_AMOUNT = "Ref($amount, 1)"
 PREVIOUS = "Ref($close, 1)"
-REASONS = {
-    "capacity": "超过成交额上限", "invalid_amount": "前日成交额缺失或无效",
-    "filled": "全部成交", "lot": "申报数量取整", "cash": "可用资金不足",
-    "limit_up": "开盘触及上限", "limit_down": "开盘触及下限",
-    "invalid_open": "开盘价缺失或无效", "invalid_previous": "前收缺失或无效",
-    "invalid_factor": "复权因子缺失或无效", "missing_quote": "无当日行情",
-}
 
 
 @dataclass(frozen=True)

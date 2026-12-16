@@ -89,14 +89,14 @@ def make_plan(case, period):
     return plan, contributions, pd.DataFrame(coverage), samples
 
 
-def simulate(args, case, period):
+def simulate(args, case, period, progress=None):
     if not (args.data / "instruments" / f"{case.universe}.txt").is_file():
         raise ValueError(f"股票池缺失，找不到 instruments/{case.universe}.txt")
     plan, contributions, coverage, samples = make_plan(case, period)
     # 所有曾经入选的证券都保留完整成交行情，包括调出股票池后的持仓。
     codes = sorted({row["instrument"] for rows in plan.values() for row in rows})
     days = period.days
-    strategy = PortfolioStrategy(plan)
+    strategy = PortfolioStrategy(plan, progress)
     exchange = OpenExchange(
         start_time=days[0], end_time=days[-1], codes=codes,
         open_cost=args.open_cost, close_cost=args.close_cost, min_cost=args.min_cost,

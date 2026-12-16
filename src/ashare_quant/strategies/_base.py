@@ -1,7 +1,5 @@
 """共用的等权选股规则，输入为单个信号日的候选证券。"""
 
-import numpy as np
-
 
 class EqualWeightStrategy:
     """子类提供行情字段和逐股分数。分数越高，买入优先级越高。"""
@@ -18,6 +16,8 @@ class EqualWeightStrategy:
 
     @classmethod
     def rank_targets(cls, sample, args):
+        import numpy as np
+
         valid = sample.loc[np.isfinite(sample.close) & (sample.close > 0)]
         scores = cls.score(valid, args).reindex(valid.index)
         ranked = valid.assign(score=scores).loc[np.isfinite(scores)]

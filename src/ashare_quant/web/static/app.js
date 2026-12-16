@@ -1,0 +1,580 @@
+'use strict';
+const $ = id => document.getElementById(id);
+const page = $('page');
+const esc = value => String(value ?? '').replace(/[&<>"']/g,c=>({
+  '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'
+}[c]));
+const pct = v => v == null ? '—' : (v>0?'+':'')+(v*100).toFixed(2)+'%';
+const num = v => v == null ? '—' : Number(v).toLocaleString('zh-CN',{maximumFractionDigits:2});
+const colored = v => `<strong class="${v>0?'up':'down'}">${pct(v)}</strong>`;
+const labels = {success:'已完成',running:'运行中',incomplete:'未完成',queued:'等待中',
+  failed:'失败',cancelled:'已取消',cancelling:'取消中',pending:'待执行'};
+const pill = s => `<span class="pill ${esc(s)}">${labels[s] || '未知状态'}</span>`;
+const fmt = t => new Date(t).toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false});
+const created = id => fmt(id.replace(/^backtest-(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)\d+Z$/,'$1-$2-$3T$4:$5:$6Z'));
+const selected = new Set();
+let opts, runs=[], jobs=[], dispose, route='', version=0, active=false;
+const cases = () => runs.flatMap(r=>r.cases.filter(c=>c.status==='success').map(c=>({...c,run:r,id:r.id+'/'+c.key})));
+const find = id => cases().find(c=>c.id===id);
+const report = c => `/reports/${c.run.id}/cases/${c.key}/report.html`;
+const range = r => esc(r.options.actual_start)+' 至 '+esc(r.options.actual_end);
+const link = (c,label) => `<a href="#case/${c.id}">${label}</a>`;
+function notice(msg=''){
+  $('notice').textContent=msg;
+  $('notice').hidden=!msg;
+}
+async function api(url,body,token){
+  const response=await fetch('/api/'+url,body===undefined?{}:{
+    method:'POST',headers:{'Content-Type':'application/json','X-Quant-Seed':'1',
+      ...(token?{'Idempotency-Key':token}:{})},body:JSON.stringify(body)
+  });
+  if(!response.headers.get('Content-Type')?.includes('application/json')) throw Error('连接中断或登录已过期，请刷新页面');
+  const data=await response.json();
+  if(!response.ok) throw Error(data.error||'请求失败');
+  return data;
+}
+function jobList(all){
+  const data=all?jobs:jobs.filter(j=>['running','queued','cancelling'].includes(j.status));
+  if(!data.length)return all?'<section class="empty">还没有网页任务，点击「新建回测」开始。</section>':'';
+  return `<section><div class="row"><h2>${all?'最近任务':'正在执行与排队'}</h2>${all?'':'<a href="#jobs">全部任务 →</a>'}</div>`+
+    data.map(j=>{
+      const r=runs.find(r=>r.id===j.run_id);
+      return `<div class="list"><div class="row"><b>${esc(j.label)}</b>${pill(j.status)}</div>
+      <div class="row"><small>${fmt(j.created*1000)} · ${esc(j.stage)} ${j.status==='running'?j.progress+'%':''}</small>
+      ${['running','queued'].includes(j.status)?`<button class="danger subtle" data-cancel="${j.id}">取消任务</button>`:
+        r?`<a href="#run/${r.id}">查看结果 →</a>`:j.status==='success'?'<small>结果已清理</small>':''}</div>
+      ${j.status==='running'?`<progress value="${j.progress}" max="100"></progress>`:''}
+      ${j.seconds!=null?`<small>用时 ${num(j.seconds)} 秒 · 峰值 ${num(j.peak_mb)} MiB</small>`:''}
+      ${j.error?`<p class="error">${esc(j.last_stage)} · ${esc(j.error)}</p>`:''}
+      ${['failed','cancelled'].includes(j.status)?`<div class="tools">
+        <a href="#retry/${j.id}">修改参数</a><button class="subtle" data-retry="${j.id}">重新运行</button></div>`:''}</div>`;
+    }).join('')+'</section>';
+}
+function card(r){
+  const body=r.cases.map(c=>{
+    const id=r.id+'/'+c.key;
+    const param=c.config.portfolio;
+    return c.status==='success'?`<div class="item">
+      <label class="check"><input type="checkbox" data-pick="${id}" aria-label="选择 ${c.key}" ${selected.has(id)?'checked':''}></label>
+      <div><a href="#case/${id}">${c.key}</a><small>${esc(opts.universes[param.universe])} · 每 ${esc(param.interval)} 日调仓</small></div>
+      <a href="#case/${id}">${colored(c.metrics.net_return)}　›</a></div>`:
+      `<p>${c.key} · ${esc(labels[c.status])} ${esc(c.error)}</p>`;
+  }).join('');
+  return `<section class="experiment"><div class="row"><h3>${esc(r.name)||range(r)}</h3>${pill(r.status)}</div>
+    ${r.name?`<p>${range(r)}</p>`:''}
+    <small>${created(r.id)} 创建 · ${r.cases.length} 个方案</small>
+    ${r.note?`<p class="note">${esc(r.note)}</p>`:''}
+    <div class="tools"><button class="subtle star" aria-pressed="${r.favorite}" data-favorite="${r.id}">
+    ${r.favorite?'★ 已收藏':'☆ 收藏'}</button><button class="subtle" data-notes="${r.id}">名称与备注</button></div>
+    <div class="list">${body}</div><div class="row list">
+    <button class="subtle" data-copy="${r.id}">复用参数</button>
+    ${r.comparison?`<a href="/reports/${r.id}/comparison.html">查看对比报告 ↗</a>
+    <a href="/reports/${r.id}/comparison.html?download=1" download>导出</a>`:''}</div></section>`;
+}
+function pickLink(){
+  return `<a class="btn" href="#compare" id="picked">对比已选 (${selected.size})</a>`;
+}
+function history(list=runs){
+  return list.length?`<div class="deck">${list.map(card).join('')}</div>`:'<div class="empty">没有匹配的回测</div>';
+}
+function hero(c){
+  const m=c.metrics;
+  return `<section class="hero"><div class="row"><small>${route==='home'?'最近完成 · ':''}${range(c.run)}</small>
+    <span class="pill">${esc(opts.universes[c.config.portfolio.universe])}</span></div>
+    <div class="row"><h2>${c.key}</h2><div class="tools"><a class="more" href="${report(c)}">完整报告 ↗</a>
+    <a class="more" href="${report(c)}?download=1" download>导出</a></div></div>
+    <div class="metrics">${[['累计净收益',pct(m.net_return)],['最大回撤',pct(m.max_drawdown)],
+    ['年化收益',pct(m.annualized_return)],['夏普比率',num(m.sharpe_ratio)]].map(([k,v])=>`<div><small>${k}</small><strong>${v}</strong></div>`).join('')}</div></section>`;
+}
+function chart(){
+  return `<section><div class="chart-title"><h2>净值与回撤</h2><div id="tabs">
+  <button data-mode="nav" aria-pressed="true">净值</button><button data-mode="dd" aria-pressed="false">回撤</button></div></div>
+  <p id="fallback">正在读取曲线…</p><div id="live" hidden><div id="legend"></div>
+  <svg id="graph" role="img" aria-label="净值曲线"></svg><input type="range" min="0" step="1" id="timeline" aria-label="选择交易日">
+  <div class="row"><span id="stamp"></span><small>拖动查看 · 虚线为基准</small></div></div></section>`;
+}
+async function plot(list,daily=false){
+  const current=version;
+  const data=await Promise.all(list.map(c=>api('runs/'+c.id+'/series'+(daily?'?daily=1':''))));
+  if(current!==version)return;
+  const {dates,bench}=data[0];
+  if(data.some(d=>d.dates.length!==dates.length||d.dates.some((v,i)=>dates[i]!==v||Math.abs(d.bench[i]-bench[i])>1e-8))){
+    $('fallback').textContent='交易日或基准序列不同，保留各自完整区间的指标，暂停叠图。';
+    $('tabs').hidden=true;
+    return;
+  }
+  const lines=[...data.map((d,i)=>({nav:d.nav,name:(list.length>1?(i+1)+' · ':'')+list[i].key})),
+    {name:'沪深 300',benchmark:true,nav:bench}];
+  for(const l of lines){
+    let high=1;
+    l.dd=l.nav.map(v=>v/(high=Math.max(high,v))-1);
+  }
+  dispose=mountChart({dates,lines});
+  return data[0];
+}
+function table(head,rows,labels=false){
+  return `<div class="scroll"><table><thead><tr>${head.map(v=>`<th>${v}</th>`).join('')}</tr></thead>
+    <tbody>${rows.map(row=>'<tr>'+row.map((v,i)=>`<td${labels?' data-label="'+esc(head[i])+'"':''}>${v}</td>`).join('')+'</tr>').join('')}</tbody></table></div>`;
+}
+function compare(){
+  const list=[...selected].map(find).filter(Boolean);
+  page.innerHTML=`<div class="row"><h1>方案对比</h1><a href="#history">选择历史方案 →</a></div>
+    <p>从历史回测中勾选 2 至 6 个方案。仅叠加交易日和基准行情一致的曲线。</p>
+    <section>${list.map((c,i)=>`<div class="row"><div>${link(c,(i+1)+' · '+c.key)}
+      <p>${range(c.run)} · ${created(c.run.id)} 创建</p></div>
+      <button class="subtle" data-remove="${c.id}">移除</button></div>`).join('')||'<p>还没有选中方案。</p>'}</section>`;
+  if(list.length<2)return;
+  const fields=[['初始资金','cash'],['行情快照','snapshot'],['基准','benchmark'],['交易规则','ruleset'],['版本','quant_seed'],
+    ...Object.entries(costNames).map(([k,v])=>[v,k])];
+  const different=fields.filter(([,k])=>new Set(list.map(c=>c.run.options[k])).size>1);
+  const parameters=list.map(c=>{
+    const {portfolio,strategies}=c.config;
+    const data={'股票池':opts.universes[portfolio.universe],'目标仓位':portfolio.exposure*100+'%','调仓间隔':portfolio.interval};
+    strategies.forEach((item,i)=>{
+      const label=`策略 ${i+1} · `;
+      data[label+'类型']=opts.models[item.name]?.title||item.name;
+      data[label+'权重']=num(item.weight*100)+'%';
+      data[label+'持股数']=item.count;
+      for(const [k,v] of Object.entries(item.params))data[label+(paramNames[k]||k)]=v;
+    });
+    return data;
+  });
+  const parameterRows=[...new Set(parameters.flatMap(d=>Object.keys(d)))].map(k=>[k,...parameters.map(d=>d[k])]);
+  for(const [name,k] of different)parameterRows.push([name,...list.map(c=>c.run.options[k])]);
+  const differences=parameterRows.filter(([, ...values])=>new Set(values).size>1);
+  const rows=[['净收益','net_return',colored],['年化收益','annualized_return',pct],['基准收益','benchmark_return',pct],
+    ['最大回撤','max_drawdown',pct],['年化波动率','annualized_volatility',pct],['夏普比率','sharpe_ratio',num],
+    ['卡玛比率','calmar_ratio',num],['月度胜率','monthly_win_rate',pct],['日均双边换手','average_daily_turnover',pct],
+    ['费用（元）','fees',num],['成交笔数','fills',num]];
+  page.insertAdjacentHTML('beforeend',(differences.length?`<p class="hint">有 ${differences.length} 项参数不同，已在下表标出。</p>`:'')+
+    chart()+`<section><h2>全区间指标</h2>${table(['方案',...list.map((c,i)=>link(c,(i+1)+' · '+c.key))],[
+      ...rows.map(([name,k,f])=>[name,...list.map(c=>f(c.metrics[k]))]),
+      ...parameterRows.map(row=>row.map(v=>differences.includes(row)?`<mark>${esc(v??'—')}</mark>`:esc(v??'—')))
+    ])}<p>— 表示未定义或不适用。左右滑动查看各列。</p></section>`);
+  return plot(list);
+}
+
+const costNames={open_cost:'买入费率',close_cost:'卖出费率',min_cost:'最低费用（元）',
+  slippage_bps:'滑点（基点）',min_slippage_ticks:'最小滑点档数',max_participation:'成交额上限比例'};
+const paramNames={lookback:'回看天数',fast:'短均线',slow:'长均线'};
+const templateNames={combined:'动量与双均线组合',compare:'三个方案对比',compare_universes:'股票池对比',
+  momentum:'20 日动量',reversal:'10 日反转',double_ma:'双均线强度'};
+const option=(key,name,value)=>`<option value="${esc(key)}" ${key===value?'selected':''}>${esc(name)}</option>`;
+const choices=(list,value)=>Object.entries(list).map(([k,v])=>option(k,v,value)).join('');
+const input=(name,title,val,attrs='type="number" min="1"')=>
+  `<label>${esc(title)}<input required name="${esc(name)}" value="${esc(val)}" ${attrs}></label>`;
+const decimal='type="number" step="any" min="0"';
+const ratio=decimal+' max="1"';
+const button=(action,text)=>`<button type="button" data-edit="${action}">${text}</button>`;
+function params(name,values={}){
+  return Object.entries(opts.models[name].parameters).map(([k,p])=>{
+    const v=values[k]??({lookback:20,fast:5,slow:20}[k]??p.minimum??1);
+    return input(k,paramNames[k]||k,v,`type="number" step="${p.type==='integer'?1:'any'}" min="${p.minimum??0}"`);
+  }).join('');
+}
+function signal(s){
+  return `<div class="signal"><div class="row"><select aria-label="策略类型" name="model">
+    ${Object.entries(opts.models).map(([k,m])=>option(k,m.title,s.name)).join('')}</select>
+    ${button('deleteSignal','移除')}</div><div class="fields">
+    ${input('weight','权重（0 至 1）',s.weight,ratio)}${input('count','持股数',s.count)}
+    <div class="params">${params(s.name,s.params)}</div></div></div>`;
+}
+function portfolio(k,c){
+  const p=c.portfolio;
+  return `<section class="case"><div class="row"><h2>账户方案</h2>${button('deleteCase','移除方案')}</div>
+    <div class="fields">${input('key','方案名',k,'type="text" maxlength="64" pattern="[a-z][a-z0-9_]*"')}
+    <label>股票池<select name="universe">${choices(opts.universes,p.universe)}</select></label>
+    ${input('interval','调仓间隔（交易日）',p.interval)}
+    ${input('exposure','仓位（0 至 1）',p.exposure,ratio)}</div>
+    <div class="signals">${c.strategies.map(signal).join('')}</div>
+    <div class="row">${button('addSignal','＋ 添加策略')}<small class="sum"></small></div></section>`;
+}
+function totals(){
+  document.querySelectorAll('.case').forEach(el=>{
+    const sum=[...el.querySelectorAll('[name=weight]')].reduce((s,i)=>s+Number(i.value),0);
+    const label=el.querySelector('.sum');
+    label.textContent='权重合计 '+(sum*100).toFixed(2)+'%';
+    label.classList.toggle('error',Math.abs(sum-1)>1e-9);
+  });
+}
+function buildForm(r){
+  if(!opts.last||!Object.keys(opts.templates).length){
+    page.innerHTML='<section>请先在服务器上准备本地行情和策略模板。</section>';
+    return;
+  }
+  const t=opts.templates.momentum?'momentum':Object.keys(opts.templates)[0];
+  const o=r?.options??{};
+  const dates=`type="date" min="${esc(opts.first)}" max="${esc(opts.last)}"`;
+  const yearStart=opts.last.slice(0,4)+'-01-01';
+  page.innerHTML=`<h1>新建回测</h1><p>行情快照 ${esc(opts.snapshot)} · ${esc(opts.first)} 至 ${esc(opts.last)}</p>
+    <form id="form"><section><h2>回测设置</h2><div class="fields">
+    <label>策略模板<select id="preset">${r?'<option value="">历史参数</option>':''}
+    ${Object.keys(opts.templates).map(k=>option(k,templateNames[k]||k,r?'':t)).join('')}</select></label>
+    ${input('start','开始日期',o.start??(opts.first>yearStart?opts.first:yearStart),dates)}
+    ${input('end','结束日期',o.end??opts.last,dates)}
+    ${input('cash','每户初始资金（元）',o.cash??1000000,decimal)}
+    </div><p>各方案独立运行。同一方案内的策略合并到一个账户，权重合计需为 100%。</p>
+    ${r?'<p>使用当前行情快照与交易规则。</p>':''}</section>
+    <div id="cases"></div><div class="tools title">${button('addCase','＋ 添加对比方案')}</div>
+    <details class="panel"><summary>交易成本与成交设置</summary><div class="fields cost">
+    ${Object.entries(costNames).map(([k,label])=>input(k,label,o[k]??opts.trading[k],k==='min_slippage_ticks'?'type="number" min="0"':decimal)).join('')}
+    </div><p>费率使用小数，0.0005 表示 0.05%。成交额上限比例为 0 时关闭。</p></details>
+    <div class="row submit"><small>按提交顺序执行，关闭网页后回测会继续。</small>
+    <button class="primary" type="submit">开始回测 →</button></div></form>`;
+  const fill=entries=>{
+    $('cases').innerHTML=entries.map(([k,c])=>portfolio(k,c)).join('');
+    totals();
+  };
+  fill(r?r.cases.map(c=>[c.key,c.config]):Object.entries(opts.templates[t].cases));
+  $('preset').onchange=e=>{
+    if(e.target.value)fill(Object.entries(opts.templates[e.target.value].cases));
+    else if(r)fill(r.cases.map(c=>[c.key,c.config]));
+  };
+  $('form').oninput=totals;
+  $('form').onchange=e=>{
+    if(e.target.name==='model')e.target.closest('.signal').querySelector('.params').innerHTML=params(e.target.value);
+  };
+  $('form').onsubmit=postForm;
+}
+function edit(b){
+  const el=b.closest('.case');
+  const group=document.querySelectorAll('.case');
+  switch(b.dataset.edit){
+    case 'addCase':{
+      if(group.length>=6)throw Error('一次最多 6 个方案');
+      let i=group.length+1;
+      while([...document.getElementsByName('key')].some(n=>n.value==='case'+i))i++;
+      const item=Object.values((opts.templates.momentum||Object.values(opts.templates)[0]).cases)[0];
+      $('cases').insertAdjacentHTML('beforeend',portfolio('case'+i,item));
+      break;
+    }
+    case 'deleteCase':
+      if(group.length===1)throw Error('至少保留一个方案');
+      el.remove();break;
+    case 'addSignal':{
+      if(el.querySelectorAll('.signal').length>=8)throw Error('每个方案最多 8 个策略');
+      el.querySelector('.signals').insertAdjacentHTML('beforeend',signal({name:'momentum',weight:0,count:10}));
+      break;
+    }
+    case 'deleteSignal':
+      if(el.querySelectorAll('.signal').length===1)throw Error('至少保留一个策略');
+      b.closest('.signal').remove();
+  }
+  totals();
+}
+async function postForm(event){
+  event.preventDefault();
+  const form=event.target, submit=form.querySelector('[type=submit]');
+  if(submit.disabled)return;
+  notice();
+  submit.disabled=true;
+  submit.textContent="正在提交…";
+  try{
+    const fd=new FormData(form);
+    const config={version:1,cases:Object.create(null)};
+    for(const el of form.querySelectorAll('.case')){
+      const value=k=>el.querySelector('[name='+k+']').value;
+      const key=value('key');
+      if(Object.hasOwn(config.cases,key))throw Error('方案名重复，请修改');
+      const portfolio={universe:value('universe'),interval:+value('interval'),exposure:+value('exposure')};
+      const strategies=[...el.querySelectorAll('.signal')].map(s=>{
+        const val=k=>s.querySelector('[name='+k+']').value;
+        const params=Object.fromEntries([...s.querySelectorAll('.params input')].map(x=>[x.name,+x.value]));
+        return {name:val('model'),weight:+val('weight'),count:+val('count'),params};
+      });
+      config.cases[key]={portfolio,strategies};
+    }
+    const trading=Object.fromEntries(Object.keys(costNames).map(k=>[k,Number(fd.get(k))]));
+    await enqueue({config,start:fd.get('start'),end:fd.get('end'),cash:+fd.get('cash'),trading},form);
+    location.hash='jobs';
+  }catch(e){notice(e.message);submit.disabled=false;submit.textContent="开始回测 →";}
+}
+async function enqueue(payload,el){
+  const raw=JSON.stringify(payload);
+  if(el.lastPayload!==raw){
+    el.lastPayload=raw;
+    el.requestKey=crypto.randomUUID();
+  }
+  await api('jobs',payload,el.requestKey);
+}
+function money(value, digits=2){
+  if(value==null || value==='' || !Number.isFinite(+value))return '—';
+  return Number(value).toLocaleString('zh-CN',{minimumFractionDigits:digits,maximumFractionDigits:digits});
+}
+function shares(value){
+  if(value==null || value==='')return '—';
+  return +value>0 && +value<0.01 ? '&lt;0.01' : num(value);
+}
+function accountTable(name,rows,all){
+  const positions=name==='positions';
+  const headings=positions?['证券','股数','含费成本/股','市值','占比']:
+    ['证券','方向','委托参考价/股','委托股数','成交价/股','成交股数','成交金额','费用','执行结果'];
+  const cells=rows.map(r=>{
+    const stock=esc(r.instrument)+(r.stale==='True'?'<small>缺收盘价</small>':'');
+    if(positions)return [stock,shares(r.shares),money(r.cost_per_share,4),money(r.value),
+      r.weight?(100*r.weight).toFixed(2)+'%':'—'];
+    const side=r.side==='BUY'?'<b class="up">买入</b>':'<b class="down">卖出</b>';
+    const values=[stock,side,money(r.reference_cny),shares(r.requested_shares),
+      money(r.price_cny),shares(r.filled_shares),money(r.value),money(r.cost),
+      `<span class="${r.status==='unfilled'?'error':''}">${esc(r.execution)}</span>`];
+    if(all)values.unshift(esc(r.trade_date));
+    return values;
+  });
+  if(all)headings.unshift('日期');
+  return table(headings,cells,true);
+}
+
+async function detail(c){
+  const current=version;
+  page.innerHTML=hero(c)+chart()+`<section class="daily">
+    <div class="row"><h2>每日账户</h2><button class="subtle" data-copy="${c.run.id}">复用本次参数</button></div>
+    <div id="accountDay">正在读取交易日…</div>
+    <div id="positions"></div><div id="orders"></div>
+    <details class="accountHelp"><summary>股数、成本和成交价怎么算？</summary>
+    <p>股数按当日复权因子换算，可能有小数。成本按买入金额加买入手续费计算，加仓时加权平均，部分卖出时剩余持仓沿用原单位成本。占比按收盘市值除以含现金的总资产计算。</p>
+    <p>策略按前收定量，委托股数为执行取整前的计划股数。开盘撮合没有指定限价，委托参考价取滑点前的开盘价。成交价含滑点，成交金额与手续费分列。价格和金额单位均为元，缺失数据用“—”表示。</p>
+    </details></section>`;
+  const data=await plot([c],true);
+  if(current!==version || !data)return;
+  const {dates,account}=data;
+  const latest=dates.length-1;
+  let index=latest, all=false;
+  const pending={positions:0,orders:0};
+  $('accountDay').innerHTML=`<div class="dayNav">
+    <button id="prevDay" aria-label="上一交易日">上一日</button>
+    <label class="dayChoice"><span id="dayLabel" aria-hidden="true"></span>
+      <select id="date" aria-label="选择交易日">${dates.map((day,i)=>
+        `<option value="${esc(day)}">${esc(day)} · ${account[i].positions} 只 · ${account[i].orders} 笔委托</option>`).reverse().join('')}</select>
+    </label>
+    <button id="nextDay" aria-label="下一交易日">下一日</button></div>
+    <div id="balance"></div>`;
+
+  async function load(name,n=1){
+    const seq=++pending[name], container=$(name);
+    const positions=name==='positions';
+    const full=!positions && all;
+    const date=full?'':dates[index];
+    const total=full?c.metrics.orders:account[index][name];
+    const heading=positions?'收盘持仓':'交易记录';
+    const tools=positions?`<button class="subtle" id="jumpOrders">交易记录 ${account[index].orders} 笔 ↓</button>`:
+      `<button class="subtle" id="allDays">${full?'返回当日':'全部日期'}</button>`;
+    container.innerHTML=`<div class="row"><h3>${heading} <span class="pill">${total} ${positions?'只':'笔'}</span></h3>${tools}</div>
+      ${!positions && !full?`<small>${esc(date)}</small>`:''}
+      <div class="records"><p>正在读取…</p></div>`;
+    if(positions)$('jumpOrders').onclick=()=>{
+      if(all){all=false;load('orders');}
+      $('orders').scrollIntoView({block:'start'});
+    };
+    else $('allDays').onclick=()=>{all=!all;load('orders');};
+    const records=container.querySelector('.records');
+    if(!total){
+      records.innerHTML=`<div class="empty">${positions?'当日收盘空仓':'当日没有委托'}</div>`;
+      return;
+    }
+    try{
+      const response=await api(`runs/${c.id}/${name}?date=${encodeURIComponent(date)}&page=${n}`);
+      if(current!==version || pending[name]!==seq)return;
+      const pages=Math.ceil(response.total/30);
+      records.innerHTML=accountTable(name,response.rows,full);
+      if(pages>1){
+        records.insertAdjacentHTML('beforeend',`<div class="row pager">
+          <button ${n===1?'disabled':''}>上一页</button><small>第 ${n} / ${pages} 页</small>
+          <button ${n===pages?'disabled':''}>下一页</button></div>`);
+        const [prev,next]=records.querySelectorAll('button');
+        const go=page=>{load(name,page);container.scrollIntoView({block:'start'});};
+        prev.onclick=()=>go(n-1);
+        next.onclick=()=>go(n+1);
+      }
+    }catch(e){
+      if(current===version && pending[name]===seq)records.textContent=e.message;
+    }
+  }
+
+  function selectDay(i){
+    if(i<0 || i>latest)return;
+    index=i;
+    all=false;
+    $('date').value=dates[i];
+    $('dayLabel').textContent=dates[i];
+    $('prevDay').disabled=i===0;
+    $('nextDay').disabled=i===latest;
+    $('timeline').value=i;
+    $('timeline').dispatchEvent(new Event('input'));
+    const day=account[i];
+    $('balance').innerHTML=[['总资产',day.total],['持仓市值',day.value],['现金',day.cash]]
+      .map(([label,value])=>`<div><small>${label}（元）</small><b>${money(value)}</b></div>`).join('');
+    load('positions');
+    load('orders');
+  }
+  $('date').onchange=()=>selectDay(dates.indexOf($('date').value));
+  $('prevDay').onclick=()=>selectDay(index-1);
+  $('nextDay').onclick=()=>selectDay(index+1);
+  $('timeline').onchange=()=>selectDay(+$('timeline').value);
+  $('graph').onpointerup=()=>selectDay(+$('timeline').value);
+  selectDay(latest);
+}
+async function navigate(){
+  const current=++version;
+  dispose?.(); dispose=null;
+  notice();window.scrollTo(0,0);
+  const [name,id,key]=location.hash.slice(1).split('/');
+  route=name||'home';
+  for(const a of document.querySelectorAll('nav a'))a.classList.toggle('active',a.hash==='#'+route);
+  page.innerHTML='正在加载…';
+  if(route==='new'&&!id)return buildForm();
+  if(route==='retry'){
+    const p=await api('jobs/'+encodeURIComponent(id)+'/options');
+    if(current===version)buildForm({options:{...p,...p.trading},
+      cases:Object.entries(p.config.cases).map(([key,config])=>({key,config}))});
+    return;
+  }
+  const data=await api('runs');
+  if(current!==version)return;
+  runs=data;
+  if(route==='new'){
+    const src=runs.find(r=>r.id===id);
+    if(!src)throw Error('该实验已清理，无法复用');
+    return buildForm(src);
+  }
+  if(route==='case'&&!find(id+'/'+key)){page.innerHTML='<section>该方案不可用或已被清理。<a href="#history">返回历史</a></section>';return;}
+  for(const k of selected)if(!find(k))selected.delete(k);
+  if(route==='case'&&find(id+'/'+key))return detail(find(id+'/'+key));
+  if(route==='compare')return compare();
+  if(route==='jobs'){
+    page.innerHTML='<h1>任务队列</h1><p>最多同时运行一个回测。页面关闭后，服务器继续执行。</p><div id="queue"></div>';
+    return poll(true);
+  }
+  if(route==='history'||route==='run'){
+    const list=()=>route==='run'?runs.filter(r=>r.id===id):runs;
+    page.innerHTML=`<div class="row"><h1>历史回测</h1>${pickLink()}</div>
+    <p>勾选方案可跨实验对比，点击名称查看持仓和交易。</p>
+    <div class="tools title"><input class="search" type="search" id="search" placeholder="搜索名称、备注、方案或日期" aria-label="筛选回测">
+    <label class="check"><input type="checkbox" id="favorites">只看收藏</label>
+    <button class="subtle" id="reindex">重建索引</button></div>
+    <div id="list">${history(list())}</div>`;
+    $('reindex').onclick=async()=>{
+      await api('runs/reindex',{});await navigate();
+    };
+    $('favorites').onchange=$('search').oninput=()=>{
+      const q=$('search').value.trim().toLowerCase();
+      $('list').innerHTML=history(list().filter(r=>(!$('favorites').checked||r.favorite)&&(r.name+' '+r.note+' '+range(r)+' '+r.cases.map(c=>
+        c.key+' '+c.config.portfolio.universe+' '+opts.universes[c.config.portfolio.universe]+' '+
+        c.config.strategies.map(s=>s.name+' '+opts.models[s.name]?.title).join(' ')).join(' ')).toLowerCase().includes(q)));
+    };
+    return;
+  }
+  const c=cases()[0];
+  page.innerHTML=`<div id="queue">${jobList(false)}</div>`+
+    (c?hero(c)+chart():'<section class="empty"><h2>开始第一次回测</h2><p>选择策略模板和时间区间，即可生成一份报告。</p></section>')+
+    `<div class="row title"><h2>最近实验</h2><div class="tools">${pickLink()}<a href="#history">全部 →</a></div></div>`+
+    history(runs.slice(0,4));
+  if(c)return plot([c]);
+}
+let lastJobs='',lastQueue,timer,polling;
+function poll(force=false){
+  clearTimeout(timer);
+  if(polling)return force?polling.then(()=>poll()):polling;
+  polling=refresh().finally(()=>{
+    polling=null;
+    const delay=jobs.some(j=>['running','cancelling'].includes(j.status))?2000:active?5000:30000;
+    if(!document.hidden)timer=setTimeout(poll,delay);
+  });
+  return polling;
+}
+async function refresh(){
+  const data=await api('jobs');
+  const statuses=JSON.stringify(data.jobs.map(j=>[j.id,j.status]));
+  const changed=statuses!==lastJobs;
+  const finished=data.jobs.some(j=>['success','failed','cancelled'].includes(j.status)&&
+    !jobs.some(before=>before.id===j.id&&before.status===j.status));
+  active=data.jobs.some(j=>['running','queued','cancelling'].includes(j.status));
+  jobs=data.jobs;
+  $('health').textContent=data.free==null?'已连接':`内存可用 ${data.free} MiB · 磁盘剩余 ${num(data.disk/1024)} GiB`;
+  if(changed){
+    lastJobs=statuses;
+    if(route==='jobs')runs=await api('runs');
+    if(finished&&route==='home'&&!$('editor').open)return navigate();
+    if(finished&&['history','run'].includes(route)){
+      const current=version;
+      const updated=await api('runs');
+      if(current===version){
+        runs=updated;
+        $('search').oninput();
+      }
+    }
+  }
+  if($('queue')){
+    const html=jobList(route==='jobs');
+    if(lastQueue?.node!==$('queue')||lastQueue.html!==html){
+      $('queue').innerHTML=html;
+      lastQueue={node:$('queue'),html};
+    }
+  }
+}
+page.addEventListener('change',e=>{
+  const id=e.target.dataset.pick;
+  if(!id)return;
+  if(e.target.checked&&selected.size>=6){e.target.checked=false;notice('最多同时比较 6 个方案');return;}
+  if(e.target.checked)selected.add(id);else selected.delete(id);
+  $('picked').textContent=`对比已选 (${selected.size})`;
+});
+page.addEventListener('click',async e=>{
+  const b=e.target.closest('button');
+  if(!b)return;
+  notice();
+  const d=b.dataset;
+  if(d.favorite||d.notes){
+    const r=runs.find(x=>x.id===(d.favorite||d.notes));
+    const el=b.closest('.experiment');
+    async function update(body){
+      const updated=await api('runs/'+r.id+'/notes',body);
+      Object.assign(runs.find(item=>item.id===r.id)||r,updated);
+      if($('search'))$('search').oninput();
+      else el.outerHTML=card(r);
+    }
+    if(d.favorite){
+      if(r.favorite&&!confirm('取消收藏后，过期清理可能会删除本次实验。继续吗？'))return;
+      b.disabled=true;
+      try{await update({favorite:!r.favorite});}finally{b.disabled=false;}
+    }else{
+      const dialog=$('editor');
+      $('name').value=r.name;$('note').value=r.note;
+      $('noteError').textContent='';
+      $('cancelNotes').onclick=()=>dialog.close();
+      dialog.querySelector('form').onsubmit=async event=>{
+        event.preventDefault();
+        $('saveNotes').disabled=true;
+        try{
+          await update({name:$('name').value,note:$('note').value});
+          dialog.close();
+        }catch(e){$('noteError').textContent=e.message;}
+        finally{$('saveNotes').disabled=false;}
+      };
+      dialog.showModal();
+    }
+  }
+  if(d.retry){
+    b.disabled=true;
+    try{
+      await enqueue(await api('jobs/'+d.retry+'/options'),b);
+      await poll(true);
+    }finally{b.disabled=false;}
+  }
+  if(d.copy)location.hash='new/'+d.copy;
+  if(d.remove){selected.delete(d.remove);await navigate();}
+  if(d.edit)edit(b);
+  if(d.cancel&&confirm('确认取消这次回测？')){
+    await api('jobs/'+d.cancel+'/cancel',{});
+    await poll(true);
+  }
+});
+window.addEventListener('unhandledrejection',e=>notice(e.reason.message));
+window.addEventListener('hashchange',navigate);
+(async()=>{
+  opts=await api('options');
+  await poll();
+  await navigate();
+  document.addEventListener('visibilitychange',()=>{
+    if(document.hidden)clearTimeout(timer);else poll();
+  });
+})();

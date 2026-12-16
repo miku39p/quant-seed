@@ -1,7 +1,5 @@
 """按回看期内涨幅从高到低选股。"""
 
-import numpy as np
-
 from ._base import EqualWeightStrategy
 
 
@@ -14,6 +12,8 @@ class Strategy(EqualWeightStrategy):
 
     @staticmethod
     def score(sample, args):
+        import numpy as np
+
         valid = np.isfinite(sample.previous) & (sample.previous > 0)
         return sample.close / sample.previous.where(valid) - 1
 

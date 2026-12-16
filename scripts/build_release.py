@@ -52,9 +52,11 @@ def write_release_config(bundle, package):
     from ashare_quant.cleanup import load_retention
     from ashare_quant.config import trading_options
     from ashare_quant.provenance import project_info
+    from ashare_quant.web.resources import load_resources
 
     with chdir(ROOT):
         settings = {"trading": trading_options({}), "cleanup": {**vars(load_retention()), "auto_clean": False}}
+        settings["resources"] = vars(load_resources())
         metadata = project_info()
     (bundle / "configs").mkdir(exist_ok=True)
     (bundle / "configs/runtime.json").write_text(json.dumps(settings, indent=2) + "\n")

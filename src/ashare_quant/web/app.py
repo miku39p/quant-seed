@@ -1,0 +1,195 @@
+"""Loopback-only HTTP interface. External access requires a trusted Cloudflare Tunnel."""
+
+import json
+import math
+import re
+import sqlite3
+from contextlib import asynccontextmanager
+from datetime import date
+from pathlib import Path
+
+from starlette.applications import Starlette
+from starlette.concurrency import run_in_threadpool
+from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse
+from starlette.routing import Route
+
+from .. import strategies
+from ..config import TRADING_DEFAULTS, UNIVERSES, _unique, parse_config, trading_options
+from . import jobs, results
+from .resources import load_resources
+
+STATIC = Path(__file__).parent / "static"
+MAX_BODY = 65536
+
+
+def inputs(data):
+    models = {}
+    for name in strategies.available():
+        cls = strategies.load(name)
+        models[name] = dict(title=cls.title, parameters=cls.parameters)
+    templates = {}
+    for path in sorted(Path("configs/strategies").glob("*.json")):
+        if not path.is_symlink():
+            try:
+                templates[path.stem] = parse_config(path.read_bytes())[0]
+            except (OSError, ValueError):
+                continue
+    calendar = data / "calendars/day.txt"
+    days = calendar.read_text().split() if calendar.is_file() else []
+    return dict(models=models, templates=templates, universes=UNIVERSES, trading=trading_options({}),
+                first=days[0] if days else None, last=days[-1] if days else None, snapshot=data.name)
+
+
+def validate(body, data):
+    if not isinstance(body, dict) or set(body) != {"start", "end", "cash", "config", "trading"}:
+        raise ValueError("请填写策略、时间、资金和交易设置")
+    start, end = (date.fromisoformat(body[k]) for k in ("start", "end"))
+    if start > end or str(start) != body["start"] or str(end) != body["end"]:
+        raise ValueError("回测日期无效")
+    calendar = data / "calendars/day.txt"
+    if not calendar.is_file():
+        raise ValueError("本地行情未就绪")
+    days = calendar.read_text().split()
+    if not days or str(start) < days[0] or str(end) > days[-1] or not any(str(start) <= d <= str(end) for d in days):
+        raise ValueError("请在数据范围内选择含交易日的区间")
+    cash = body["cash"]
+    if type(cash) not in (int, float) or not math.isfinite(cash) or cash <= 0:
+        raise ValueError("初始资金必须为有限正数")
+    costs = body["trading"]
+    if not isinstance(costs, dict) or costs.keys() - TRADING_DEFAULTS.keys() or None in costs.values():
+        raise ValueError("交易设置无效")
+    config, cases = parse_config(json.dumps(body["config"], allow_nan=False))
+    if len(cases) > 6 or any(len(c.signals) > 8 for c in cases.values()):
+        raise ValueError("网页每次最多 6 个方案，每个方案最多 8 个策略")
+    return dict(body, config=config, trading=trading_options(costs), data=str(data.resolve()))
+
+
+def create_app(args):
+    policy = load_resources(args.min_free_mb)
+    host = args.public_host
+    if host and not re.fullmatch(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+", host):
+        raise ValueError("--public-host 需要小写域名，不含协议、端口和路径")
+    local = {f"127.0.0.1:{args.port}", f"localhost:{args.port}"}
+
+    @asynccontextmanager
+    async def lifespan(app):
+        with jobs.engine_lock("server"):
+            jobs.initialize()
+            scheduler = jobs.Scheduler(policy)
+            scheduler.thread.start()
+            try:
+                yield
+            finally:
+                scheduler.stop.set()
+                scheduler.thread.join()
+
+    async def submit(request):
+        raw = bytearray()
+        async for chunk in request.stream():
+            if len(raw) + len(chunk) > MAX_BODY:
+                return JSONResponse({"error": "请求超过 64 KiB"}, 413)
+            raw.extend(chunk)
+        body = json.loads(raw, object_pairs_hook=_unique)
+        if "run_id" in request.path_params:
+            updated = await run_in_threadpool(results.annotate, request.path_params["run_id"], body)
+            return JSONResponse(updated)
+        payload = await run_in_threadpool(validate, body, args.data)
+        key = await run_in_threadpool(jobs.submit, payload, policy.max_queued_jobs,
+                                      request.headers.get("idempotency-key"))
+        return JSONResponse(dict(id=key), 202)
+
+    def cancel(request):
+        jobs.cancel(request.path_params["key"])
+        return JSONResponse({"ok": True})
+
+    def records(request):
+        q = request.query_params
+        return JSONResponse(results.records(**request.path_params, date=q.get("date"), page=int(q.get("page", 1))))
+
+    def series(request):
+        return JSONResponse(results.series(**request.path_params, daily=request.query_params.get("daily") == "1"))
+
+    def report(request):
+        key = request.path_params.get("key")
+        run_id = request.path_params["run_id"]
+        try:
+            content = results.report(run_id, key, link_cases=request.query_params.get("download") != "1")
+        except (KeyError, IndexError, ValueError, TypeError, OSError):
+            raise FileNotFoundError from None
+        response = HTMLResponse(content)
+        if request.query_params.get("download") == "1":
+            response.headers["Content-Disposition"] = f'attachment; filename="{run_id}-{key or "comparison"}.html"'
+        return response
+
+    def asset(request):
+        name = request.path_params.get("name", "index.html")
+        if name == "report.js":
+            return FileResponse(STATIC.parents[1] / name)
+        if name not in ("index.html", "app.js", "style.css"):
+            raise FileNotFoundError
+        return FileResponse(STATIC / name)
+
+    def queue(request):
+        return JSONResponse(dict(jobs=jobs.recent(), free=jobs.available_mb(), minimum=policy.min_available_memory_mb,
+                                 disk=jobs.free_disk_mb(), disk_minimum=policy.min_free_disk_mb))
+
+    prefix = "/api/runs/{run_id}/{key}"
+    app = Starlette(lifespan=lifespan, routes=[
+        Route("/", asset), Route("/static/{name}", asset),
+        Route("/api/options", lambda r: JSONResponse(inputs(args.data))),
+        Route("/api/runs", lambda r: JSONResponse(results.history())),
+        Route("/api/runs/reindex", lambda r: JSONResponse(results.history(force=True)), methods=["POST"]),
+        Route("/api/runs/{run_id}/notes", submit, methods=["POST"]),
+        Route("/api/jobs/{key}/options", lambda r: JSONResponse(jobs.retry_options(r.path_params["key"]))),
+        Route("/api/jobs", queue), Route("/api/jobs", submit, methods=["POST"]),
+        Route("/api/jobs/{key}/cancel", cancel, methods=["POST"]),
+        Route(prefix + "/series", series),
+        Route(prefix + "/{name}", records),
+        Route("/reports/{run_id}/comparison.html", report),
+        Route("/reports/{run_id}/cases/{key}/report.html", report),
+    ])
+
+    async def protect(request, call_next):
+        h = request.headers
+        target = h.get("host", "")
+        if target in local:
+            origin = "http://" + target
+        elif host and target == host and h.get("cf-access-jwt-assertion"):
+            # cloudflared must validate the signature and audience via Protect with Access.
+            origin = "https://" + host
+        else:
+            return PlainTextResponse("无权访问", 403)
+        if request.method not in ("GET", "HEAD") and (
+                h.get("origin") != origin or h.get("x-quant-seed") != "1"
+                or h.get("content-type", "").split(";")[0] != "application/json"):
+            return PlainTextResponse("请求来源或格式错误", 403)
+        try:
+            response = await call_next(request)
+        except FileNotFoundError:
+            response = JSONResponse({"error": "找不到结果，可能已被清理"}, 404)
+        except sqlite3.OperationalError:
+            response = JSONResponse({"error": "任务数据库忙，请稍后重试"}, 503)
+        except jobs.Busy as exc:
+            response = JSONResponse({"error": str(exc)}, 409)
+        except (ValueError, TypeError, OverflowError, RecursionError) as exc:
+            response = JSONResponse({"error": str(exc)[:400]}, 400)
+        response.headers["Cache-Control"] = "private, no-store"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        scripts = "'self' 'unsafe-inline'" if request.url.path.startswith("/reports/") else "'self'"
+        response.headers["Content-Security-Policy"] = (
+            f"default-src 'self'; script-src {scripts}; style-src 'self' 'unsafe-inline'; "
+            "img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; object-src 'none'")
+        return response
+
+    app.add_middleware(BaseHTTPMiddleware, dispatch=protect)
+    return app
+
+
+def serve(args):
+    import uvicorn
+
+    uvicorn.run(create_app(args), host="127.0.0.1", port=args.port, workers=1, proxy_headers=False,
+                ws="none", access_log=False)

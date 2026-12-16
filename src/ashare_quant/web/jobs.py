@@ -1,0 +1,317 @@
+"""One local SQLite queue, one scheduler, one memory-isolated backtest at a time."""
+
+import json
+import logging
+import os
+import re
+import signal
+import sqlite3
+import subprocess
+import sys
+import threading
+import time
+from contextlib import closing, contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from uuid import uuid4
+
+from .resources import Resources, available_mb, free_disk_mb, worker_memory
+from ..cli import parse_args, run_experiment, write_json
+
+STATE = Path("state")
+
+
+@contextmanager
+def engine_lock(name="engine"):
+    import fcntl
+
+    STATE.mkdir(mode=0o700, exist_ok=True)
+    with (STATE / f"{name}.lock").open("a") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise Busy("已有回测或服务在运行") from exc
+        yield handle
+
+
+class Busy(ValueError):
+    pass
+
+
+@contextmanager
+def database(timeout=5):
+    with closing(sqlite3.connect(STATE / "jobs.db", timeout=timeout)) as db, db:
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA synchronous=NORMAL")
+        yield db
+
+
+def initialize():
+    STATE.mkdir(mode=0o700, exist_ok=True)
+    with database() as db:
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("""CREATE TABLE IF NOT EXISTS jobs (
+            id TEXT PRIMARY KEY, created INTEGER, payload TEXT, label TEXT,
+            status TEXT, stage TEXT, progress INTEGER DEFAULT 0, run_id TEXT, error TEXT,
+            started REAL, seconds REAL, peak_mb INTEGER, last_stage TEXT)""")
+        db.execute("CREATE INDEX IF NOT EXISTS job_status ON jobs(status)")
+        db.execute("CREATE TABLE IF NOT EXISTS requests (token TEXT PRIMARY KEY, job TEXT NOT NULL)")
+        db.execute("CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, stamp TEXT, summary TEXT)")
+
+
+def submit(payload, limit=10, token=None):
+    if token is not None and not re.fullmatch(r"[a-zA-Z0-9_-]{8,80}", token):
+        raise ValueError("提交编号无效")
+    raw = json.dumps(payload, allow_nan=False)
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        if token:
+            prior = db.execute("SELECT id,payload FROM jobs JOIN requests ON job=id WHERE token=?", (token,)).fetchone()
+            if prior:
+                if json.loads(prior["payload"]) != payload:
+                    raise Busy("提交编号已用于其他参数，请重新提交")
+                return prior["id"]
+        waiting = db.execute("SELECT id,status,payload FROM jobs WHERE status IN ('queued','running')").fetchall()
+        key = next((r["id"] for r in waiting if json.loads(r["payload"]) == payload), None)
+        if not key:
+            if sum(r["status"] == "queued" for r in waiting) >= limit:
+                raise Busy(f"已有 {limit} 个排队任务，请稍后提交")
+            key = uuid4().hex
+            db.execute("""INSERT INTO jobs(id,created,payload,label,status,stage)
+                        VALUES(?,?,?,?,'queued','等待执行')""",
+                       (key, int(time.time()), raw, " · ".join(payload["config"]["cases"])))
+        if token:
+            db.execute("INSERT INTO requests VALUES(?,?)", (token, key))
+    return key
+
+
+def retry_options(key):
+    with database() as db:
+        row = db.execute("SELECT payload FROM jobs WHERE id=?", (key,)).fetchone()
+    if not row:
+        raise FileNotFoundError
+    data = json.loads(row["payload"])
+    data.pop("data", None)
+    return data
+
+
+def recent():
+    with database() as db:
+        return [dict(row) for row in db.execute("""
+            SELECT id,created,label,status,stage,progress,run_id,error,started,seconds,peak_mb,last_stage FROM jobs
+            ORDER BY status IN ('running','cancelling') DESC, status='queued' DESC,
+            CASE WHEN status='queued' THEN rowid ELSE -rowid END
+            LIMIT (SELECT max(30,count(*)) FROM jobs WHERE status IN ('queued','running','cancelling'))""")]
+
+
+def cancel(key):
+    with database() as db:
+        changed = db.execute("""UPDATE jobs SET
+            status=CASE status WHEN 'queued' THEN 'cancelled' ELSE 'cancelling' END,
+            stage=CASE status WHEN 'queued' THEN '已取消' ELSE '正在取消' END
+            WHERE id=? AND status IN ('queued','running')""", (key,)).rowcount
+    if not changed:
+        raise Busy("任务不存在或已经结束")
+
+
+def reconcile(run_id, reason):
+    if not run_id:
+        return False, None
+    root = Path("runs") / run_id
+    path = root / "manifest.json"
+    if not re.fullmatch(r"backtest-[0-9]{8}T[0-9]{12}Z", run_id) or any(
+            p.is_symlink() for p in (root.parent, root, path, path.with_suffix(".tmp"))):
+        raise ValueError("运行路径无效")
+    if not path.is_file():
+        return False, None
+    manifest = json.loads(path.read_bytes())
+    cases = manifest["cases"]
+    if not isinstance(cases, dict) or not cases or not all(isinstance(c, dict) for c in cases.values()):
+        raise ValueError("无效的方案记录")
+    if manifest["status"] == "success":
+        if any(c.get("status") != "success" for c in cases.values()):
+            raise ValueError("方案与回测状态不一致")
+        return True, None
+    if manifest["status"] == "running":
+        manifest["status"] = "incomplete"
+        for case in cases.values():
+            if case.get("status") in ("pending", "running"):
+                case.update(status="failed", error=reason)
+        write_json(path, manifest)
+    errors = [f"{k} · {v['error']}" for k, v in cases.items() if v.get("error")]
+    return False, " / ".join(errors)[:600] or manifest.get("error")
+
+
+def finish(key, reason, peak=0, seconds=None):
+    """Handle corrupt archives independently, outside the SQLite write transaction."""
+    with database() as db:
+        row = db.execute("SELECT * FROM jobs WHERE id=?", (key,)).fetchone()
+    cancelled = row["status"] == "cancelling"
+    try:
+        success, detail = reconcile(row["run_id"], "已取消" if cancelled else reason)
+    except (ValueError, TypeError, KeyError, OSError, AttributeError, RecursionError) as exc:
+        success, detail = False, f"运行记录损坏或无法读取，{exc}"
+    status, stage = ("success", "已完成") if success else (
+        ("cancelled", "已取消") if cancelled else ("failed", "执行失败"))
+    error = None if success or cancelled else detail or row["error"] or reason
+    with database() as db:
+        db.execute("""UPDATE jobs SET status=?, stage=?, progress=?, error=?, last_stage=stage,
+                   seconds=coalesce(?,seconds), peak_mb=max(coalesce(peak_mb,0),?) WHERE id=?""",
+                   (status, stage, 100 if success else row["progress"], str(error)[:600] if error else None,
+                    seconds, peak, key))
+
+
+def terminate(proc):
+    if proc.poll() is not None:
+        return
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    proc.wait()
+
+
+class Scheduler:
+    def __init__(self, policy: Resources):
+        self.policy = policy
+        self.stop = threading.Event()
+        self.thread = threading.Thread(target=self.loop, name="backtest-queue")
+
+    def loop(self):
+        # Keep the WAL open across polls instead of checkpointing every status update.
+        with database() as db:
+            self.schedule(db)
+
+    def schedule(self, db):
+        while not self.stop.wait(0.5):
+            try:
+                if not db.execute("SELECT 1 FROM jobs WHERE status IN ('queued','running','cancelling') LIMIT 1").fetchone():
+                    continue
+                try:
+                    with engine_lock() as lock:
+                        self.dispatch(lock)
+                except Busy:
+                    self.waiting("等待其他回测结束")
+            except Exception:
+                logging.exception("回测任务调度异常")
+                self.stop.wait(3)
+
+    @staticmethod
+    def waiting(stage):
+        with database() as db:
+            db.execute("UPDATE jobs SET stage=? WHERE status='queued' AND stage!=?", (stage, stage))
+
+    def dispatch(self, lock):
+        # Only reconcile orphaned tasks while holding the lock inherited by workers.
+        with database() as db:
+            stale = db.execute("SELECT id FROM jobs WHERE status IN ('running','cancelling')").fetchall()
+            queue = db.execute("SELECT id FROM jobs WHERE status='queued' ORDER BY rowid LIMIT 1").fetchone()
+        for row in stale:
+            finish(row["id"], "服务或回测进程中断")
+        if not queue:
+            return
+        policy = self.policy
+        free = available_mb()
+        threshold = max(policy.min_available_memory_mb, policy.memory_reserve_mb)
+        if free is not None and free < threshold:
+            self.waiting(f"等待可用内存达到 {threshold} MiB")
+            return
+        if free_disk_mb() < policy.min_free_disk_mb:
+            self.waiting(f"等待可用磁盘达到 {policy.min_free_disk_mb} MiB")
+            return
+        key = queue["id"]
+        run_id = datetime.now(timezone.utc).strftime("backtest-%Y%m%dT%H%M%S%fZ")
+        with database() as db:
+            if not db.execute("""UPDATE jobs SET status='running',stage='初始化 Qlib',started=?,run_id=?
+                                WHERE id=? AND status='queued'""", (time.time(), run_id, key)).rowcount:
+                return
+        env = dict(os.environ, OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1",
+                   MKL_NUM_THREADS="1", NUMEXPR_NUM_THREADS="1")
+        try:
+            proc = subprocess.Popen([sys.executable, "-m", "ashare_quant.web.jobs", key],
+                                    env=env, start_new_session=True, pass_fds=(lock.fileno(),),
+                                    stdout=subprocess.DEVNULL)
+        except OSError as exc:
+            finish(key, f"无法启动回测，{exc}")
+            return
+        self.monitor(key, proc)
+
+    def monitor(self, key, proc):
+        start = time.monotonic()
+        policy = self.policy
+        peak = 0
+        reason = None
+        checkpoint = 0
+        while proc.poll() is None:
+            elapsed = time.monotonic() - start
+            rss, high = worker_memory(proc.pid)
+            peak = max(peak, rss, high)
+            free = available_mb()
+            if self.stop.is_set():
+                reason = "服务停止"
+            elif elapsed >= policy.job_timeout_minutes * 60:
+                reason = f"超过运行时限 {policy.job_timeout_minutes} 分钟"
+            elif policy.max_worker_memory_mb and rss > policy.max_worker_memory_mb:
+                reason = f"回测内存超过 {policy.max_worker_memory_mb} MiB"
+            elif free is not None and free < policy.memory_reserve_mb:
+                reason = f"系统可用内存低于 {policy.memory_reserve_mb} MiB"
+            elif free_disk_mb() < policy.min_free_disk_mb:
+                reason = f"磁盘可用空间低于 {policy.min_free_disk_mb} MiB"
+            if reason:
+                break
+            try:
+                with database(timeout=0.1) as db:
+                    row = db.execute("SELECT status FROM jobs WHERE id=?", (key,)).fetchone()
+                    if row and row["status"] == "cancelling":
+                        reason = "已取消"
+                        break
+                    if elapsed >= checkpoint:
+                        db.execute("UPDATE jobs SET peak_mb=?,seconds=? WHERE id=?", (peak, elapsed, key))
+                        checkpoint = elapsed + 2
+            except sqlite3.OperationalError:
+                # A missed heartbeat must never be interpreted as cancellation.
+                pass
+            self.stop.wait(0.5)
+        if reason:
+            terminate(proc)
+        finish(key, reason or f"回测进程退出，状态码 {proc.returncode}", peak, time.monotonic() - start)
+
+
+def worker(key):
+    with database() as db:
+        row = db.execute("SELECT payload,run_id FROM jobs WHERE id=?", (key,)).fetchone()
+        payload = json.loads(row["payload"])
+    last = 0
+
+    def progress(run_id, stage, percent):
+        nonlocal last
+        now = time.monotonic()
+        if "模拟第" in stage and now - last < 0.5:
+            return
+        last = now
+        try:
+            with database(timeout=0.1) as db:
+                db.execute("""UPDATE jobs SET stage=?,progress=?
+                              WHERE id=? AND status='running'""", (stage, percent, key))
+        except sqlite3.OperationalError:
+            pass
+
+    try:
+        argv = ["backtest", "--config", "web.json", "--data", payload["data"], "--start", payload["start"],
+                "--end", payload["end"], "--cash", str(payload["cash"])]
+        for field, value in payload["trading"].items():
+            argv.extend(["--" + field.replace("_", "-"), str(value)])
+        run_experiment(parse_args(argv), progress=progress, raw=json.dumps(payload["config"]).encode(),
+                       run_id=row["run_id"])
+    except Exception as exc:
+        with database() as db:
+            db.execute("UPDATE jobs SET error=? WHERE id=?", (str(exc)[:600], key))
+        raise
+
+
+if __name__ == "__main__":
+    worker(sys.argv[1])
