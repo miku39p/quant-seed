@@ -9,10 +9,15 @@ import pandas as pd
 from qlib.backtest.decision import Order
 from qlib.backtest.exchange import Exchange
 
-RULESET = "cn-open-v3"
+RULESET = "cn-open-v5"
 TICK_CNY = 0.01
 PREVIOUS_AMOUNT = "Ref($amount, 1)"
 PREVIOUS = "Ref($close, 1)"
+# Qlib trades in whole shares at unadjusted prices. The adjustment factor is kept here.
+ADJ_FACTOR = "$adj_factor"
+# Daily factors in the snapshot drift by up to about 0.1% without any corporate action.
+# A larger move against the holding's anchor factor is treated as a corporate action.
+ACTION_THRESHOLD = 0.003
 
 
 @dataclass(frozen=True)
@@ -21,10 +26,107 @@ class Rule:
     minimum: int = 100
     step: int = 100
 
-    def round_amount(self, amount, factor):
+    def round_buy(self, shares):
+        """Largest valid bid quantity not above the request, in whole shares."""
         # Never round an unaffordable quantity up by a fraction of a share.
-        shares = floor(amount * factor / self.step + 1e-10) * self.step
-        return shares / factor if shares >= self.minimum else 0.0
+        lots = floor(shares / self.step + 1e-9) * self.step
+        return lots if lots >= self.minimum else 0
+
+    def round_sell(self, shares, holding):
+        """Largest valid ask quantity not above the request.
+
+        Selling the whole holding is always allowed. A balance below one board lot
+        (100 shares, or 200 on STAR) may only leave in a single order.
+        """
+        holding = whole_shares(holding)
+        if shares >= holding - 1e-9:
+            return holding
+        if self.step == 1:
+            # STAR and BJ: at least the minimum, then any whole share.
+            lots = floor(shares + 1e-9)
+            return lots if lots >= self.minimum else 0
+        lots = floor(shares / self.step + 1e-9) * self.step
+        odd = holding % self.step
+        if odd and shares + 1e-9 >= odd:
+            # A main-board odd remainder can be added to round lots in one order.
+            lots = max(lots, floor((shares - odd) / self.step + 1e-9) * self.step + odd)
+        return lots
+
+
+def whole_shares(amount):
+    shares = round(amount)
+    if abs(amount - shares) > 1e-6:
+        raise ValueError(f"股数必须为整数，实际为 {amount}")
+    return int(shares)
+
+
+def round_fee(fee):
+    """Round a fee to whole cents, halves up, as a broker bills it.
+
+    The float is first cut to 6 decimals so that a fee such as 46.4950 that sits a
+    hair below the half cent in binary still rounds up.
+    """
+    return float(Decimal(repr(round(float(fee), 6))).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+
+
+def corporate_action(shares, ratio, reference):
+    """Convert a holding at a share-count change into whole shares plus cash in lieu.
+
+    Shares are scaled by the ratio and rounded down. The fractional share is paid at
+    the ex-date reference price, rounded to the cent.
+    """
+    exact = whole_shares(shares) * ratio
+    after = floor(exact + 1e-9)
+    cash = floor((exact - after) * reference * 100 + 0.5) / 100
+    return after, max(cash, 0.0)
+
+
+# Bonus and transfer issues are announced per 10 shares, so n new shares per 10 held
+# multiply the holding by 1 + n/10.
+BONUS_STEP = 0.1
+
+
+@dataclass(frozen=True)
+class InferredAction:
+    kind: str  # cash_dividend, bonus, bonus_and_dividend, proportional or none
+    multiple: float  # shares after / shares before, before rounding
+    dividend: float  # pre-tax cash per share held before the ex-date, in yuan
+
+
+def infer_action(ratio, previous_close):
+    """Split an adjustment factor ratio into a bonus multiple and a cash dividend.
+
+    Adjusted prices are raw prices times the factor, so across an ex-date the ratio is
+    the previous raw close P over the ex-date reference price (P - D) / s, where s is
+    the bonus multiple and D the pre-tax dividend per old share:
+
+        ratio = P * s / (P - D),  D = P * (1 - s / ratio)
+
+    The snapshot has no dividend records. s is taken as the largest 1 + n/10 not above
+    the ratio and the rest is read as cash. A ratio just below the next multiple, within
+    ACTION_THRESHOLD, is a bonus issue with no dividend. A falling factor (reverse split
+    or data revision) cannot hold a dividend and is applied proportionally.
+    """
+    if not (previous_close > 0 and ratio > 0):
+        raise ValueError(f"无法推断公司行动：比值 {ratio}，前收 {previous_close}")
+    if ratio < 1:
+        return InferredAction("proportional", ratio, 0.0)
+    steps = floor((ratio - 1) / BONUS_STEP + 1e-9)
+    if ratio >= (1 + (steps + 1) * BONUS_STEP) * (1 - ACTION_THRESHOLD):
+        steps += 1
+    multiple = round(1 + steps * BONUS_STEP, 10)
+    dividend = max(previous_close * (1 - multiple / ratio), 0.0)
+    if dividend < 0.0005:  # Below 0.1 fen per share, treat as factor noise.
+        dividend = 0.0
+    if steps and dividend:
+        kind = "bonus_and_dividend"
+    elif steps:
+        kind = "bonus"
+    elif dividend:
+        kind = "cash_dividend"
+    else:
+        kind = "none"
+    return InferredAction(kind, multiple, dividend)
 
 
 def rule_for(code, day):
@@ -67,13 +169,25 @@ class OpenExchange(Exchange):
         if q.index.has_duplicates:
             raise ValueError("成交行情存在重复的证券和交易日")
         q.loc[~np.isfinite(q["$close"]) | (q["$close"] <= 0), "$close"] = np.nan
+        # Account in whole shares and yuan. Qlib sees factor 1, so its amount is the
+        # share count and its price the unadjusted price. Corporate actions are
+        # applied to holdings by the strategy at the open, see corporate_action.
+        factor = q["$factor"].astype(float)
+        valid = np.isfinite(factor) & (factor > 0)
+        q[ADJ_FACTOR] = factor.where(valid)
+        for column in ("$open", PREVIOUS):
+            # Rows without a factor are rejected in opening() before prices are used.
+            q[column] = q[column].astype(float).where(~valid, q[column] / factor)
+        # Closing prices are for valuation only. Without a factor the raw close is unknown.
+        q["$close"] = (q["$close"].astype(float) / q[ADJ_FACTOR] * 100).round() / 100
+        q["$factor"] = np.where(valid, 1.0, np.nan)
         # Base Exchange disables rounding globally for a single missing factor.
         # Our per-order check rejects the affected rows before rounding.
         self.trade_w_adj_price = False
 
     def opening(self, code, start, end):
         opening, previous, factor = (
-            self.get_quote_info(code, start, end, field) for field in ("$open", PREVIOUS, "$factor")
+            self.get_quote_info(code, start, end, field) for field in ("$open", PREVIOUS, ADJ_FACTOR)
         )
         for val, reason in ((opening, "invalid_open"), (previous, "invalid_previous"),
                             (factor, "invalid_factor")):
@@ -81,17 +195,25 @@ class OpenExchange(Exchange):
                 return "missing_quote", opening, None, None
             if not np.isfinite(val) or val <= 0:
                 return reason, opening, None, None
-        lo, hi = price_bounds(float(previous), float(factor), rule_for(code, start).limit_pct)
+        # Quotes are already unadjusted. See _update_limit.
+        lo, hi = price_bounds(float(previous), 1.0, rule_for(code, start).limit_pct)
         # Recover the original tick before applying slippage to float32 adjusted quotes.
-        cents = floor(float(opening) / float(factor) * 100 + 0.5)
+        cents = floor(float(opening) * 100 + 0.5)
         if cents < 1:
             return "invalid_open", opening, None, None
-        opening = cents * float(factor) / 100
+        opening = cents / 100
         if opening >= hi:
             return "limit_up", opening, lo, hi
         if opening <= lo:
             return "limit_down", opening, lo, hi
         return None, opening, lo, hi
+
+    def adj_factor(self, code, start, end):
+        """Today's adjustment factor, or None when it is missing or invalid."""
+        factor = self.get_quote_info(code, start, end, ADJ_FACTOR)
+        if factor is not None and np.isfinite(factor) and factor > 0:
+            return float(factor)
+        return None
 
     def check_stock_limit(self, stock_id, start_time, end_time, direction=None):
         reason, *_ = self.opening(stock_id, start_time, end_time)
@@ -124,13 +246,28 @@ class OpenExchange(Exchange):
     def round_amount_by_trade_unit(self, deal_amount, factor=None, stock_id=None,
                                    start_time=None, end_time=None):
         # Qlib's sequential executor passes only amount and factor from inside deal_order.
-        rule = rule_for(stock_id, start_time) if stock_id else self._active_rule
-        return rule.round_amount(deal_amount, factor)
+        # Amounts are whole shares because Qlib's factor is 1. Sells keep valid odd lots.
+        if stock_id:
+            return rule_for(stock_id, start_time).round_buy(deal_amount)
+        if self._active_holding is None:
+            return self._active_rule.round_buy(deal_amount)
+        return self._active_rule.round_sell(deal_amount, self._active_holding)
 
     def _get_buy_amount_by_cash_limit(self, trade_price, cash, cost_ratio):
         # Both the proportional fee and the minimum fee must fit the balance.
         budget = min(cash / (1 + cost_ratio), cash - self.min_cost)
-        return max(0, budget) / trade_price
+        estimate = max(0, budget) / trade_price
+        # The fee is billed in whole cents, which can exceed the estimate by half a
+        # cent. Step down by whole lots until the rounded fee fits.
+        rule = self._active_rule
+        cent = round(trade_price * 100) / 100
+        shares = rule.round_buy(estimate)
+        while shares:
+            value = shares * cent
+            if value + round_fee(max(value * cost_ratio, self.min_cost)) <= cash + 1e-9:
+                break
+            shares = rule.round_buy(shares - 1)
+        return float(shares)
 
     def _calc_trade_info_by_order(self, order, position, dealt_order_amount):
         """Clip before Qlib tests the fee on the entire request. Preserve the original order."""
@@ -142,9 +279,9 @@ class OpenExchange(Exchange):
         sell = order.direction == Order.SELL
 
         def rounded(amount):
-            if sell and amount >= holding:
-                return holding
-            return self._active_rule.round_amount(amount, factor)
+            if sell:
+                return self._active_rule.round_sell(amount, holding)
+            return self._active_rule.round_buy(amount)
 
         amount = min(order.amount, holding) if sell else order.amount
         reason = "lot"
@@ -167,8 +304,19 @@ class OpenExchange(Exchange):
             amount = min(amount, affordable)
 
         executable = replace(order, amount=rounded(amount))
-        result = super()._calc_trade_info_by_order(executable, position, dealt_order_amount)
+        self._active_holding = holding if sell else None
+        try:
+            price, value, cost = super()._calc_trade_info_by_order(executable, position, dealt_order_amount)
+        finally:
+            del self._active_holding
         order.deal_amount, order.factor = executable.deal_amount, executable.factor
+        if order.deal_amount:
+            # Whole shares times a whole-cent price gives the traded value exactly.
+            shares = whole_shares(order.deal_amount)
+            order.deal_amount = float(shares)
+            value = shares * round(price * 100) / 100
+        cost = round_fee(cost)
+        result = price, value, cost
         if isclose(order.deal_amount, order.amount, rel_tol=1e-10):
             reason = "filled"
         elif order.deal_amount < executable.amount - 1e-9:
@@ -181,8 +329,10 @@ class OpenExchange(Exchange):
         rule = rule_for(code, day)
         reason, opening, lo, hi = self.opening(code, day, order.end_time)
         pos = trade_account.current_position if trade_account is not None else position
+        before = whole_shares(pos.get_stock_amount(code)) if pos.check_stock(code) else 0
         audit = self.audit[day, code] = dict(
-            reason=reason, open_adj=opening, lower_adj=lo, upper_adj=hi,
+            reason=reason, factor=self.adj_factor(code, day, order.end_time),
+            reference_cny=opening,
             limit_pct=rule.limit_pct, minimum=rule.minimum, step=rule.step,
             cash_before=pos.get_cash(), previous_amount_cny=None, capacity_cny=None,
         )
@@ -193,6 +343,15 @@ class OpenExchange(Exchange):
             del self._active_rule
         if pos.get_cash() < -0.01:
             raise ValueError(f"{day.date()} {code} 成交后余额为负")
+        if value:
+            # Qlib's Position derives the amount from value / price. Book exact shares.
+            shares = whole_shares(order.deal_amount)
+            after = before + shares if order.direction == Order.BUY else before - shares
+            held = pos.get_stock_amount(code) if pos.check_stock(code) else 0
+            if after < 0 or abs(held - after) > 1e-6:
+                raise ValueError(f"{day.date()} {code} 成交后持仓 {held} 与整数股 {after} 不符")
+            if after:
+                pos.position[code]["amount"] = float(after)
         audit.update(
             price_cny=f"{price / float(order.factor):.2f}" if value else None,
             cash_after=pos.get_cash(),

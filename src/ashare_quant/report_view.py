@@ -234,7 +234,7 @@ def render_case(out, key, config, metrics):
 <section><h2>最近交易记录</h2><div class="scroll">
 <table><tr><th>日期</th><th>代码</th><th>方向</th><th>委托参考价/股</th><th>委托股数</th>
 <th>成交价/股</th><th>成交股数</th><th>成交金额</th><th>费用</th><th>执行结果</th></tr>{recent}</table></div>
-<p>委托参考价取滑点前的开盘价，委托股数为取整前的目标数量。股数按当日复权因子换算，可能有小数。金额单位为元。</p></section>
+<p>委托参考价取滑点前的开盘价，委托股数为按板块规则取整后的申报数量，股数均为整数。费用四舍五入到分，金额单位为元。</p></section>
 <details><summary>模拟条件</summary>
 <p>股票池 {portfolio["universe"]} · 基准 SH000300 · 每 {portfolio["interval"]} 个交易日调仓 · 目标总仓位 {portfolio["exposure"]:.2%}</p>
 <p>{escape(metrics["description"])}。各策略内部等权，重合目标相加，前收定量，次日开盘先卖后买。</p>

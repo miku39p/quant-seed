@@ -48,7 +48,7 @@ uv run quant-seed backtest --config configs/strategies/compare.json --start 2025
 | `min_slippage_ticks` | `--min-slippage-ticks` | 1 | 1 | 启用滑点时的最少档数，0 表示只按比例取整 |
 | `max_participation` | `--max-participation` | 0 | 0 | 前一交易日成交额的占比上限，取值 0 至 1，0 关闭 |
 
-普通 A 股按 0.01 元一档模拟。单边滑点 10 个基点即 0.10%，开盘 10.00 元时模拟买入 10.01 元、卖出 9.99 元。每股滑点四舍五入到分，启用时默认至少一档，受涨跌停价约束。复权价格保留计算精度，查看原价口径的模拟成交价请用 `fills.csv` 的 `price_cny`。
+普通 A 股按 0.01 元一档模拟。单边滑点 10 个基点即 0.10%，开盘 10.00 元时模拟买入 10.01 元、卖出 9.99 元。每股滑点四舍五入到分，启用时默认至少一档，受涨跌停价约束。模拟成交价为原价口径，见 `fills.csv` 的 `price_cny`。每笔费用按成交额乘费率计算后四舍五入到分。
 
 成交容量限制默认关闭。加上 `--max-participation 0.01` 可将每只证券每日的买卖成交金额限制在前一交易日成交额的 1% 以内。开启后，前日成交额缺失或非正时跳过该笔。这个比例是研究假设，未模拟开盘排队。当前数据源的 `amount` 按千元读取。换用其他数据时请先核对单位，或用 `--max-participation 0` 关闭。详见[成交假设](docs/backtest-assumptions.md)。
 
@@ -126,8 +126,9 @@ uv run quant-seed backtest --config configs/strategies/compare.json --start 2025
 | `coverage.csv` | 每个信号日的成分数、有效收盘数、缺价数和缺价证券代码 |
 | `targets.csv` | 合并后的目标证券、前收参考价和目标权重 |
 | `contributions.csv` | 合并前各策略的数组下标、名称、排名、分数和权重贡献 |
-| `orders.csv`、`fills.csv` | 全部委托与有成交的委托。`reference_cny` 是滑点前的开盘参考价，`price_cny` 是实际模拟成交价。`requested_shares` 是取整前的委托股数，`filled_shares` 是成交股数。带 `_adj` 的列为 Qlib 调整单位。`status` 标记足额、缩量或未成交，`reason` 说明原因。记录成交前后现金、滑点成本、前日成交额和本次限额 |
-| `positions.csv` | 每日持仓股数 `shares`、含买入费用的每股成本 `cost_per_share`、市值及占总资产的比例。`stale` 标记当日缺有效收盘价 |
+| `orders.csv`、`fills.csv` | 全部委托与有成交的委托。`reference_cny` 是滑点前的开盘参考价，`price_cny` 是实际模拟成交价。`requested_shares` 是按板块规则取整后的委托股数，`filled_shares` 是成交股数，均为整数股，成交金额 `value` 等于成交股数乘以 `price_cny`。`cost` 是该笔费用，已四舍五入到分，现金按它扣除。这些文件不含带 `_adj` 的列（自规则 `cn-open-v5` 起删除），`factor` 列为当日复权因子。`status` 标记足额、缩量或未成交，`reason` 说明原因。记录成交前后现金、滑点成本、前日成交额和本次限额 |
+| `positions.csv` | 每日持仓股数 `shares`（整数股）、收盘估值价 `price_cny`、含买入费用的每股成本 `cost_per_share`、市值及占总资产的比例。`stale` 标记当日缺有效收盘价 |
+| `actions.csv` | 根据复权因子变化推断的公司行动：送转倍数、每股税前分红、前后股数、参考价、分红现金和零碎股折现现金。未与公告核对，配股无法区分，不扣红利税 |
 | `equity.csv` | 每日账户、净值、回撤和超额收益。`return` 为费用前收益率，`cost` 为当日费用率，`net_return` 与 `nav` 已扣费 |
 | `monthly.csv`、`yearly.csv` | 每月、每年的策略净收益、基准收益、超额收益和实际交易日数 |
 

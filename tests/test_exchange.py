@@ -3,10 +3,12 @@
 import unittest
 from decimal import Decimal
 
+import numpy as np
 import pandas as pd
 from qlib.backtest.decision import Order
 
-from ashare_quant.exchange import OpenExchange, price_bounds, rule_for
+from ashare_quant.exchange import (OpenExchange, corporate_action, infer_action, price_bounds,
+                                  round_fee, rule_for, whole_shares)
 
 
 class RuleTests(unittest.TestCase):
@@ -27,15 +29,93 @@ class RuleTests(unittest.TestCase):
         self.assertEqual(price_bounds(5, 0.5, 20), (4, 6))
         self.assertEqual(price_bounds(0.03, 1, 10), (0.02, 0.04))
 
-    def test_lot_size_and_factor(self):
+    def test_buy_lot_size_by_board(self):
         day = pd.Timestamp("2025-01-01")
-        for code, amount, factor, expected in [
-            ("SH600001", 199.99, 1, 100), ("SH600001", 199.99, 0.5, 0),
-            ("SH600001", 201, 0.5, 200), ("SH688001", 199.99, 1, 0),
-            ("SH688001", 215.99, 1, 215), ("BJ920001", 101.8, 1, 101),
+        for code, shares, expected in [
+            ("SH600001", 199.99, 100), ("SH600001", 99.99, 0), ("SZ000001", 1828.43, 1800),
+            ("SZ300001", 250, 200), ("SH688001", 199.99, 0), ("SH688001", 215.99, 215),
+            ("SH689009", 200, 200), ("BJ920001", 99.9, 0), ("BJ920001", 101.8, 101),
         ]:
-            with self.subTest(code=code, amount=amount):
-                self.assertEqual(rule_for(code, day).round_amount(amount, factor), expected)
+            with self.subTest(code=code, shares=shares):
+                rounded = rule_for(code, day).round_buy(shares)
+                self.assertEqual(rounded, expected)
+                self.assertIsInstance(rounded, int)
+
+    def test_sell_odd_lots_by_board(self):
+        day = pd.Timestamp("2025-01-01")
+        for code, shares, holding, expected in [
+            ("SH600001", 2520, 2520, 2520),  # clear an odd lot in one order
+            ("SH600001", 9999, 2520, 2520),
+            ("SH600001", 1050, 2520, 1020),  # round lots plus the whole odd remainder
+            ("SH600001", 1010, 2520, 1000),
+            ("SH600001", 30, 2520, 20),
+            ("SH600001", 10, 2520, 0),
+            ("SH600001", 50, 80, 0),  # a balance under one lot leaves only in full
+            ("SZ300001", 250, 1000, 200),
+            ("SH688001", 150, 1000, 0),  # STAR asks need at least 200 shares
+            ("SH688001", 333.7, 1000, 333),
+            ("SH688001", 100, 150, 0),
+            ("SH688001", 150, 150, 150),
+            ("BJ920001", 99, 500, 0),
+            ("BJ920001", 101.5, 500, 101),
+        ]:
+            with self.subTest(code=code, shares=shares, holding=holding):
+                self.assertEqual(rule_for(code, day).round_sell(shares, holding), expected)
+        with self.assertRaisesRegex(ValueError, "股数必须为整数"):
+            rule_for("SH600001", day).round_sell(100, 2520.5)
+
+    def test_infer_bonus_and_dividend_from_factor_ratio(self):
+        def check(ratio, previous, kind, multiple, dividend, places=4):
+            action = infer_action(ratio, previous)
+            self.assertEqual(action.kind, kind)
+            self.assertAlmostEqual(action.multiple, multiple)
+            self.assertAlmostEqual(action.dividend, dividend, places=places)
+
+        # 10-for-4 transfer plus 0.50 yuan per share: ratio = P * s / (P - D).
+        check(90.52 * 1.4 / (90.52 - 0.5), 90.52, "bonus_and_dividend", 1.4, 0.5)
+        # The SZ300394 ratio from the 2025 momentum run.
+        check(1.407782, 90.52, "bonus_and_dividend", 1.4, 0.50, places=3)
+        check(25 / 24.5, 25, "cash_dividend", 1.0, 0.5)
+        check(2.0, 21.4, "bonus", 2.0, 0)
+        check(1.3, 10, "bonus", 1.3, 0)
+        # Just below a bonus multiple is factor noise, not a negative dividend.
+        check(1.299, 10, "bonus", 1.3, 0)
+        # A falling factor cannot hold a dividend.
+        check(0.5, 20, "proportional", 0.5, 0)
+        with self.assertRaises(ValueError):
+            infer_action(1.1, 0)
+
+    def test_corporate_action_keeps_whole_shares(self):
+        self.assertEqual(corporate_action(3700, 2, 10.7), (7400, 0.0))
+        self.assertEqual(corporate_action(1000, 1.3, 10), (1300, 0.0))  # 10-for-3 bonus issue
+        self.assertEqual(corporate_action(7500, 1.037, 10.0), (7777, 5.0))
+        self.assertEqual(corporate_action(150, 0.5, 20), (75, 0.0))
+        self.assertEqual(whole_shares(100.0000000001), 100)
+
+    def test_fee_rounds_half_up_to_the_cent(self):
+        self.assertEqual(round_fee(46.4945), 46.49)
+        self.assertEqual(round_fee(46.495), 46.5)
+        self.assertEqual(round_fee(42.544), 42.54)
+        self.assertEqual(round_fee(0.005), 0.01)
+        self.assertEqual(round_fee(5), 5.0)
+        self.assertEqual(round_fee(0), 0.0)
+
+    def test_quotes_are_converted_to_shares_and_yuan(self):
+        ex = OpenExchange.__new__(OpenExchange)
+        index = pd.MultiIndex.from_tuples([("SH600001", pd.Timestamp("2025-01-02")),
+                                           ("SH600001", pd.Timestamp("2025-01-03"))])
+        ex.quote_df = pd.DataFrame({"$open": [0.37, 0.37], "$close": [0.3774, 0.38],
+                                    "Ref($close, 1)": [0.37, 0.3774], "$factor": [0.037, np.nan]},
+                                   index=index)
+        ex._update_limit(None)
+        q = ex.quote_df
+        np.testing.assert_allclose(q["$open"].iloc[0], 10)
+        np.testing.assert_allclose(q["$close"].iloc[0], 10.2)
+        self.assertEqual(q["$factor"].iloc[0], 1)
+        self.assertEqual(q["$adj_factor"].iloc[0], 0.037)
+        # Without a factor the raw close is unknown and the row is rejected at the open.
+        self.assertTrue(np.isnan(q["$close"].iloc[1]))
+        self.assertTrue(np.isnan(q["$factor"].iloc[1]))
 
     def test_open_limit_is_directional_and_bounds_slippage(self):
         ex = OpenExchange.__new__(OpenExchange)
@@ -49,7 +129,7 @@ class RuleTests(unittest.TestCase):
             (11, "SZ300001", None, 11.33, 10.67),
             (12, "SH688001", Order.BUY, 12, 11.64),
         ]:
-            quotes = {"$open": price, "Ref($close, 1)": 10, "$factor": 1}
+            quotes = {"$open": price, "Ref($close, 1)": 10, "$factor": 1, "$adj_factor": 0.5}
             ex.get_quote_info = lambda *args: quotes[args[-1]]
             ex.get_factor = lambda *args: quotes["$factor"]
             for direction, deal in [(Order.BUY, buy), (Order.SELL, sell)]:
@@ -65,9 +145,11 @@ class RuleTests(unittest.TestCase):
                                     (10, 0, 10, 10), (8, 12.5, 8.01, 7.99)]:
             factor = 0.037
             ex.slippage = Decimal(str(bps)) / 10000
-            quotes = {"$open": raw * factor - 1e-8, "Ref($close, 1)": raw * factor, "$factor": factor}
+            # _update_limit divides float32 adjusted quotes by the factor. Prices arrive near a tick.
+            quotes = {"$open": (raw * factor - 1e-8) / factor, "Ref($close, 1)": raw,
+                      "$factor": 1, "$adj_factor": factor}
             ex.get_quote_info = lambda *args: quotes[args[-1]]
-            ex.get_factor = lambda *args: factor
+            ex.get_factor = lambda *args: 1
             for direction, expected in [(Order.BUY, buy), (Order.SELL, sell)]:
                 fill = ex.get_deal_price("SH600001", day, day, direction)
-                self.assertAlmostEqual(fill / factor, expected)
+                self.assertAlmostEqual(fill, expected)

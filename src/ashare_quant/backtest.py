@@ -54,7 +54,8 @@ def make_plan(case, period):
     signals = period.days.insert(0, period.previous)[:-1:case.interval]
     if max(s.history for s in case.signals) > period.history:
         raise ValueError(f"{period.previous.date()} 之前没有足够的历史交易日预热")
-    fields = ["$close"]
+    # The factor converts the adjusted signal close into a share count.
+    fields = ["$close", "$factor"]
     for signal in case.signals:
         fields.extend(signal.model.fields(signal.args).values())
     fields = list(dict.fromkeys(fields))

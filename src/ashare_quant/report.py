@@ -8,14 +8,22 @@ from .metrics import performance
 from .report_view import REASONS, render_case, render_comparison
 
 
-def account_history(daily, orders, initial):
+def account_history(daily, orders, initial, actions=None):
     daily = daily.copy()
     flow = orders.value.where(orders.side == "SELL", -orders.value) - orders.cost
-    after = initial + flow.cumsum()
-    if not (np.allclose(orders.cash_before, after.shift(fill_value=initial), rtol=0, atol=0.01)
-            and np.allclose(orders.cash_after, after, rtol=0, atol=0.01)):
+    # Inferred dividends and cash in lieu arrive at the open, before that day's orders.
+    ledger = pd.DataFrame(dict(date=orders.trade_date, kind=1, flow=flow, row=range(len(orders))))
+    if actions is not None and len(actions):
+        ledger = pd.concat([pd.DataFrame(dict(date=actions.date, kind=0, flow=actions.cash, row=-1)),
+                            ledger], ignore_index=True)
+    ledger = ledger.sort_values(["date", "kind", "row"], kind="stable", ignore_index=True)
+    ledger["after"] = initial + ledger.flow.cumsum()
+    ledger["before"] = ledger.after.shift(fill_value=initial)
+    trades = ledger[ledger.kind == 1].sort_values("row")
+    if not (np.allclose(orders.cash_before, trades.before.to_numpy(), rtol=0, atol=0.01)
+            and np.allclose(orders.cash_after, trades.after.to_numpy(), rtol=0, atol=0.01)):
         raise ValueError("逐笔可用余额与成交流水不符")
-    cash = flow.groupby(orders.trade_date).sum().reindex(daily.index, fill_value=0).cumsum() + initial
+    cash = ledger.groupby("date").flow.sum().reindex(daily.index, fill_value=0).cumsum() + initial
     if not np.allclose(cash, daily.cash, atol=0.01, rtol=0) or daily.cash.min() < -0.01:
         raise ValueError("账户余额为负或与成交流水不符")
     if not np.allclose(daily.cash + daily.value, daily.account, atol=0.01, rtol=0):
@@ -41,16 +49,32 @@ def share_factors(quotes, frame, date_column):
 def trade_details(orders, quotes):
     # Rejected orders may have no order.factor even when a quote is available.
     factors = share_factors(quotes, orders, "trade_date")
-    opening = orders.open_adj.astype(float)
+    opening = orders.reference_cny.astype(float)
     orders["reference_cny"] = (opening.where(opening > 0) / factors).round(2)
-    orders["requested_shares"] = orders.requested_adj * factors
-    orders["filled_shares"] = (orders.filled_adj * factors).where(orders.value > 0, 0)
+    # The engine trades whole shares, so Qlib amounts are share counts.
+    filled = orders.value > 0
+    shares = orders.filled_shares.to_numpy(dtype=float)
+    if (np.abs(orders.requested_shares - orders.requested_shares.round()) > 1e-9).any() or \
+            (np.abs(shares - shares.round()) > 1e-9).any():
+        raise ValueError("委托或成交股数不是整数")
+    cents = pd.to_numeric(orders.price_cny, errors="coerce")
+    if not np.allclose(orders.value[filled], shares[filled] * cents[filled], rtol=0, atol=1e-6):
+        raise ValueError("成交金额与成交股数、成交价不一致")
+    if not np.allclose(orders.cost * 100, (orders.cost * 100).round(), rtol=0, atol=1e-6):
+        raise ValueError("手续费不是整分")
 
 
-def holding_details(holdings, fills, quotes):
-    """Carry buy costs in adjusted units until the position is closed."""
-    purchases = {(row.trade_date, row.instrument): (row.filled_adj, row.value + row.cost)
+def holding_details(holdings, fills, actions=None):
+    """Carry total buy costs per position until it is closed.
+
+    A corporate action changes the share count but not the total cost. Cash in lieu
+    and dividends are not deducted from the cost.
+    """
+    purchases = {(row.trade_date, row.instrument): (row.filled_shares, row.value + row.cost)
                  for row in fills.itertuples() if row.side == "BUY"}
+    events = {} if actions is None else {
+        (row.date, row.instrument): (row.shares_before, row.shares_after) for row in actions.itertuples()
+    }
     previous = {}
     averages = []
     for day, group in holdings.groupby("date", sort=False):
@@ -58,38 +82,47 @@ def holding_details(holdings, fills, quotes):
         for row in group.itertuples():
             code = row.instrument
             bought, paid = purchases.get((day, code), (0, 0))
-            carried = row.amount_adj - bought
+            carried = row.shares - bought
             if code not in previous and not np.isclose(carried, 0):
                 raise ValueError(f"{day} {code} 缺少持仓成本记录")
-            average = (previous.get(code, 0) * carried + paid) / row.amount_adj
+            average = previous.get(code, 0)
+            if (day, code) in events:
+                before, after = events[day, code]
+                average = average * before / after
+            average = (average * carried + paid) / row.shares
             current[code] = average
             averages.append(average)
         previous = current
-    factors = share_factors(quotes, holdings, "date")
-    holdings["shares"] = holdings.amount_adj * factors
-    holdings["cost_per_share"] = np.asarray(averages) / factors
+    shares = holdings.shares.to_numpy(dtype=float)
+    if (np.abs(shares - shares.round()) > 1e-9).any():
+        raise ValueError("持仓股数不是整数")
+    holdings["cost_per_share"] = averages
 
 
 def save_report(out, key, case, cash, costs, daily, positions, strategy, contributions, coverage):
     orders = pd.DataFrame(strategy.orders)
+    actions = pd.DataFrame(strategy.actions, columns=[
+        "date", "instrument", "factor_before", "factor_after", "ratio", "previous_close_cny",
+        "kind", "bonus_multiple", "bonus_per_10", "dividend_per_share", "shares_before",
+        "shares_after", "reference_cny", "dividend_cash", "lieu_cash", "cash"])
     quotes = strategy.trade_exchange.quote_df
     trade_details(orders, quotes)
     fills = orders[orders.value > 0]
     if costs["max_participation"] and (fills.capacity_cny.isna().any()
                                        or (fills.value > fills.capacity_cny + 1e-6).any()):
         raise ValueError("成交额缺少上限记录或超过容量限制")
-    daily = account_history(daily, orders, cash)
+    daily = account_history(daily, orders, cash, actions)
     stats, monthly, yearly = performance(daily)
     monthly.to_csv(out / "monthly.csv", index_label="month")
     yearly.to_csv(out / "yearly.csv", index_label="year")
     holdings = pd.DataFrame([
-        dict(date=day, instrument=code, amount_adj=amount, price_adj=pos.get_stock_price(code),
+        dict(date=day, instrument=code, shares=amount, price_cny=pos.get_stock_price(code),
              value=amount * pos.get_stock_price(code), weight=pos.get_stock_weight(code))
         for day, pos in positions.items()
         for code, amount in pos.get_stock_amount_dict().items()
-    ], columns=["date", "instrument", "amount_adj", "price_adj", "value", "weight"])
+    ], columns=["date", "instrument", "shares", "price_cny", "value", "weight"])
     holdings.sort_values(["date", "value", "instrument"], ascending=[True, False, True], inplace=True)
-    holding_details(holdings, fills, quotes)
+    holding_details(holdings, fills, actions)
     close = quotes["$close"]
     keys = pd.MultiIndex.from_frame(holdings[["instrument", "date"]])
     holdings["stale"] = close.reindex(keys).isna().to_numpy()
@@ -101,7 +134,7 @@ def save_report(out, key, case, cash, costs, daily, positions, strategy, contrib
     targets = pd.DataFrame([row for rows in strategy.plan.values() for row in rows])
     pd.DataFrame(contributions).to_csv(out / "contributions.csv", index=False)
     for name, frame in dict(coverage=coverage, targets=targets, orders=orders, fills=fills,
-                            positions=holdings, equity=daily.reset_index()).items():
+                            positions=holdings, actions=actions, equity=daily.reset_index()).items():
         frame.to_csv(out / f"{name}.csv", index=False)
     metrics = dict(
         final_cash=float(daily.cash.iloc[-1]), members_checked=int(coverage.members.sum()),
@@ -117,6 +150,7 @@ def save_report(out, key, case, cash, costs, daily, positions, strategy, contrib
         missing_signal_closes=int(coverage.missing_close.sum()), stale_holding_days=stale,
         stale_end_holdings=stale_end, average_holdings=len(holdings) / len(daily),
         orders=len(orders), fills=len(fills), unfilled=len(orders) - len(fills),
+        corporate_actions=len(actions), corporate_action_cash=float(actions.cash.sum()),
     )
     summary = json.dumps(metrics, indent=2, allow_nan=False)
     (out / "metrics.json").write_text(summary)
