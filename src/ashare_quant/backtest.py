@@ -6,29 +6,15 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 import qlib
-from qlib.backtest.exchange import Exchange
 from qlib.constant import REG_CN
 from qlib.contrib.evaluate import backtest_daily
 from qlib.data import D
 
+from .exchange import OpenExchange
 from .portfolio import PortfolioStrategy, rank_portfolio
+from .provenance import case_digest
 
-COSTS = dict(open_cost=0.0005, close_cost=0.0015, min_cost=5.0,
-             limit_threshold=0.095, trade_unit=100)
 BENCHMARK = "SH000300"
-
-
-class OpenExchange(Exchange):
-    """Avoid the default daily close-to-close limit check for open fills."""
-
-    def _update_limit(self, limit_threshold):
-        q = self.quote_df
-        previous = q["Ref($close, 1)"]
-        gap = q["$open"] / previous - 1
-        # 缺开盘价时禁止 Qlib 自动用当日收盘价替代。缺前收的两边都跳过。
-        blocked = ~(q["$open"].gt(0) & previous.gt(0) & q["$factor"].gt(0))
-        q["limit_buy"] = blocked | (gap >= limit_threshold)
-        q["limit_sell"] = blocked | (gap <= -limit_threshold)
 
 
 @dataclass(frozen=True)
@@ -44,6 +30,8 @@ def prepare_period(args):
         raise ValueError(f"{args.data} 缺少 calendars/day.txt")
     qlib.init(provider_uri=str(args.data.resolve()), region=REG_CN, kernels=1, logging_level=40)
     calendar = pd.DatetimeIndex(D.calendar(freq="day"))
+    if not calendar.is_monotonic_increasing or calendar.has_duplicates or calendar.hasnans:
+        raise ValueError("交易日历必须严格递增且无缺失")
     if calendar.empty or args.start < calendar[0].date() or args.end > calendar[-1].date():
         raise ValueError("回测区间超出本地日历")
     days = calendar[(calendar >= pd.Timestamp(args.start)) & (calendar <= pd.Timestamp(args.end))]
@@ -81,30 +69,42 @@ def make_plan(case, period):
         chunks.append(data.loc[data.index.get_level_values("datetime").isin(signals)])
     samples = pd.concat(chunks)
     samples = samples.loc[~samples.index.duplicated()].swaplevel().sort_index()
-    plan, contributions = {}, []
+    plan, contributions, coverage = {}, [], []
     for signal_date, trade_date in zip(signals, trade_dates, strict=True):
         if signal_date not in samples.index:
             raise ValueError(f"{case.universe} 在 {signal_date.date()} 缺少成分行情")
-        rows, parts = rank_portfolio(case, samples.loc[signal_date], signal_date, trade_date)
+        sample = samples.loc[signal_date]
+        members_today = {code for code, spans in members.items()
+                         if any(start <= signal_date <= end for start, end in spans)}
+        if not members_today.issuperset(sample.index):
+            raise ValueError(f"{signal_date.date()} 行情包含股票池之外的证券")
+        valid_close = np.isfinite(sample["$close"]) & (sample["$close"] > 0)
+        missing = sorted(members_today.difference(sample.index[valid_close]))
+        coverage.append(dict(signal_date=signal_date, trade_date=trade_date, members=len(members_today),
+                             valid_close=int(valid_close.sum()), missing_close=len(missing),
+                             missing_codes=" ".join(missing)))
+        rows, parts = rank_portfolio(case, sample, signal_date, trade_date)
         plan[trade_date] = rows
         contributions.extend(parts)
-    return plan, contributions
+    return plan, contributions, pd.DataFrame(coverage), samples
 
 
 def simulate(args, case, period):
     if not (args.data / "instruments" / f"{case.universe}.txt").is_file():
         raise ValueError(f"股票池缺失，找不到 instruments/{case.universe}.txt")
-    plan, contributions = make_plan(case, period)
+    plan, contributions, coverage, samples = make_plan(case, period)
     # 所有曾经入选的证券都保留完整成交行情，包括调出股票池后的持仓。
     codes = sorted({row["instrument"] for rows in plan.values() for row in rows})
     days = period.days
     strategy = PortfolioStrategy(plan)
     exchange = OpenExchange(
-        start_time=days[0], end_time=days[-1], codes=codes, deal_price="open",
-        subscribe_fields=["Ref($close, 1)"], **COSTS,
+        start_time=days[0], end_time=days[-1], codes=codes,
+        open_cost=args.open_cost, close_cost=args.close_cost, min_cost=args.min_cost,
+        slippage_bps=args.slippage_bps, min_slippage_ticks=args.min_slippage_ticks,
+        max_participation=args.max_participation,
     )
-    if exchange.trade_w_adj_price:
-        raise ValueError("有效收盘价对应的复权因子缺失，Qlib 无法执行交易单位取整")
+    inputs_hash = case_digest(period, samples, coverage, exchange.quote_df)
+    del samples
     with warnings.catch_warnings():
         warnings.filterwarnings("ignore", "Mean of empty slice", RuntimeWarning,
                                 module=r"qlib\.utils\.index_data")
@@ -116,4 +116,4 @@ def simulate(args, case, period):
         raise ValueError("账户报告有缺失的交易日或非有限数值")
     if not np.allclose(daily.bench, period.benchmark, rtol=0, atol=1e-12):
         raise ValueError("账户报告的基准收益与公共基准不一致")
-    return daily, positions, strategy, contributions
+    return inputs_hash, daily, positions, strategy, contributions, coverage

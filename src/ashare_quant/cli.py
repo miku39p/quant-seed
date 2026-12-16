@@ -11,7 +11,8 @@ from importlib.metadata import version
 from pathlib import Path
 
 from .cleanup import auto_clean, clean_runs, load_retention
-from .config import parse_config
+from .config import parse_config, trading_options
+from .provenance import project_info, snapshot_info
 
 
 def iso_date(value):
@@ -33,11 +34,23 @@ def parse_args(argv=None):
     run.add_argument("--end", type=iso_date, required=True, help="结束日期 YYYY-MM-DD")
     run.add_argument("--data", type=Path, default=Path("data/qlib/2026-12-14"), help="Qlib 数据快照目录")
     run.add_argument("--cash", type=float, default=1_000_000, help="每个方案的初始资金（默认 100 万元）")
+    run.add_argument("--hash-snapshot", action="store_true", help="额外计算整份 Qlib 快照的 SHA-256")
+    costs = run.add_argument_group("交易参数（覆盖 configs/runtime.json 的 trading 设置）")
+    costs.add_argument("--open-cost", type=float, help="买入综合费率")
+    costs.add_argument("--close-cost", type=float, help="卖出综合费率")
+    costs.add_argument("--min-cost", type=float, help="每笔最低费用（元）")
+    costs.add_argument("--slippage-bps", type=float, help="单边滑点（基点）")
+    costs.add_argument("--min-slippage-ticks", type=int, help="启用滑点时的最低档数")
+    costs.add_argument("--max-participation", type=float, help="前一交易日成交额占比上限，默认 0（关闭）")
     args = parser.parse_args(argv)
     if args.command == "clean":
         if args.days is not None and args.days < 1:
             clean.error("--days 必须为正整数")
         return args
+    try:
+        vars(args).update(trading_options(vars(args)))
+    except (ValueError, OSError) as exc:
+        run.error(str(exc))
     if args.start > args.end:
         run.error("开始日期不能晚于结束日期")
     if not math.isfinite(args.cash) or args.cash <= 0:
@@ -71,20 +84,27 @@ def write_json(path, obj):
 def run_experiment(args):
     raw = args.config.read_bytes()
     doc, cases = parse_config(raw)
-    from .backtest import BENCHMARK, COSTS, prepare_period, simulate
+    from .backtest import BENCHMARK, prepare_period, simulate
+    from .exchange import RULESET, TICK_CNY
     from .report import save_comparison, save_report
 
     period = prepare_period(args)
+    provenance = project_info()
+    provenance.setdefault("quant_seed", version("quant-seed"))
+    if args.hash_snapshot:
+        provenance.update(snapshot_info(args.data))
     auto_clean()
     run_id = datetime.now(timezone.utc).strftime("backtest-%Y%m%dT%H%M%S%fZ")
     root = Path("runs") / run_id
     root.mkdir(parents=True)
     (root / "input.json").write_bytes(raw)
     config = dict(
-        **doc, **vars(args), **COSTS, run_id=run_id, snapshot=args.data.resolve().name,
+        **doc, **vars(args), ruleset=RULESET, tick_cny=TICK_CNY,
+        run_id=run_id, snapshot=args.data.resolve().name,
         data_path=args.data.resolve(), actual_start=period.days[0].date(),
         actual_end=period.days[-1].date(), benchmark=BENCHMARK, deal_price="open",
-        quant_seed=version("quant-seed"), pyqlib=version("pyqlib"), **qlib_revision(),
+        **provenance, pyqlib=version("pyqlib"), pandas=version("pandas"), **qlib_revision(),
+        input_hash_format="pandas-u64-sha256-v1",
     )
     write_json(root / "config.json", config)
     manifest = {"status": "running", "cases": {key: {"status": "pending"} for key in cases}}
@@ -96,8 +116,9 @@ def run_experiment(args):
         out.mkdir(parents=True)
         print(f"运行 {key} · {case.universe}", flush=True)
         try:
-            results[key] = save_report(out, key, case, args.cash, COSTS, *simulate(args, case, period))
-            manifest["cases"][key] = {"status": "success"}
+            inputs_hash, *result = simulate(args, case, period)
+            results[key] = save_report(out, key, case, args.cash, config, *result)
+            manifest["cases"][key] = {"status": "success", "inputs_sha256": inputs_hash}
             print(f"报告已保存到 {out.resolve() / 'report.html'}")
         except Exception as exc:
             # 一个方案失败时继续其他独立账户，禁止对未完成的实验出汇总报告。

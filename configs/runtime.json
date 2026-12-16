@@ -1,4 +1,12 @@
 {
+  "trading": {
+    "slippage_bps": 10,
+    "min_slippage_ticks": 1,
+    "max_participation": 0,
+    "open_cost": 0.0005,
+    "close_cost": 0.0015,
+    "min_cost": 5
+  },
   "cleanup": {
     "auto_clean": false,
     "days": 7,

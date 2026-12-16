@@ -29,7 +29,7 @@ quant/
 
 ```text
 configs/
-├── runtime.json              # 本地回测结果的保留期限、保留数量与自动清理开关
+├── runtime.json              # 交易费率、最低费用、滑点和回测结果清理规则
 ├── data/
 │   └── daily.yaml            # 数据源、数据集、抓取范围
 ├── universes/
@@ -62,6 +62,8 @@ docs/
 src/ashare_quant/
 ├── models.py                 # 跨模块交换的目标组合、订单、成交、账户快照
 ├── cli.py                    # 命令行参数与入口
+├── exchange.py               # 开盘价格与数量、容量及资金约束
+├── provenance.py             # 代码版本、输入数据和快照校验
 ├── cleanup.py                # 识别已结束的回测，预览或清理过期结果
 ├── data/
 │   ├── providers/            # 每个供应商一个适配文件，选定后创建

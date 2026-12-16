@@ -47,7 +47,7 @@ uv run quant-seed backtest --config configs/strategies/compare.json \
 - 配置模式要求提供 `--config`、`--start` 和 `--end`。日期格式为 YYYY-MM-DD，含首尾两日，取区间内的实际交易日。无交易日、起止颠倒、超出快照覆盖或预热不足时报告错误。
 - `--data` 默认沿用项目当前快照 `data/qlib/2026-12-14`，相对路径从命令的工作目录解析。`--cash` 默认 100 万元，必须为有限正数。每个方案各自获得完整的初始资金。
 - 命令行拒绝 `--strategy`、`--interval`、`--count`、`--exposure` 和信号参数等覆盖项，避免同一参数有两个来源。
-- v1 沿用前收定量、次日开盘成交及现有费用和交易限制。所有方案共用这组运行条件。可变费用和批量区间可后续扩展。
+- v1 按前收定量、次日开盘成交。买入费率、卖出费率、最低费用、单边滑点、最小滑点档数和成交额占比上限在 [runtime.json](../../configs/runtime.json) 的 `trading` 中设置，单次运行可用[命令行](../../README.md#快速运行)逐项覆盖。所有方案共用同一组[运行条件与交易规则](../backtest-assumptions.md)。
 
 ### 跨时期测试
 

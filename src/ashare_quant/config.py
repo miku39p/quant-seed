@@ -3,6 +3,7 @@
 import json
 import math
 from dataclasses import dataclass
+from pathlib import Path
 from types import SimpleNamespace
 
 from jsonschema import Draft202012Validator
@@ -53,6 +54,59 @@ def _unique(pairs):
         if key in result:
             raise ValueError(f"重复的 JSON 键 {key!r}")
         result[key] = value
+    return result
+
+
+TRADING_DEFAULTS = dict(open_cost=0.0005, close_cost=0.0015, min_cost=5.0, slippage_bps=10.0,
+                        min_slippage_ticks=1, max_participation=0.0)
+
+
+def runtime_section(name):
+    path = Path("configs/runtime.json")
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {}
+    try:
+        doc = json.loads(raw, object_pairs_hook=_unique)
+    except ValueError as exc:
+        raise ValueError(f"{path} 解析失败，{exc}") from exc
+    if not isinstance(doc, dict) or set(doc) - {"trading", "cleanup"}:
+        raise ValueError(f"{path} 只支持 trading 和 cleanup 配置对象")
+    section = doc.get(name, {})
+    if not isinstance(section, dict):
+        raise ValueError(f"{path} 的 {name} 必须是对象")
+    return section
+
+
+def _trading_value(name, value, source):
+    if name == "min_slippage_ticks":
+        if type(value) is not int or value < 0:
+            raise ValueError(f"{source} 必须为非负整数")
+        return value
+    if name == "max_participation":
+        if type(value) not in (int, float) or not 0 <= value <= 1:
+            raise ValueError(f"{source} 必须在 0 到 1 之间，0 表示关闭容量限制")
+        return float(value)
+    cap = {"slippage_bps": 10000, "min_cost": math.inf}.get(name, 1)
+    if type(value) not in (int, float) or not 0 <= value < cap:
+        bound = "" if cap == math.inf else f"且小于 {cap}"
+        raise ValueError(f"{source} 必须是非负有限数{bound}")
+    try:
+        return float(value)
+    except OverflowError as exc:
+        raise ValueError(f"{source} 数值过大") from exc
+
+
+def trading_options(overrides):
+    result = TRADING_DEFAULTS.copy()
+    for name, value in runtime_section("trading").items():
+        if name not in result:
+            raise ValueError(f"configs/runtime.json 未知交易参数 trading.{name}")
+        result[name] = _trading_value(name, value, f"trading.{name}")
+    for name in result:
+        if overrides.get(name) is not None:
+            result[name] = _trading_value(name, overrides[name], f"--{name.replace('_', '-')}")
     return result
 
 

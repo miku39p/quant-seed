@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .config import _unique
+from .config import _unique, runtime_section
 
 
 @dataclass(frozen=True)
@@ -27,18 +27,10 @@ class Retention:
 
 
 def load_retention():
-    path = Path("configs/runtime.json")
     try:
-        raw = path.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        return Retention()
-    doc = json.loads(raw, object_pairs_hook=_unique)
-    if not isinstance(doc, dict) or set(doc) != {"cleanup"} or not isinstance(doc["cleanup"], dict):
-        raise ValueError(f"{path} 应包含 cleanup 配置对象")
-    try:
-        return Retention(**doc["cleanup"])
+        return Retention(**runtime_section("cleanup"))
     except TypeError as exc:
-        raise ValueError(f"{path} 清理参数错误，{exc}") from exc
+        raise ValueError(f"configs/runtime.json 清理参数错误，{exc}") from exc
 
 
 def finished_run_start(path):

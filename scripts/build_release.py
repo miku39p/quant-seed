@@ -1,6 +1,7 @@
 """Build both wheels and a hash-locked install list using the development venv."""
 
 import hashlib
+import json
 import os
 import shutil
 import subprocess
@@ -42,6 +43,22 @@ def build_env(release):
             paths.append(env["CPATH"])
         env["CPATH"] = os.pathsep.join(paths)
     return env
+
+
+def write_release_config(bundle, package):
+    """Ship effective trading settings without enabling local cleanup on another machine."""
+    from contextlib import chdir
+
+    from ashare_quant.cleanup import load_retention
+    from ashare_quant.config import trading_options
+    from ashare_quant.provenance import project_info
+
+    with chdir(ROOT):
+        settings = {"trading": trading_options({}), "cleanup": {**vars(load_retention()), "auto_clean": False}}
+        metadata = project_info()
+    (bundle / "configs").mkdir(exist_ok=True)
+    (bundle / "configs/runtime.json").write_text(json.dumps(settings, indent=2) + "\n")
+    (package / "_build_info.json").write_text(json.dumps(metadata, indent=2) + "\n")
 
 
 def build():
@@ -90,6 +107,7 @@ def build():
         # 只修改临时副本。即使用户单独安装主 wheel，也只能匹配这次构建的 Qlib。
         app = work / "app"
         shutil.copytree(ROOT / "src", app / "src", ignore=shutil.ignore_patterns("__pycache__"))
+        write_release_config(bundle, app / "src/ashare_quant")
         pinned = metadata.replace('"pyqlib"', f'"pyqlib=={release}"')
         if f"pyqlib=={release}" not in tomllib.loads(pinned)["project"]["dependencies"]:
             raise RuntimeError("请核对 pyproject.toml 中的 pyqlib 依赖声明")

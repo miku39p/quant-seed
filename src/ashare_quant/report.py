@@ -11,11 +11,16 @@ from matplotlib.figure import Figure
 from matplotlib.ticker import PercentFormatter
 
 from .config import UNIVERSES
+from .exchange import REASONS
 
 
 def account_history(daily, orders, initial):
     daily = daily.copy()
     flow = orders.value.where(orders.side == "SELL", -orders.value) - orders.cost
+    after = initial + flow.cumsum()
+    if not (np.allclose(orders.cash_before, after.shift(fill_value=initial), rtol=0, atol=0.01)
+            and np.allclose(orders.cash_after, after, rtol=0, atol=0.01)):
+        raise ValueError("逐笔可用余额与成交流水不符")
     cash = flow.groupby(orders.trade_date).sum().reindex(daily.index, fill_value=0).cumsum() + initial
     if not np.allclose(cash, daily.cash, atol=0.01, rtol=0) or daily.cash.min() < -0.01:
         raise ValueError("账户余额为负或与成交流水不符")
@@ -66,9 +71,12 @@ def signal_summary(case):
     )
 
 
-def save_report(out, key, case, cash, costs, daily, positions, strategy, contributions):
+def save_report(out, key, case, cash, costs, daily, positions, strategy, contributions, coverage):
     orders = pd.DataFrame(strategy.orders)
     fills = orders[orders.value > 0]
+    if costs["max_participation"] and (fills.capacity_cny.isna().any()
+                                       or (fills.value > fills.capacity_cny + 1e-6).any()):
+        raise ValueError("成交额缺少上限记录或超过容量限制")
     daily = account_history(daily, orders, cash)
     holdings = pd.DataFrame([
         dict(date=day, instrument=code, amount_adj=amount, price_adj=pos.get_stock_price(code),
@@ -76,12 +84,17 @@ def save_report(out, key, case, cash, costs, daily, positions, strategy, contrib
         for day, pos in positions.items()
         for code, amount in pos.get_stock_amount_dict().items()
     ], columns=["date", "instrument", "amount_adj", "price_adj", "value", "weight"])
+    close = strategy.trade_exchange.quote_df["$close"]
+    keys = pd.MultiIndex.from_frame(holdings[["instrument", "date"]])
+    holdings["stale"] = close.reindex(keys).isna().to_numpy()
+    stale = int(holdings.stale.sum())
+    stale_end = int((holdings.stale & (holdings.date == daily.index[-1])).sum())
     market_value = holdings.groupby("date").value.sum().reindex(daily.index, fill_value=0)
     if not np.allclose(market_value.astype(float), daily.value, rtol=0, atol=0.01):
         raise ValueError("每日持仓明细与账户市值不符")
     targets = pd.DataFrame([row for rows in strategy.plan.values() for row in rows])
     pd.DataFrame(contributions).to_csv(out / "contributions.csv", index=False)
-    for name, frame in dict(targets=targets, orders=orders, fills=fills,
+    for name, frame in dict(coverage=coverage, targets=targets, orders=orders, fills=fills,
                             positions=holdings, equity=daily.reset_index()).items():
         frame.to_csv(out / f"{name}.csv", index=False)
     metrics = dict(
@@ -90,7 +103,11 @@ def save_report(out, key, case, cash, costs, daily, positions, strategy, contrib
         initial_cash=cash, final_account=daily.account.iloc[-1],
         net_return=daily.nav.iloc[-1] - 1, benchmark_return=daily.benchmark_nav.iloc[-1] - 1,
         max_drawdown=daily.drawdown.min(), fees=float(fills.cost.sum()),
-        average_holdings=len(holdings) / len(daily),
+        slippage_cost=float(orders.slippage_cost.sum()), reduced=int((orders.status == "reduced").sum()),
+        capacity_limited=int((orders.reason == "capacity").sum()),
+        missing_amount=int((orders.reason == "invalid_amount").sum()),
+        missing_signal_closes=int(coverage.missing_close.sum()), stale_holding_days=stale,
+        stale_end_holdings=stale_end, average_holdings=len(holdings) / len(daily),
         orders=len(orders), fills=len(fills), unfilled=len(orders) - len(fills),
     )
     summary = json.dumps(metrics, indent=2, allow_nan=False)
@@ -111,6 +128,13 @@ def save_report(out, key, case, cash, costs, daily, positions, strategy, contrib
     recent = "".join(f"<tr><td>{r.trade_date:%Y-%m-%d}</td><td>{r.instrument}</td>"
                      f"<td>{'买' if r.side == 'BUY' else '卖'}</td><td>{r.value:,.0f}</td></tr>"
                      for r in fills.tail(12).iloc[::-1].itertuples())
+    reasons = "".join(f"<tr><td>{REASONS[reason]}</td><td>{count}</td></tr>"
+                      for reason, count in orders.reason.value_counts().items())
+    capacity = (f"单只证券的成交额上限为前一交易日成交额的 {costs['max_participation']:.4%}。"
+                if costs["max_participation"] else "未限制成交容量。")
+    slip = (f"单边滑点 {costs['slippage_bps']:g} 个基点，按每股 {costs['tick_cny']:.2f} 元取整，"
+            f"最少 {costs['min_slippage_ticks']} 档，受价格上下限约束。" if costs["slippage_bps"] else "滑点关闭。")
+    quality = (f"期末仍有 {stale_end} 只持仓缺收盘价，期末资产和回撤可能失真。" if stale_end else "")
     (out / "report.html").write_text(f"""<!doctype html>
 <html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Quant Seed · {key} · {UNIVERSES[case.universe]} 回测</title>
@@ -141,13 +165,20 @@ td,th{{text-align:right;padding:6px 0;border-bottom:1px solid #dee7e6}} :is(td,t
 <h2>期末模拟持仓</h2>
 <table><tr><th>代码</th><th>市值（元）</th><th>资产占比</th></tr>{rows}
 <tr><td>现金</td><td>{daily.cash.iloc[-1]:,.0f}</td><td>{daily.cash.iloc[-1]/daily.account.iloc[-1]:.2%}</td></tr></table>
+<h2>数据质量</h2>
+<p>信号日共检查 {coverage.members.sum():,} 条成分记录，其中 {metrics['missing_signal_closes']:,} 条缺少有效收盘价。
+持仓缺收盘价共 {stale} 个证券交易日，沿用上次估值，新建仓使用成交价。{quality}</p>
+<h2>委托执行</h2>
+<table><tr><th>结果或主要原因</th><th>笔数</th></tr>{reasons}</table>
+<p>共 {len(orders)} 笔委托，{len(fills)} 笔有成交（含缩量 {metrics['reduced']} 笔），{metrics['unfilled']} 笔未成交。
+费用合计 {metrics['fees']:,.2f} 元，滑点成本 {metrics['slippage_cost']:,.2f} 元，已计入成交价。</p>
 <h2>最近成交</h2>
-<p>共 {len(orders)} 笔委托，{len(fills)} 笔有成交，{metrics['unfilled']} 笔未成交。费用合计 {metrics['fees']:,.2f} 元。</p>
 <table><tr><th>日期</th><th>代码</th><th>方向</th><th>金额（元）</th></tr>{recent}</table>
 <h2>模拟条件</h2>
 <p>股票池 {case.universe} · 基准 SH000300 · 每 {case.interval} 个交易日调仓 · 目标总仓位 {case.exposure:.2%}</p>
 <p>{escape(signal_summary(case))}。各策略内部等权，重合目标相加，前收定量，次日开盘先卖后买。</p>
-<p>假设买入费率 {costs['open_cost']:.2%}、卖出费率 {costs['close_cost']:.2%}、每笔最低 {costs['min_cost']:g} 元，按 {costs['trade_unit']} 股单位近似取整。开盘较前收涨幅达到 {costs['limit_threshold']:.1%} 限买，跌幅达到 {costs['limit_threshold']:.1%} 限卖。未模拟逐板块历史规则、滑点、成交容量或分红逐笔到账。使用数据包的调整价格，指数与策略分红口径可能不同。</p>
+<p>假设买入费率 {costs['open_cost']:.2%}、卖出费率 {costs['close_cost']:.2%}、每笔最低 {costs['min_cost']:g} 元。{slip}{capacity}</p>
+<p>规则 {costs['ruleset']} 按普通交易日估算涨跌停价和申报数量。未逐日识别风险警示、新股、停复牌、退市和公司行动。使用数据包的调整价格，指数与策略分红口径可能不同。</p>
 </html>""", encoding="utf-8")
     return metrics, daily[["nav", "benchmark_nav", "drawdown"]], yearly
 
@@ -175,7 +206,7 @@ def save_comparison(root, title, cases, results):
         link = f'<a href="cases/{key}/report.html">{key}</a>'
         rows.append(f"""<tr><th>{link}</th><td>{m['net_return']:+.2%}</td><td>{diff:+.2f}</td>
 <td>{m['max_drawdown']:.2%}</td><td>{m['fees']:,.2f}</td><td>{m['fills']}</td>
-<td>{m['average_holdings']:.1f}</td>{year_cells}</tr>""")
+<td>{m['average_holdings']:.1f}</td><td>{m['stale_end_holdings']}</td>{year_cells}</tr>""")
         details.append(f"""<article><b>{link}</b> · {UNIVERSES[case.universe]} · 仓位 {case.exposure:.2%}
  · 每 {case.interval} 日调仓<br>{escape(desc)}</article>""")
     pd.DataFrame(records).to_csv(root / "comparison.csv", index=False)
@@ -202,7 +233,7 @@ article{{padding:12px;background:#f2f7f6;margin:8px 0;overflow-wrap:anywhere}}
 <p>共同基准为沪深 300（SH000300），区间收益 {first['benchmark_return']:+.2%}。收益差以百分点计。
 分年收益仅覆盖所选区间。横向滑动查看全部指标，点击方案名查看持仓和成交。</p>
 <div><table><thead><tr><th>方案</th><th>净收益</th><th>收益差</th><th>最大回撤</th><th>费用（元）</th>
-<th>成交笔数</th><th>日均持股</th>{year_headers}</tr></thead><tbody>{''.join(rows)}</tbody></table></div>
+<th>成交笔数</th><th>日均持股</th><th>期末缺价持仓</th>{year_headers}</tr></thead><tbody>{''.join(rows)}</tbody></table></div>
 <h2>方案参数</h2>{''.join(details)}
 <p>历史模拟按前收定量、次日开盘成交。不同股票池、目标仓位和调仓周期均可能影响结果。</p>
 </html>""", encoding="utf-8")

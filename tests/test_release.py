@@ -1,6 +1,8 @@
 """Check the release guardrails and optionally inspect a built bundle."""
 
 import hashlib
+import json
+import tempfile
 import os
 import unittest
 from email.parser import BytesParser
@@ -22,10 +24,31 @@ class ReleaseTests(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "不一致"):
                 build_release.pinned_commit()
 
+    def test_runtime_and_source_metadata_without_wheel(self):
+        from ashare_quant import provenance
+        from ashare_quant.config import TRADING_DEFAULTS
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("configs", "bundle", "package"):
+                (root / name).mkdir()
+            runtime = {"trading": {"slippage_bps": 7}, "cleanup": {"auto_clean": True, "days": 30}}
+            (root / "configs/runtime.json").write_text(json.dumps(runtime))
+            with patch.object(build_release, "ROOT", root):
+                build_release.write_release_config(root / "bundle", root / "package")
+            shipped = json.loads((root / "bundle/configs/runtime.json").read_text())
+            self.assertEqual(shipped["trading"], {**TRADING_DEFAULTS, "slippage_bps": 7})
+            self.assertFalse(shipped["cleanup"]["auto_clean"])
+            self.assertEqual(shipped["cleanup"]["days"], 30)
+            expected = provenance.project_info()
+            with patch.object(provenance, "PACKAGE", root / "package"):
+                self.assertEqual(provenance.project_info(), expected)
+
     @unittest.skipUnless(os.getenv("RELEASE_DIR"), "设置 RELEASE_DIR 以检查发布包")
     def test_release_wheels(self):
         bundle = Path(os.environ["RELEASE_DIR"])
         self.assertTrue((bundle / "config.schema.json").is_file())
+        self.assertFalse(json.loads((bundle / "configs/runtime.json").read_text())["cleanup"]["auto_clean"])
         self.assertTrue((bundle / "configs/strategies/compare.json").is_file())
         requirements = (bundle / "requirements.txt").read_text()
         self.assertNotIn("refs/qlib", requirements)
@@ -38,6 +61,8 @@ class ReleaseTests(unittest.TestCase):
                 info, = [p for p in archive.namelist() if p.endswith(".dist-info/METADATA")]
                 metadata = BytesParser().parsebytes(archive.read(info))
                 packages[metadata["Name"]] = metadata
+                if metadata["Name"] == "quant-seed":
+                    self.assertIn("ashare_quant/_build_info.json", archive.namelist())
         self.assertEqual(set(packages), {"pyqlib", "quant-seed"})
         version = packages["pyqlib"]["Version"]
         self.assertTrue(version.endswith("+quantseed.g" + build_release.pinned_commit()))

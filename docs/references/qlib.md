@@ -46,7 +46,7 @@ uv sync --locked --reinstall-package pyqlib
 
 1. 将要发布的 Qlib 源码提交到子模块，在主项目核对后用 `git add refs/qlib` 记录新指针。若改动了依赖，更新 `uv.lock`。正式发行前还要提交主项目改动并更新项目版本号。
 2. 在已完成开发安装的根目录执行 `uv run --frozen python scripts/build_release.py`。脚本检查 Qlib 工作区是否干净、提交是否与主项目索引一致，并校验锁文件。主程序从当前 `src/` 构建，Qlib 从提交归档重新编译。已有同名产物时请先归档。
-3. 构建输出在 `dist/quant-seed-版本-提交号/`。主程序 wheel 精确依赖 `pyqlib==上游版本+quantseed.g完整提交号`。同目录还有六份示例配置、配置 Schema、Qlib wheel、许可证和带 SHA-256 的 `requirements.txt`。在开发机可用 `RELEASE_DIR=实际发布目录 uv run --frozen python -m unittest discover -s tests -v` 验证产物。
+3. 构建输出在 `dist/quant-seed-版本-提交号/`。主程序 wheel 精确依赖 `pyqlib==上游版本+quantseed.g完整提交号`。主程序包含构建时的 Git 和源码记录。发布目录的 `configs/runtime.json` 保留构建时的交易参数，自动清理默认关闭。另有六份示例配置、配置 Schema、Qlib wheel、许可证和带 SHA-256 的 `requirements.txt`。在开发机可用 `RELEASE_DIR=实际发布目录 uv run --frozen python -m unittest discover -s tests -v` 验证产物。
 4. 将整个输出目录复制到目标机。Qlib 包含原生扩展，构建机和目标机需使用兼容的操作系统、CPU 架构和 Python 3.11 环境。当前验证平台为 Linux x86-64。其他第三方依赖仍需从包索引下载，行情数据单独准备。
 
 在目标机进入复制好的目录，使用独立虚拟环境安装。下面的示例将行情快照放在 `/data/qlib/2026-12-14`。
@@ -79,6 +79,8 @@ uv pip install --require-hashes -r requirements.txt --strict
 Qlib 策略文档中的空交易决策可用于非调仓日，含义是没有新交易。本项目定义空目标组合为主动清仓，另外表达无需调仓。目标组合和交易决策处于不同层次，适配器需要显式转换，避免把“没有订单”误解为“所有目标仓位归零”。详见[策略接口说明](https://qlib.readthedocs.io/en/latest/component/strategy.html)。
 
 ### 回测和数据质量假设
+
+[开盘成交与数据质量评审](../backtest-assumptions.md)按源码列出委托、成交、取整、费用和账户的分工，以及普通交易日规则的适用范围。
 
 Qlib 的工作流示例展示了成交价格、费用和价格限制等配置。复用时需逐项对照本项目的次日开盘近似、历史规则、可卖数量、余额更新、公司行动和历史股票池，不能仅凭示例跑通就判定全部满足。参考[工作流示例](https://qlib.readthedocs.io/en/latest/component/workflow.html)。
 

@@ -31,6 +31,21 @@ uv run quant-seed backtest --config configs/strategies/momentum.json --start 202
 uv run quant-seed backtest --config configs/strategies/compare.json --start 2025-01-01 --end 2025-12-31 --cash 1000000 --data data/qlib/2026-12-14
 ```
 
+交易成本由工作目录下的 [configs/runtime.json](configs/runtime.json) 中的 `trading` 统一设置。每项按命令行、运行配置、程序默认值的顺序取值。运行目录的 `config.json` 会记录实际值、价格最小变动单位和规则版本。临时关闭滑点可加 `--slippage-bps 0`。
+
+| trading 字段 | 命令行 | 项目配置 | 程序默认值 | 含义 |
+| --- | --- | ---: | ---: | --- |
+| `open_cost` | `--open-cost` | 0.0005 | 0.0005 | 买入综合费率 |
+| `close_cost` | `--close-cost` | 0.0015 | 0.0015 | 卖出综合费率 |
+| `min_cost` | `--min-cost` | 5 | 5 | 单笔成交最低费用，单位为元 |
+| `slippage_bps` | `--slippage-bps` | 10 | 10 | 单边滑点，1 个基点等于 0.01% |
+| `min_slippage_ticks` | `--min-slippage-ticks` | 1 | 1 | 启用滑点时的最少档数，0 表示只按比例取整 |
+| `max_participation` | `--max-participation` | 0 | 0 | 前一交易日成交额的占比上限，取值 0 至 1，0 关闭 |
+
+普通 A 股按 0.01 元一档模拟。单边滑点 10 个基点即 0.10%，开盘 10.00 元时模拟买入 10.01 元、卖出 9.99 元。每股滑点四舍五入到分，启用时默认至少一档，受涨跌停价约束。复权价格保留计算精度，查看原价口径的模拟成交价请用 `fills.csv` 的 `price_cny`。
+
+成交容量限制默认关闭。加上 `--max-participation 0.01` 可将每只证券每日的买卖成交金额限制在前一交易日成交额的 1% 以内。开启后，前日成交额缺失或非正时跳过该笔。这个比例是研究假设，未模拟开盘排队。当前数据源的 `amount` 按千元读取。换用其他数据时请先核对单位，或用 `--max-participation 0` 关闭。详见[成交假设](docs/backtest-assumptions.md)。
+
 | [配置文件](configs/strategies/) | 回测内容 |
 | --- | --- |
 | `momentum.json` | 20 日动量 |
@@ -41,6 +56,8 @@ uv run quant-seed backtest --config configs/strategies/compare.json --start 2025
 | `compare_universes.json` | 在沪深 300、中证 500 对比同一动量策略 |
 
 每次运行输出到 `runs/<运行编号>/`，原始配置为 `input.json`，实际生效的参数和版本为 `config.json`，执行状态为 `manifest.json`。各方案的报告在 `cases/<方案键>/report.html`。多个方案全部成功后，打开根目录的 `comparison.html` 可叠加对比净值、回撤和分年表现，数据见 `comparison.csv`、`equity.csv`。离线查看时请保留目录结构。
+
+每次回测会记录主仓库提交和工作区状态、项目源码与依赖锁摘要。每个成功方案的 `manifest.json` 条目含输入数据摘要。若要额外核对完整快照，可在回测命令后加 `--hash-snapshot`，程序会读取快照下的行情、交易日历和成分文件，耗时随文件数量增加。
 
 修改 `refs/qlib/qlib/` 下的 Python 文件后，重新运行回测即可生效。修改 Cython 扩展后需要[重新编译](docs/references/qlib.md#本地开发)。
 
@@ -83,17 +100,18 @@ uv run quant-seed backtest --config configs/strategies/compare.json --start 2025
 1. 快速运行示例从 2023 年首个交易日开始，每 20 个交易日调仓一次，结束于 2026-12-14。按前一交易日的沪深 300 成分选股，首次调仓使用区间前的数据预热。
 2. 用信号日的 Qlib 收盘价除以 20 个交易日前的收盘价再减一。排除两端缺价或非正的证券，取涨幅最高的 10 只，同分按代码排序。有效候选不足时中止。
 3. 以账户总值的 95% 等权分配，按信号日收盘价算出目标数量，与实际持仓相减。下个交易日开盘按 Qlib 调整价格模拟先卖后买，买单按排名依次执行。未成交部分到期，下一次调仓重新计算。
-4. 买卖费率分别假设为 0.05% 和 0.15%，每笔最低 5 元。按 100 股交易单位近似取整。开盘较前收上涨至少 9.5% 限买，下跌至少 9.5% 限卖。开盘价、前收或因子缺失时跳过。Qlib 以缺失收盘价作为停牌代理，缺价持仓沿用上次估值。
+4. 按交易板块、日期、方向和调整因子估算普通交易日的价格限制与申报数量。开盘价、前收或因子无效时拒单。滑点计入成交价，费用单独扣除。缺少有效收盘价的持仓保留上次估值，新建仓使用成交价。
 5. 以期初现金为净值基准，期末按持仓市值结算，保留未平仓头寸。基准使用数据包内 SH000300 的收盘价变化。策略与指数的分红口径可能不同。
 
-这些参数用于检验研究流程。当前模拟简化了不同板块的历史交易限制，未独立处理公司行动、退市清算、滑点或成交容量。详见[样本覆盖初查](docs/data-source-evaluation.md)。
+[开盘成交与数据质量评审](docs/backtest-assumptions.md)列出了 Qlib 的职责、规则依据和核对步骤。当前快照缺少逐日证券状态，无法准确还原风险警示、新股例外和退市处置。未独立处理公司行动或历史税费。详见[样本覆盖初查](docs/data-source-evaluation.md)。
 
 | CSV 文件 | 内容 |
 | --- | --- |
+| `coverage.csv` | 每个信号日的成分数、有效收盘数、缺价数和缺价证券代码 |
 | `targets.csv` | 合并后的目标证券、前收参考价和目标权重 |
 | `contributions.csv` | 合并前各策略的数组下标、名称、排名、分数和权重贡献 |
-| `orders.csv`、`fills.csv` | 全部委托与有成交的委托。带 `_adj` 的列为 Qlib 调整单位。因取整或余额不足而缩量的委托标记为 `reduced` |
-| `positions.csv` | 每日真实模拟持仓、调整价格、市值和权重 |
+| `orders.csv`、`fills.csv` | 全部委托与有成交的委托。带 `_adj` 的列为 Qlib 调整单位。`status` 标记足额、缩量或未成交，`reason` 说明原因。记录成交前后现金、滑点成本、前日成交额和本次限额 |
+| `positions.csv` | 每日模拟持仓、调整价格、市值和权重，`stale` 标记当日缺有效收盘价 |
 | `equity.csv`、`yearly.csv` | 每日账户和分年区间收益。每日 `return` 为费用前收益率，`cost` 为当日费用率，`nav` 已扣费 |
 
 ## 本地数据

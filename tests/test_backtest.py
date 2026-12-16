@@ -32,7 +32,7 @@ def snapshot(root):
         folder = root / "features" / name
         folder.mkdir(parents=True)
         for field, series in {"close": prices, "open": prices, "factor": [1] * 8,
-                              "volume": [1e6] * 8, "change": [0] * 8}.items():
+                              "volume": [1e6] * 8, "amount": [100000] * 8, "change": [0] * 8}.items():
             np.array([0, *series], dtype="<f4").tofile(folder / f"{field}.day.bin")
 
 
@@ -50,11 +50,17 @@ class BacktestTests(unittest.TestCase):
         self.enterContext(redirect_stderr(io.StringIO()))
         snapshot(Path(temp))
 
-    def execute(self, cases, end="2025-01-15"):
+    def set_quote(self, field, index, value):
+        path = Path(f"features/sh600001/{field}.day.bin")
+        data = np.fromfile(path, dtype="<f4")
+        data[index + 1] = value
+        data.tofile(path)
+
+    def execute(self, cases, end="2025-01-15", extra=()):
         config = {"version": 1, "cases": cases}
         Path("test.json").write_text(json.dumps(config))
         args = parse_args(["backtest", "--config", "test.json", "--start", "2025-01-09",
-                           "--end", end, "--data", ".", "--cash", "100000"])
+                           "--end", end, "--data", ".", "--cash", "100000", *extra])
         root = run_experiment(args)
         self.assertEqual(json.loads((root / "input.json").read_text()), config)
         self.assertEqual(json.loads((root / "manifest.json").read_text())["status"], "success")
@@ -95,3 +101,178 @@ class BacktestTests(unittest.TestCase):
         self.assertIn("有效成分", status["cases"]["too_many"]["error"])
         self.assertTrue((root / "cases/ok/report.html").is_file())
         self.assertFalse((root / "comparison.html").exists())
+
+    def test_failed_sale_does_not_fund_next_buy(self):
+        self.set_quote("open", 5, 9.81)  # previous close 10.90
+        folder = self.execute({"a": case()}, "2025-01-13") / "cases/a"
+        buy, sell, next_buy = pd.read_csv(folder / "orders.csv").itertuples()
+        self.assertEqual(sell.reason, "limit_down")
+        self.assertEqual(sell.status, "unfilled")
+        self.assertEqual((sell.value, sell.cost), (0, 0))
+        self.assertEqual(next_buy.reason, "cash")
+        self.assertEqual(next_buy.status, "reduced")
+        self.assertAlmostEqual(next_buy.cash_before, buy.cash_after)
+        self.assertLessEqual(next_buy.value + next_buy.cost, next_buy.cash_before)
+        self.assertGreaterEqual(next_buy.cash_after, 0)
+        self.assertEqual(json.loads((folder / "metrics.json").read_text())["stale_end_holdings"], 0)
+
+    def test_missing_open_cannot_use_close(self):
+        self.set_quote("open", 3, np.nan)
+        folder = self.execute({"a": case()}, "2025-01-09") / "cases/a"
+        order, = pd.read_csv(folder / "orders.csv").itertuples()
+        self.assertEqual(order.reason, "invalid_open")
+        self.assertEqual((order.cash_after, order.value, order.cost), (100000, 0, 0))
+        self.assertTrue(pd.read_csv(folder / "positions.csv").empty)
+
+    def test_missing_factor_affects_only_bad_security(self):
+        self.set_quote("factor", 3, np.nan)
+        folder = self.execute({"a": case(count=2)}, "2025-01-09") / "cases/a"
+        first, second = pd.read_csv(folder / "orders.csv").itertuples()
+        self.assertEqual(first.reason, "invalid_factor")
+        self.assertEqual(second.filled_adj, 4000)
+        self.assertEqual(second.reason, "filled")
+
+    def test_close_not_used_at_open_and_stale_valuation_flagged(self):
+        self.set_quote("close", 3, np.nan)
+        self.set_quote("close", 4, 0)
+        self.set_quote("volume", 3, 0)
+        folder = self.execute({"a": case()}, "2025-01-10") / "cases/a"
+        order, = pd.read_csv(folder / "orders.csv").itertuples()
+        self.assertGreater(order.value, 0)
+        positions = pd.read_csv(folder / "positions.csv")
+        self.assertEqual(positions.stale.tolist(), [True, True])
+        np.testing.assert_allclose(positions.price_adj, order.price_adj)
+        self.assertIn("期末仍有 1 只", (folder / "report.html").read_text())
+
+    def test_invalid_previous_after_leaving_universe(self):
+        self.set_quote("close", 4, np.nan)
+        folder = self.execute({"a": case()}, "2025-01-13") / "cases/a"
+        orders = pd.read_csv(folder / "orders.csv")
+        self.assertEqual(orders.reason.iloc[1], "invalid_previous")
+        self.assertEqual(pd.read_csv(folder / "coverage.csv").members.tolist(), [2, 1])
+        self.assertEqual(json.loads((folder / "metrics.json").read_text())["stale_holding_days"], 1)
+
+    def test_signal_coverage_includes_excluded_codes(self):
+        self.set_quote("close", 2, np.nan)
+        folder = self.execute({"a": case()}, "2025-01-09") / "cases/a"
+        day, = pd.read_csv(folder / "coverage.csv").itertuples()
+        self.assertEqual((day.members, day.valid_close, day.missing_close), (2, 1, 1))
+        self.assertEqual(day.missing_codes, "SH600001")
+        self.assertEqual(pd.read_csv(folder / "targets.csv").instrument.tolist(), ["SH600002"])
+
+    def test_zero_fee_cash_limit_and_rounding(self):
+        self.set_quote("open", 3, 11.50)
+        full = case()
+        full["portfolio"]["exposure"] = 1
+        folder = self.execute({"a": full}, "2025-01-09",
+                              ["--open-cost", "0", "--min-cost", "0", "--slippage-bps", "0"]) / "cases/a"
+        order, = pd.read_csv(folder / "orders.csv").itertuples()
+        self.assertEqual(order.reason, "cash")
+        self.assertEqual(order.filled_adj, 8600)
+        self.assertEqual(order.cash_after, 1100)
+
+    def test_slippage_and_fee_override(self):
+        Path("configs").mkdir()
+        Path("configs/runtime.json").write_text(json.dumps({
+            "trading": {"slippage_bps": 10, "open_cost": 0, "close_cost": 0, "min_cost": 5},
+            "cleanup": {"auto_clean": False},
+        }))
+        root = self.execute({"a": case()}, "2025-01-13", ["--min-cost", "2"])
+        folder = root / "cases/a"
+        orders = pd.read_csv(folder / "orders.csv")
+        np.testing.assert_allclose(orders.price_cny, [10.71, 10.99, 10.21])
+        np.testing.assert_allclose(orders.price_adj, orders.price_cny)
+        np.testing.assert_allclose(orders.cost, 2)
+        expected = orders.filled_adj.sum() * 0.01
+        self.assertAlmostEqual(orders.slippage_cost.sum(), expected, places=6)
+        settings = json.loads((root / "config.json").read_text())
+        self.assertEqual((settings["slippage_bps"], settings["min_cost"], settings["tick_cny"]), (10, 2, 0.01))
+        self.assertIn("滑点成本", (folder / "report.html").read_text())
+
+    def test_capacity_uses_previous_amount_on_both_sides(self):
+        self.set_quote("amount", 2, 350)  # 350,000 yuan -> 3,500 yuan
+        self.set_quote("amount", 3, 0)  # never use same-day turnover
+        self.set_quote("amount", 4, 120)
+        folder = self.execute({"a": case()}, "2025-01-13", ["--max-participation", "0.01"]) / "cases/a"
+        buy, sell, _ = pd.read_csv(folder / "orders.csv").itertuples()
+        for order, shares, limit in [(buy, 300, 3500), (sell, 100, 1200)]:
+            self.assertEqual((order.reason, order.status), ("capacity", "reduced"))
+            self.assertEqual(order.filled_adj, shares)
+            self.assertGreater(order.requested_adj, shares)
+            self.assertEqual(order.capacity_cny, limit)
+            self.assertLessEqual(order.value, limit)
+        self.assertAlmostEqual(sell.cash_after, sell.cash_before + sell.value - sell.cost)
+        self.assertIn("超过成交额上限", (folder / "report.html").read_text())
+
+    def test_invalid_prior_capacity_or_switch_off(self):
+        self.set_quote("amount", 2, np.nan)
+        folder = self.execute({"a": case()}, "2025-01-09", ["--max-participation", "0.01"]) / "cases/a"
+        order, = pd.read_csv(folder / "orders.csv").itertuples()
+        self.assertEqual((order.reason, order.value, order.cost), ("invalid_amount", 0, 0))
+        folder = self.execute({"a": case()}, "2025-01-09") / "cases/a"
+        order, = pd.read_csv(folder / "orders.csv").itertuples()
+        self.assertGreater(order.value, 0)
+        self.assertTrue(pd.isna(order.capacity_cny))
+        self.assertIn("未限制成交容量", (folder / "report.html").read_text())
+
+    def test_minimum_tick_and_zero_slippage(self):
+        self.set_quote("close", 2, 3)
+        self.set_quote("open", 3, 3)
+        self.set_quote("close", 0, 2)
+        self.set_quote("close", 3, 3)
+        self.set_quote("close", 4, 3)
+        self.set_quote("open", 5, 3)
+        for extra, expected in [([], 2.99), (["--slippage-bps", "0"], 3),
+                                (["--min-slippage-ticks", "0"], 3)]:
+            folder = self.execute({"a": case()}, "2025-01-13", extra) / "cases/a"
+            orders = pd.read_csv(folder / "orders.csv")
+            self.assertAlmostEqual(orders.price_cny.iloc[0], 6 - expected)
+            self.assertAlmostEqual(orders.price_cny.iloc[1], expected)
+
+    def test_large_request_can_still_buy_one_lot(self):
+        from qlib.backtest.decision import Order
+        from qlib.backtest.position import Position
+        from ashare_quant.backtest import prepare_period
+        from ashare_quant.exchange import OpenExchange
+
+        args = parse_args("backtest --config test.json --start 2025-01-09 --end 2025-01-09 --data .".split())
+        day = prepare_period(args).days[0]
+        exchange = OpenExchange(slippage_bps=10, start_time=day, end_time=day, codes=["SH600002"],
+                                open_cost=0.0005, close_cost=0.0015, min_cost=5, max_participation=0)
+        for cash, shares in [(2000, 100), (1006, 100), (1005.99, 0), (4, 0),
+                             (20030.01, 2000), (20030, 1900)]:
+            position = Position(cash=cash)
+            order = Order("SH600002", 500000, Order.BUY, day, day + pd.Timedelta(hours=23))
+            value, fee, _ = exchange.deal_order(order, position=position, dealt_order_amount={})
+            self.assertEqual(order.amount, 500000)
+            self.assertEqual(order.deal_amount, shares)
+            self.assertAlmostEqual(fee, max(5, value * 0.0005) if shares else 0)
+            self.assertAlmostEqual(position.get_cash(), cash - value - fee)
+            self.assertGreaterEqual(position.get_cash(), -1e-8)
+            self.assertEqual(exchange.audit[day, order.stock_id]["reason"], "cash")
+
+    def test_fingerprints_are_stable_and_detect_mutations(self):
+        def record():
+            root = self.execute({"a": case()}, "2025-01-09", ["--hash-snapshot"])
+            config = json.loads((root / "config.json").read_text())
+            self.assertIn("project_commit", config)
+            self.assertIn("project_dirty", config)
+            self.assertRegex(config["source_sha256"], r"^[a-f0-9]{64}$")
+            self.assertRegex(config["lock_sha256"], r"^[a-f0-9]{64}$")
+            self.assertGreater(config["snapshot_files"], 0)
+            manifest = json.loads((root / "manifest.json").read_text())
+            return config["snapshot_sha256"], manifest["cases"]["a"]["inputs_sha256"]
+
+        original = record()
+        self.assertEqual(record(), original)
+        self.set_quote("open", 3, 10.65)
+        changed = record()
+        self.assertNotEqual(original[0], changed[0])
+        self.assertNotEqual(original[1], changed[1])
+
+    def test_capacity_smaller_than_one_lot(self):
+        self.set_quote("amount", 2, 100)
+        folder = self.execute({"a": case()}, "2025-01-09", ["--max-participation", "0.01"]) / "cases/a"
+        order, = pd.read_csv(folder / "orders.csv").itertuples()
+        self.assertEqual((order.reason, order.status, order.value, order.cost), ("capacity", "unfilled", 0, 0))
+        self.assertEqual(order.cash_after, order.cash_before)

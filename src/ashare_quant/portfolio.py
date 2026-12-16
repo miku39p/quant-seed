@@ -3,7 +3,6 @@
 from collections import defaultdict
 from math import fsum
 
-import numpy as np
 from qlib.backtest.decision import Order, TradeDecisionWO
 from qlib.strategy.base import BaseStrategy
 
@@ -69,15 +68,11 @@ class PortfolioStrategy(BaseStrategy):
 
     def post_exe_step(self, execute_result):
         for order, value, cost, price in execute_result:
-            if value > 0:
-                status = "filled" if np.isclose(order.amount, order.deal_amount) else "reduced"
-            elif order.factor is None:
-                status = "quote_or_limit"
-            else:
-                status = "lot_or_cash"
+            audit = self.trade_exchange.audit.pop((order.start_time, order.stock_id))
+            status = "unfilled" if not value else ("filled" if audit["reason"] == "filled" else "reduced")
             self.orders.append(dict(
                 signal_date=self.signal_date, trade_date=order.start_time,
                 instrument=order.stock_id, side=order.direction.name, status=status,
                 requested_adj=order.amount, filled_adj=order.deal_amount,
-                price_adj=price, factor=order.factor, value=value, cost=cost,
+                price_adj=price, factor=order.factor, value=value, cost=cost, **audit,
             ))
