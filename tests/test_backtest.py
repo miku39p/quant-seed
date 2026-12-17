@@ -123,7 +123,8 @@ class BacktestTests(unittest.TestCase):
             self.assertAlmostEqual(comparison.loc["mixed", field], metrics[field])
         for path in (folder / "report.html", root / "comparison.html"):
             html = path.read_text(encoding="utf-8")
-            self.assertIn('id="timeline"', html)
+            self.assertIn('min="-1" step="1" id="timeline"', html)
+            self.assertIn("累计收益曲线", html)
             self.assertIn(f'<b>{metrics["net_return"]:+.2%}</b>', html)
             self.assertIn("样本不足一个交易年", html)
             self.assertNotIn("<script src=", html)

@@ -4,8 +4,6 @@ from ._base import EqualWeightStrategy
 
 
 class Strategy(EqualWeightStrategy):
-    title = "动量"
-
     @staticmethod
     def fields(args):
         return {"previous": f"Ref($close, {args.lookback})"}

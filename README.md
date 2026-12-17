@@ -69,7 +69,7 @@ uv run quant-seed backtest --config configs/strategies/compare.json --start 2025
 
 命令行回测加 `--export-html` 可在运行目录中同时保存以下离线页面。
 
-- 单个账户打开 `cases/<方案键>/report.html`。切换净值和回撤，拖动时间轴查看指定交易日，再往下查看月度热力图、分年收益、期末持仓与最近交易记录。
+- 单个账户打开 `cases/<方案键>/report.html`。切换累计收益和回撤，拖动时间轴查看指定交易日，再往下查看月度热力图、分年收益、期末持仓与最近交易记录。
 - 多个方案全部成功后，打开运行目录下的 `comparison.html`。勾选曲线、查看分项指标、切换热力图的方案。点击方案名可查看独立账户，跳转时需保留 `cases/` 的相对位置。
 - 各账户的指标保存在 `metrics.json`。多方案另在运行目录生成 `comparison.csv`、`equity.csv` 和 `monthly.csv`，分别记录综合指标和分年收益、各账户与基准的每日净值、按方案和月份排列的收益。
 
@@ -99,11 +99,29 @@ uv run quant-seed backtest --config configs/strategies/compare.json --start 2025
 
 新增等权选股策略时，在 [strategies](src/ashare_quant/strategies/) 下复制 `momentum.py` 并改名为 `my_signal.py`，在配置的 `strategies` 中填写 `"name": "my_signal"`。文件名采用 Python 标识符，以下划线开头的辅助模块会被忽略。
 
-1. 保留 `class Strategy(EqualWeightStrategy)`，设置 `title` 和报告中的 `description(args)`。
+1. 保留 `class Strategy(EqualWeightStrategy)`，用 `description(args)` 描述报告中的选股逻辑。
 2. 用 `fields(args)` 声明额外的 Qlib 表达式。框架提供 `close`，选股只能引用信号日及之前的数据。
 3. 在 `score(sample, args)` 返回以股票代码为索引的分数序列。分数越大越优先，缺失或非有限分数会被剔除。并列时按代码排序。
 4. 默认继承正整数参数 `lookback`。要换参数与预热期，参考 [double_ma.py](src/ashare_quant/strategies/double_ma.py) 的 `parameters` 和 `history`。
 5. 运行时自动发现策略。用 `uv run python -m ashare_quant.config > docs/config/config.schema.json` 同步编辑器 Schema。
+
+### 工作台自动生成参数表单
+
+工作台按 `Strategy.parameters` 生成控件，支持整数、小数、文本、布尔值和枚举。参数名、类型和范围在 Python 里定义，`count` 已用于持股数。可在同目录添加同名的展示文件，例如 [momentum.json](src/ashare_quant/strategies/momentum.json)。
+
+```json
+{
+  "title": "动量",
+  "description": "优先买入回看期内涨幅最大的股票。",
+  "parameters": {
+    "lookback": {"title": "回看天数", "default": 20}
+  }
+}
+```
+
+顶层可设置 `title` 和 `description`，每个参数可设置 `title`、`description` 和 `default`。工作台和新生成的回测报告共用顶层 `title`。省略展示文件或名称留空时，显示文件名去掉扩展名后的策略标识，例如 `momentum`。已归档的报告保留回测时的名称。JSON 中的默认值须符合 Python 的参数约束，提交后按实际填写的值保存。命令行的 [回测配置](configs/strategies/) 仍要填写完整参数。
+
+「新建回测」和修改参数页面打开时读取策略，页面可见时每 5 秒检查一次。添加或修改策略文件和展示 JSON 后无需重启网页服务。修改共用基类或导入的依赖后需重启服务。只在策略目录放置可信代码，加载列表时会导入 Python 模块。
 
 三种策略共用调仓、成交、账户和报告流程。改变权重或下单规则时，需相应扩展 [交易逻辑](src/ashare_quant/portfolio.py)。开发环境下执行 `uv run --frozen python -m unittest discover -s tests -v` 可运行无需行情的测试。
 

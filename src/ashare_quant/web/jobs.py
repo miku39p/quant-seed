@@ -101,7 +101,7 @@ def recent():
             SELECT id,created,label,status,stage,progress,run_id,error,started,seconds,peak_mb,last_stage FROM jobs
             ORDER BY status IN ('running','cancelling') DESC, status='queued' DESC,
             CASE WHEN status='queued' THEN rowid ELSE -rowid END
-            LIMIT (SELECT max(30,count(*)) FROM jobs WHERE status IN ('queued','running','cancelling'))""")]
+            LIMIT (SELECT max(7,count(*)) FROM jobs WHERE status IN ('queued','running','cancelling'))""")]
 
 
 def cancel(key):

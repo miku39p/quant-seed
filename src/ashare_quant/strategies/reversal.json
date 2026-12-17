@@ -1,0 +1,7 @@
+{
+  "title": "反转",
+  "description": "优先买入回看期内涨幅最小的股票。",
+  "parameters": {
+    "lookback": {"title": "回看天数", "default": 20}
+  }
+}

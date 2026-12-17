@@ -113,13 +113,13 @@ def curves_view(curves):
     lines.append(dict(name="沪深 300", benchmark=True, nav=benchmark, dd=dd))
     series = json.dumps(dict(dates=dates, lines=lines), ensure_ascii=False, allow_nan=False,
                         separators=(",", ":")).replace("<", r"\u003c")
-    return f"""<section><div class="chart-title"><h2>净值与回撤</h2>
-<div class="tabs" id="tabs" hidden><button data-mode="nav" aria-pressed="true">净值</button>
+    return f"""<section><div class="chart-title"><h2>收益走势</h2>
+<div class="tabs" id="tabs" hidden><button data-mode="nav" aria-pressed="true">累计收益</button>
 <button data-mode="dd" aria-pressed="false">回撤</button></div></div>
 <p id="fallback">请启用 JavaScript 查看交互曲线。</p>
 <div id="live" hidden><div id="legend"></div>
-<svg id="graph" role="img" aria-label="净值曲线"></svg>
-<input type="range" min="0" step="1" id="timeline" aria-label="选择交易日">
+<svg id="graph" role="img" aria-label="累计收益曲线"></svg>
+<input type="range" min="-1" step="1" id="timeline" aria-label="选择期初或交易日">
 <div class="row"><span id="stamp"></span><small>拖动查看 · 虚线为基准</small></div></div>
 <script type="application/json" id="series">{series}</script></section>"""
 

@@ -36,7 +36,7 @@ async function api(url,body,token){
 function jobList(all){
   const data=all?jobs:jobs.filter(j=>['running','queued','cancelling'].includes(j.status));
   if(!data.length)return all?'<section class="empty">还没有网页任务，点击「新建回测」开始。</section>':'';
-  return `<section><div class="row"><h2>${all?'最近任务':'正在执行与排队'}</h2>${all?'':'<a href="#jobs">全部任务 →</a>'}</div>`+
+  return `<section><div class="row"><h2>${all?'最近任务':'正在执行与排队'}</h2>${all?'':'<a href="#jobs">任务队列 →</a>'}</div>`+
     data.map(j=>{
       const r=runs.find(r=>r.id===j.run_id);
       return `<div class="list"><div class="row"><b>${esc(j.label)}</b>${pill(j.status)}</div>
@@ -78,7 +78,7 @@ function card(r){
       <div class="caseTools">${pick}
         ${!multiple?`<button class="subtle" data-copy="${r.id}">复用参数</button>
         <button class="subtle star" aria-pressed="${r.favorite}" data-favorite="${r.id}">${r.favorite?'★ 已收藏':'☆ 收藏'}</button>`:''}
-        <button class="subtle caseMore" aria-label="${esc(c.key)} 更多操作" data-more="${id}">•••</button>
+        <button class="subtle caseMore" aria-label="${esc(c.key)} 删除方案" data-more="${id}">•••</button>
       </div></div></div>`;
   }).join('');
   return `<section class="experiment">
@@ -178,47 +178,39 @@ function editRun(r,el){
   };
   dialog.showModal();
 }
-function caseOptions(b,remove){
+function caseOptions(b){
   const row=b.closest('.swipe'), [run,key]=row.dataset.id.split('/');
   const r=runs.find(x=>x.id===run), dialog=$('caseOptions');
-  const last=r.cases.length===1;
-  const canDelete=['success','incomplete'].includes(r.status);
-  const show=confirming=>{
-    dialog.innerHTML=`<h2 id="optionTitle">${confirming?'删除方案「'+esc(key)+'」？':esc(key)}</h2>
-      <p>${esc(runTitle(r))}</p><p>${range(r)} · ${created(r.id)} 创建</p>
-      ${confirming?`<p class="deleteInfo">${last?'这是最后一个方案，整次回测的结果和备注将一并删除。':'仅删除这个方案的回测结果，其余方案和备注会保留。'}删除后无法恢复。</p>`:
-        `<button id="editRun">编辑回测名称与备注</button>`}
-      ${r.favorite?'<p>请先取消收藏，再删除方案。</p>':''}
-      <p role="alert" class="error" id="deleteError"></p>
-      <div class="row"><button id="dismiss" autofocus>取消</button>
-        ${canDelete&&!r.favorite?`<button class="${confirming?'confirmDelete':'danger'}" id="removeResult">${confirming?'确认删除':'删除方案'}</button>`:''}</div>`;
-    $('dismiss').onclick=()=>dialog.close();
-    if($('editRun'))$('editRun').onclick=()=>{
+  const blocked=r.favorite?'请先取消收藏，再删除方案。':
+    !['success','incomplete'].includes(r.status)?'请等待回测结束后再删除。':'';
+  const impact=r.cases.length===1?'这是最后一个方案，整次回测的结果和备注将一并删除。':
+    '仅删除这个方案的回测结果，其余方案和备注会保留。';
+  dialog.innerHTML=`<h2 id="optionTitle">删除方案「${esc(key)}」？</h2>
+    <p>${esc(runTitle(r))}</p><p>${range(r)} · ${created(r.id)} 创建</p>
+    <p class="deleteInfo">${blocked||impact+'删除后无法恢复。'}</p>
+    <p role="alert" class="error" id="deleteError"></p>
+    <div class="row"><button id="dismiss" autofocus>取消</button>
+      ${blocked?'':'<button class="confirmDelete" id="removeResult">确认删除</button>'}</div>`;
+  $('dismiss').onclick=()=>dialog.close();
+  const action=$('removeResult');
+  if(action)action.onclick=async()=>{
+    action.disabled=true;
+    try{
+      await api('runs/'+row.dataset.id+'/delete',{cases:r.cases.map(c=>c.key)});
+      selected.delete(row.dataset.id);
       dialog.close();
-      editRun(r,row.closest('.experiment'));
-    };
-    const action=$('removeResult');
-    if(action)action.onclick=async()=>{
-      if(!confirming){show(true);$('dismiss').focus();return;}
-      action.disabled=true;
-      try{
-        await api('runs/'+row.dataset.id+'/delete',{cases:r.cases.map(c=>c.key)});
-        selected.delete(row.dataset.id);
-        dialog.close();
-        if($('search')){
-          runs=await api('runs');
-          if(!$('search'))return;
-          $('search').oninput();
-          $('picked').textContent='对比已选 ('+selected.size+')';
-        }else await navigate();
-      }catch(error){
-        if(dialog.open){$('deleteError').textContent=error.message;action.disabled=false;}
-        else notice(error.message);
-      }
-    };
+      if($('search')){
+        runs=await api('runs');
+        if(!$('search'))return;
+        $('search').oninput();
+        $('picked').textContent='对比已选 ('+selected.size+')';
+      }else await navigate();
+    }catch(error){
+      if(dialog.open){$('deleteError').textContent=error.message;action.disabled=false;}
+      else notice(error.message);
+    }
   };
   reveal(row,false);
-  show(remove&&canDelete&&!r.favorite);
   dialog.showModal();
 }
 function pickLink(){
@@ -238,10 +230,10 @@ function hero(c){
     ['年化收益',pct(m.annualized_return)],['夏普比率',num(m.sharpe_ratio)]].map(([k,v])=>`<div><small>${k}</small><strong>${v}</strong></div>`).join('')}</div></section>`;
 }
 function chart(){
-  return `<section><div class="chart-title"><h2>净值与回撤</h2><div id="tabs">
-  <button data-mode="nav" aria-pressed="true">净值</button><button data-mode="dd" aria-pressed="false">回撤</button></div></div>
+  return `<section><div class="chart-title"><h2>收益走势</h2><div id="tabs">
+  <button data-mode="nav" aria-pressed="true">累计收益</button><button data-mode="dd" aria-pressed="false">回撤</button></div></div>
   <p id="fallback">正在读取曲线…</p><div id="live" hidden><div id="legend"></div>
-  <svg id="graph" role="img" aria-label="净值曲线"></svg><input type="range" min="0" step="1" id="timeline" aria-label="选择交易日">
+  <svg id="graph" role="img" aria-label="累计收益曲线"></svg><input type="range" min="-1" step="1" id="timeline" aria-label="选择期初或交易日">
   <div class="row"><span id="stamp"></span><small>拖动查看 · 虚线为基准</small></div></div></section>`;
 }
 async function plot(list,daily=false){
@@ -287,7 +279,7 @@ function compare(){
       data[label+'类型']=opts.models[item.name]?.title||item.name;
       data[label+'权重']=num(item.weight*100)+'%';
       data[label+'持股数']=item.count;
-      for(const [k,v] of Object.entries(item.params))data[label+(paramNames[k]||k)]=v;
+      for(const [k,v] of Object.entries(item.params))data[label+(opts.models[item.name]?.parameters[k]?.title||k)]=v;
     });
     return data;
   });
@@ -308,10 +300,10 @@ function compare(){
 
 const costNames={open_cost:'买入费率',close_cost:'卖出费率',min_cost:'最低费用（元）',
   slippage_bps:'滑点（基点）',min_slippage_ticks:'最小滑点档数',max_participation:'成交额上限比例'};
-const paramNames={lookback:'回看天数',fast:'短均线',slow:'长均线'};
+const defaultModel=()=>opts.models.momentum?'momentum':Object.keys(opts.models)[0];
 function initialCase(){
   return {portfolio:{universe:'csi300',exposure:0.95,interval:20},
-    strategies:[{name:'momentum',weight:1,count:10,params:{lookback:20}}]};
+    strategies:[{name:defaultModel(),weight:1,count:10}]};
 }
 const option=(key,name,value)=>`<option value="${esc(key)}" ${key===value?'selected':''}>${esc(name)}</option>`;
 const choices=(list,value)=>Object.entries(list).map(([k,v])=>option(k,v,value)).join('');
@@ -320,18 +312,77 @@ const input=(name,title,val,attrs='type="number" min="1"')=>
 const decimal='type="number" step="any" min="0"';
 const ratio=decimal+' max="1"';
 const button=(action,text)=>`<button type="button" data-edit="${action}">${text}</button>`;
+function modelOptions(name){
+  const missing=Object.hasOwn(opts.models,name)?'':option('',name+'（不可用，请重新选择）','');
+  return missing+Object.entries(opts.models).map(([k,m])=>option(k,m.title,name)).join('');
+}
 function params(name,values={}){
-  return Object.entries(opts.models[name].parameters).map(([k,p])=>{
-    const v=values[k]??({lookback:20,fast:5,slow:20}[k]??p.minimum??1);
-    return input(k,paramNames[k]||k,v,`type="number" step="${p.type==='integer'?1:'any'}" min="${p.minimum??0}"`);
+  const model=opts.models[name];
+  if(!model)return '';
+  return Object.entries(model.parameters).map(([key,p])=>{
+    const supplied=Object.hasOwn(values,key);
+    const items=p.enum??(p.type==='boolean'?[true,false]:null);
+    const v=supplied?values[key]:p.default??items?.[0]??p.minimum??'';
+    const attrs=`data-param="${esc(key)}" ${supplied?'data-keep':''} required`;
+    let control;
+    if(items){
+      const choices=items.map(item=>option(String(item),item===true?'是':item===false?'否':item,String(v)));
+      if(!items.some(item=>String(item)===String(v)))choices.unshift(option('','请重新选择',''));
+      control=`<select ${attrs}>${choices.join('')}</select>`;
+    }else{
+      const limits=['minimum','maximum'].map(k=>p[k]==null?'':k.slice(0,3)+'="'+esc(p[k])+'"').join(' ');
+      const type=p.type==='string'?'type="text"':`type="number" ${limits} step="${p.type==='integer'?1:'any'}"`;
+      control=`<input ${attrs} ${type} value="${esc(v)}">`;
+    }
+    return `<label>${esc(p.title||key)}${control}${p.description?`<small>${esc(p.description)}</small>`:''}</label>`;
   }).join('');
 }
+function readParams(signal){
+  const model=opts.models[signal.querySelector('[name=model]').value];
+  return Object.fromEntries([...signal.querySelectorAll('[data-param]')].map(el=>{
+    const key=el.dataset.param, type=model.parameters[key].type;
+    return [key,type==='boolean'?el.value==='true':type==='string'?el.value:Number(el.value)];
+  }));
+}
 function signal(s){
-  return `<div class="signal"><div class="row"><select aria-label="策略类型" name="model">
-    ${Object.entries(opts.models).map(([k,m])=>option(k,m.title,s.name)).join('')}</select>
-    ${button('deleteSignal','移除')}</div><div class="fields">
+  return `<div class="signal"><div class="row"><select aria-label="策略类型" name="model" data-missing="${esc(s.name)}" required>
+    ${modelOptions(s.name)}</select>
+    ${button('deleteSignal','移除')}</div>
+    <p class="strategyHint">${esc(opts.models[s.name]?.description)}</p><div class="fields">
     ${input('weight','权重（0 至 1）',s.weight,ratio)}${input('count','持股数',s.count)}
     <div class="params">${params(s.name,s.params)}</div></div></div>`;
+}
+function updateSignal(select,values){
+  const el=select.closest('.signal'), name=select.value;
+  el.querySelector('.strategyHint').textContent=opts.models[name]?.description||'';
+  el.querySelector('.params').innerHTML=params(name,values);
+}
+let catalogRequest=0;
+async function refreshModels(){
+  const current=version, request=++catalogRequest;
+  const next=await api('models');
+  if(current!==version||request!==catalogRequest)return;
+  const previous=opts.models;
+  Object.assign(opts,next);
+  if(!$('form')){
+    if($('noModels')&&opts.last&&Object.keys(next.models).length)return navigate();
+    return;
+  }
+  $('modelWarnings').textContent=next.warnings.join(' ');
+  if(JSON.stringify(previous)===JSON.stringify(next.models))return;
+  for(const select of $('form').querySelectorAll('[name=model]')){
+    const name=select.value||select.dataset.missing;
+    select.innerHTML=modelOptions(name);
+    if(!select.value){
+      select.dataset.missing=name;
+      continue;
+    }
+    if(JSON.stringify(previous[name])===JSON.stringify(next.models[name]))continue;
+    const block=select.closest('.signal');
+    const kept=Object.fromEntries([...block.querySelectorAll('[data-keep]')].map(el=>[el.dataset.param,el.value]));
+    updateSignal(select,kept);
+  }
+  totals();
 }
 function portfolio(k,c){
   const p=c.portfolio;
@@ -358,13 +409,14 @@ function totals(){
 }
 function buildForm(r){
   if(!opts.last||!Object.keys(opts.models).length){
-    page.innerHTML='<section>请先在服务器上准备本地行情和策略。</section>';
+    page.innerHTML=`<section id="noModels">请先在服务器上准备本地行情和策略。${esc(opts.warnings?.join(' '))}</section>`;
     return;
   }
   const o=r?.options??{};
   const dates=`type="date" min="${esc(opts.first)}" max="${esc(opts.last)}"`;
   const yearStart=opts.last.slice(0,4)+'-01-01';
   page.innerHTML=`<h1>新建回测</h1><p>行情快照 ${esc(opts.snapshot)} · ${esc(opts.first)} 至 ${esc(opts.last)}</p>
+    <p class="error" id="modelWarnings">${esc(opts.warnings?.join(' '))}</p>
     <form id="form"><section class="runSettings"><h2>回测设置</h2>
     <label class="nameField">回测名称 <small>留空自动命名</small>
       <input type="text" name="name" id="runName" maxlength="80" value="${esc(r?.retryName)}" autocomplete="off">
@@ -383,9 +435,12 @@ function buildForm(r){
   const entries=r?r.cases.map(c=>[c.key,c.config]):[['case1',initialCase()]];
   $('cases').innerHTML=entries.map(([k,c])=>portfolio(k,c)).join('');
   totals();
-  $('form').oninput=totals;
+  $('form').oninput=e=>{
+    if(e.target.hasAttribute('data-param'))e.target.dataset.keep='';
+    totals();
+  };
   $('form').onchange=e=>{
-    if(e.target.name==='model')e.target.closest('.signal').querySelector('.params').innerHTML=params(e.target.value);
+    if(e.target.name==='model')updateSignal(e.target);
     totals();
   };
   $('form').onsubmit=postForm;
@@ -406,7 +461,7 @@ function edit(b){
       el.remove();break;
     case 'addSignal':{
       if(el.querySelectorAll('.signal').length>=8)throw Error('每个方案最多 8 个策略');
-      el.querySelector('.signals').insertAdjacentHTML('beforeend',signal({name:'momentum',weight:0,count:10}));
+      el.querySelector('.signals').insertAdjacentHTML('beforeend',signal({name:defaultModel(),weight:0,count:10}));
       break;
     }
     case 'deleteSignal':
@@ -432,7 +487,7 @@ async function postForm(event){
       const portfolio={universe:value('universe'),interval:+value('interval'),exposure:+value('exposure')};
       const strategies=[...el.querySelectorAll('.signal')].map(s=>{
         const val=k=>s.querySelector('[name='+k+']').value;
-        const params=Object.fromEntries([...s.querySelectorAll('.params input')].map(x=>[x.name,+x.value]));
+        const params=readParams(s);
         return {name:val('model'),weight:+val('weight'),count:+val('count'),params};
       });
       config.cases[key]={portfolio,strategies};
@@ -550,7 +605,9 @@ async function detail(c){
   if(current!==version || !data)return;
   const {dates,account}=data;
   const latest=dates.length-1;
+  const opening={total:c.metrics.initial_cash,cash:c.metrics.initial_cash,value:0,positions:0,orders:0};
   let index=latest, all=false;
+  const currentDay=()=>index<0?opening:account[index];
   const pending={positions:0,orders:0};
   $('accountDay').innerHTML=`<div class="dayNav">
     <button id="prevDay" aria-label="上一交易日">上一日</button>
@@ -565,10 +622,10 @@ async function detail(c){
     const seq=++pending[name], container=$(name);
     const positions=name==='positions';
     const full=!positions && all;
-    const date=full?'':dates[index];
-    const total=full?c.metrics.orders:account[index][name];
-    const heading=positions?'收盘持仓':'交易记录';
-    const tools=positions?`<button class="subtle" id="jumpOrders">交易记录 ${account[index].orders} 笔 ↓</button>`:
+    const date=full?'':dates[index]??'期初';
+    const total=full?c.metrics.orders:currentDay()[name];
+    const heading=positions?(index<0?'期初持仓':'收盘持仓'):'交易记录';
+    const tools=positions?`<button class="subtle" id="jumpOrders">交易记录 ${currentDay().orders} 笔 ↓</button>`:
       `<button class="subtle" id="allDays">${full?'返回当日':'全部日期'}</button>`;
     container.innerHTML=`<div class="row"><h3>${heading} <span class="pill">${total} ${positions?'只':'笔'}</span></h3>${tools}</div>
       ${!positions && !full?`<small>${esc(date)}</small>`:''}
@@ -580,7 +637,7 @@ async function detail(c){
     else $('allDays').onclick=()=>{all=!all;load('orders');};
     const records=container.querySelector('.records');
     if(!total){
-      records.innerHTML=`<div class="empty">${positions?'当日收盘空仓':'当日没有委托'}</div>`;
+      records.innerHTML=`<div class="empty">${index<0?'尚未开始交易':positions?'当日收盘空仓':'当日没有委托'}</div>`;
       return;
     }
     try{
@@ -603,22 +660,23 @@ async function detail(c){
   }
 
   function selectDay(i){
-    if(i<0 || i>latest)return;
+    if(i< -1 || i>latest)return;
     index=i;
     all=false;
-    $('date').setAttribute('aria-label',dates[i]+'，打开交易日历');
-    $('dayLabel').textContent=dates[i];
-    $('prevDay').disabled=i===0;
+    const label=dates[i]??'期初';
+    $('date').setAttribute('aria-label',label+'，打开交易日历');
+    $('dayLabel').textContent=label;
+    $('prevDay').disabled=i<0;
     $('nextDay').disabled=i===latest;
     $('timeline').value=i;
     $('timeline').dispatchEvent(new Event('input'));
-    const day=account[i];
+    const day=currentDay();
     $('balance').innerHTML=[['总资产',day.total],['持仓市值',day.value],['现金',day.cash]]
       .map(([label,value])=>`<div><small>${label}（元）</small><b>${money(value)}</b></div>`).join('');
     load('positions');
     load('orders');
   }
-  $('date').onclick=()=>showCalendar(dates,account,index,selectDay);
+  $('date').onclick=()=>showCalendar(dates,account,Math.max(0,index),selectDay);
   $('prevDay').onclick=()=>selectDay(index-1);
   $('nextDay').onclick=()=>selectDay(index+1);
   $('timeline').onchange=()=>selectDay(+$('timeline').value);
@@ -634,6 +692,14 @@ async function navigate(){
   route=name||'home';
   for(const a of document.querySelectorAll('nav a'))a.classList.toggle('active',a.hash==='#'+route);
   page.innerHTML='正在加载…';
+  if(route==='new'||route==='retry'){
+    await refreshModels();
+    if(current!==version)return;
+    const timer=setInterval(()=>{
+      if(!document.hidden)refreshModels();
+    },5000);
+    dispose=()=>clearInterval(timer);
+  }
   if(route==='new'&&!id)return buildForm();
   if(route==='retry'){
     const p=await api('jobs/'+encodeURIComponent(id)+'/options');
@@ -660,7 +726,7 @@ async function navigate(){
   if(route==='history'||route==='run'){
     const list=()=>route==='run'?runs.filter(r=>r.id===id):runs;
     page.innerHTML=`<div class="row"><h1>历史回测</h1>${pickLink()}</div>
-    <p class="historyHint">点方案查看每日持仓和交易，勾选 2 至 6 个方案对比。<br>向左滑动方案可删除，也可点「•••」管理。</p>
+    <p class="historyHint">点方案查看每日持仓和交易，勾选 2 至 6 个方案对比。<br>左滑或点「•••」可删除方案。</p>
     <div class="tools filters"><input class="search" type="search" id="search" placeholder="搜索名称、备注、方案或日期" aria-label="筛选回测">
     <label class="check"><input type="checkbox" id="favorites">只看收藏</label>
     <button class="subtle" id="reindex" title="重新读取本地回测记录">刷新记录</button></div>
@@ -680,7 +746,7 @@ async function navigate(){
   page.innerHTML=`<div id="queue">${jobList(false)}</div>`+
     (c?hero(c)+chart():'<section class="empty"><h2>开始第一次回测</h2><p>设置策略和时间区间，即可生成一份报告。</p></section>')+
     `<div class="row title"><h2>最近回测</h2><div class="tools">${pickLink()}<a href="#history">全部 →</a></div></div>`+
-    history(runs.slice(0,4));
+    history(runs.slice(0,2));
   if(c)return plot([c]);
 }
 let lastJobs='',lastQueue,timer,polling;
@@ -737,7 +803,7 @@ page.addEventListener('click',async e=>{
   notice();
   const d=b.dataset;
   if(d.rename)return editRun(runs.find(r=>r.id===d.rename),b.closest('.experiment'));
-  if(d.more||d.delete)return caseOptions(b,Boolean(d.delete));
+  if(d.more||d.delete)return caseOptions(b);
   if(d.favorite){
     const r=runs.find(x=>x.id===d.favorite);
     if(r.favorite&&!confirm('取消收藏后，过期清理可能会删除本次回测。继续吗？'))return;
@@ -766,6 +832,7 @@ window.addEventListener('hashchange',navigate);
   await poll();
   await navigate();
   document.addEventListener('visibilitychange',()=>{
-    if(document.hidden)clearTimeout(timer);else poll();
+    if(document.hidden)clearTimeout(timer);
+    else {poll();if($('form'))refreshModels();}
   });
 })();

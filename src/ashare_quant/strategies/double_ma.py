@@ -4,8 +4,6 @@ from ._base import EqualWeightStrategy
 
 
 class Strategy(EqualWeightStrategy):
-    title = "双均线强度"
-
     parameters = {
         "fast": {"type": "integer", "minimum": 1},
         "slow": {"type": "integer", "minimum": 2},

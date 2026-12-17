@@ -96,6 +96,8 @@ footer{padding:16px 0 28px;border-top:1px solid var(--line)}
  td,th{padding:9px;font-size:13px}
 }
 .params{display:contents}
+.strategyHint:empty,#modelWarnings:empty{display:none}
+.strategyHint,.params small{display:block;font-size:13px;margin:7px 0 0;line-height:1.6;color:var(--quiet)}
 #queue:not(:empty){margin-bottom:16px}
 dialog{width:min(440px,92vw);border:1px solid var(--line);border-radius:16px;color:var(--ink);padding:20px}
 dialog::backdrop{background:#0a262580}
@@ -219,7 +221,6 @@ input[type=search]{-webkit-appearance:none;appearance:none}
 .runTools{padding:2px var(--inset)}
 .caseTools .check,.caseTools button{min-height:42px;font-size:13px}
 .caseTools .caseMore{min-width:36px;letter-spacing:2px}
-#caseOptions #editRun{margin-top:16px;width:100%}
 #caseOptions .row{margin-top:18px}
 #caseOptions .deleteInfo{color:var(--ink);font-size:15px;margin-top:14px}
 .dayNav{grid-template-columns:auto minmax(0,1fr) auto}

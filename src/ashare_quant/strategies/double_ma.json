@@ -1,0 +1,8 @@
+{
+  "title": "双均线强度",
+  "description": "按短均线与长均线的比值从高到低选股。短均线天数需小于长均线。",
+  "parameters": {
+    "fast": {"title": "短均线（天）", "default": 5},
+    "slow": {"title": "长均线（天）", "default": 20}
+  }
+}

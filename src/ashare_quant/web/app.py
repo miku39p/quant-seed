@@ -14,9 +14,9 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse
 from starlette.routing import Route
 
-from .. import strategies
 from ..config import TRADING_DEFAULTS, UNIVERSES, _unique, parse_config, trading_options
 from . import jobs, results
+from .models import catalog
 from .resources import load_resources
 
 STATIC = Path(__file__).parent / "static"
@@ -24,13 +24,9 @@ MAX_BODY = 65536
 
 
 def inputs(data):
-    models = {}
-    for name in strategies.available():
-        cls = strategies.load(name)
-        models[name] = dict(title=cls.title, parameters=cls.parameters)
     calendar = data / "calendars/day.txt"
     days = calendar.read_text().split() if calendar.is_file() else []
-    return dict(models=models, universes=UNIVERSES, trading=trading_options({}),
+    return dict(**catalog(), universes=UNIVERSES, trading=trading_options({}),
                 first=days[0] if days else None, last=days[-1] if days else None, snapshot=data.name)
 
 
@@ -144,6 +140,7 @@ def create_app(args):
     app = Starlette(lifespan=lifespan, routes=[
         Route("/", asset), Route("/static/{name}", asset),
         Route("/api/options", lambda r: JSONResponse(inputs(args.data))),
+        Route("/api/models", lambda r: JSONResponse(catalog())),
         Route("/api/runs", lambda r: JSONResponse(results.history())),
         Route("/api/runs/reindex", lambda r: JSONResponse(results.history(force=True)), methods=["POST"]),
         Route("/api/runs/{run_id}/notes", submit, methods=["POST"]),

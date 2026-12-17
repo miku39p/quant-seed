@@ -70,6 +70,56 @@ class WebTests(unittest.TestCase):
         self.assertEqual(self.request(f"/api/jobs/{key}/cancel", {})[0], 409)
         self.assertEqual(jobs.recent()[0]["status"], "cancelled")
 
+    def test_recent_queue_keeps_seven_and_all_unfinished_tasks(self):
+        keys = [jobs.submit(dict(self.payload, name=str(i))) for i in range(9)]
+        self.assertEqual([j["id"] for j in jobs.recent()], keys)
+        for key in keys:
+            jobs.cancel(key)
+        self.assertEqual([j["id"] for j in jobs.recent()], keys[::-1][:7])
+        self.assertEqual(jobs.retry_options(keys[0])["name"], "0")
+
+    def test_strategy_metadata_refresh_and_fallback(self):
+        from ashare_quant import strategies
+
+        self.enterContext(patch.object(strategies, "__path__", [str(Path.cwd())]))
+        source = Path("sample_signal.py")
+        sidecar = source.with_suffix(".json")
+        source.write_text('class Strategy:\n'
+                          '    parameters={"window":{"type":"integer","minimum":2}}\n')
+
+        def catalog():
+            status, body = self.request("/api/models")
+            self.assertEqual(status, 200)
+            return json.loads(body)
+
+        self.assertEqual(catalog()["models"]["sample_signal"]["title"], "sample_signal")
+        sidecar.write_text('{"title":"  "}')
+        self.assertEqual(catalog()["models"]["sample_signal"]["title"], "sample_signal")
+        sidecar.write_text('{"title":"演示","parameters":{"window":{"title":"窗口","default":5}}}')
+        model = catalog()["models"]["sample_signal"]
+        self.assertEqual(model["title"], "演示")
+        self.assertEqual(model["parameters"]["window"],
+                         dict(type="integer", minimum=2, title="窗口", default=5))
+        self.assertNotIn("default", strategies.load("sample_signal").parameters["window"])
+        source.write_text(source.read_text().replace(":2", ":6"))
+        with patch.object(Path, "unlink", side_effect=OSError("read-only source tree")):
+            data = catalog()
+        self.assertTrue(data["warnings"])
+        self.assertEqual(data["models"]["sample_signal"]["parameters"]["window"]["minimum"], 6)
+        for invalid in ('{', '{"parameters":{"bad":{}}}', '{"parameters":{"window":{"minimum":0}}}'):
+            sidecar.write_text(invalid)
+            data = catalog()
+            self.assertTrue(data["warnings"])
+            self.assertEqual(data["models"]["sample_signal"]["title"], "sample_signal")
+        sidecar.unlink()
+        Path("new_signal.py").write_text(source.read_text())
+        source.write_text("class Strategy(")
+        with self.assertLogs(level="ERROR"):
+            data = catalog()
+        self.assertEqual(list(data["models"]), ["new_signal"])
+        source.write_text(Path("new_signal.py").read_text())
+        self.assertEqual(catalog()["warnings"], [])
+
     def test_reject_invalid_input(self):
         for change in (dict(data="/tmp"), dict(trading={"cmd": "no"}), dict(start="2024-01-01"),
                        dict(cash=False), dict(cash=0), dict(config={}), dict(trading={"max_participation": 2})):

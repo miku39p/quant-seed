@@ -15,9 +15,30 @@ class StrategyTests(unittest.TestCase):
     def test_discover_new_file(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(strategies, "__path__", [tmp]):
             Path(tmp, "_helper.py").touch()
-            Path(tmp, "my_signal.py").write_text('class Strategy: title = "测试"\n')
+            Path(tmp, "my_signal.py").write_text('class Strategy: parameters = {}\n')
             self.assertEqual(strategies.available(), ["my_signal"])
-            self.assertEqual(strategies.load("my_signal").title, "测试")
+            self.assertEqual(strategies.load("my_signal").parameters, {})
+
+    def test_report_and_form_share_display_title(self):
+        from ashare_quant.report import signal_summary
+        from ashare_quant.web.models import catalog
+
+        self.assertEqual(catalog()["models"]["momentum"]["title"], "动量")
+        with tempfile.TemporaryDirectory() as tmp, patch.object(strategies, "__path__", [tmp]):
+            Path(tmp, "custom.py").write_text(
+                'class Strategy:\n    parameters = {}\n    description = staticmethod(lambda args: "测试")\n')
+            model = strategies.load("custom")
+            signal = SimpleNamespace(name="custom", model=model, weight=1, args=SimpleNamespace(count=5))
+            case = SimpleNamespace(signals=[signal])
+            path = Path(tmp, "custom.json")
+            for title in ("短期动量", "动量选股", None):
+                if title is None:
+                    path.unlink()
+                else:
+                    path.write_text('{"title":"' + title + '"}')
+                expected = title or "custom"
+                self.assertEqual(catalog()["models"]["custom"]["title"], expected)
+                self.assertTrue(signal_summary(case).startswith(expected + " 100.00%"))
 
     def test_momentum_and_reversal(self):
         sample = pd.DataFrame({"close": [12, 8, 12, 0, 15, 9],

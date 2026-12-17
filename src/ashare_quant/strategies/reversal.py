@@ -4,8 +4,6 @@ from .momentum import Strategy as Momentum
 
 
 class Strategy(Momentum):
-    title = "反转"
-
     @staticmethod
     def score(sample, args):
         return -Momentum.score(sample, args)

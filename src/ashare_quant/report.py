@@ -6,6 +6,7 @@ import pandas as pd
 
 from .metrics import performance
 from .report_view import REASONS, render_case, render_comparison
+from .strategy_display import strategy_display
 
 
 ORDER_COLUMNS = [
@@ -42,10 +43,11 @@ def account_history(daily, orders, initial, actions=None):
 
 
 def signal_summary(case):
-    return "，".join(
-        f"{s.model.title} {s.weight:.2%}（{s.model.description(s.args)}选 {s.args.count} 只）"
-        for s in case.signals
-    )
+    parts = []
+    for s in case.signals:
+        title = strategy_display(s.name, s.model.parameters)["title"]
+        parts.append(f"{title} {s.weight:.2%}（{s.model.description(s.args)}选 {s.args.count} 只）")
+    return "，".join(parts)
 
 
 def share_factors(quotes, frame, date_column):
