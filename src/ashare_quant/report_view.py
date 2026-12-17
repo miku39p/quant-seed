@@ -1,12 +1,12 @@
 """Offline, responsive views shared by case reports and comparisons."""
 
-import csv
 from collections import defaultdict, deque
 import json
 from html import escape
 from pathlib import Path
 
 from .config import ANNUAL_DAYS, RISK_FREE_RATE, UNIVERSES
+from .stock_pnl import analyze, rows
 
 
 REASONS = {
@@ -173,12 +173,29 @@ def performance_view(key, universe, m):
 {stat("月度胜率", number(m['monthly_win_rate'], ".1%"))}{stat("谷底至恢复", recovery(m))}</div>
 {episode(m)}</section>"""
 
-def rows(folder, name):
-    path = folder / f"{name}.csv"
-    if path.is_symlink():
-        raise FileNotFoundError
-    with path.open(encoding="utf-8") as stream:
-        yield from csv.DictReader(stream)
+def stock_view(out, metrics, last, table):
+    if "corporate_actions" not in metrics:
+        return ""
+    try:
+        data = analyze(out, metrics, last=last)
+    except (ValueError, KeyError, ArithmeticError, TypeError, FileNotFoundError):
+        return '<section><h2>个股盈亏</h2><p>无法核对成交、分红送转或持仓记录，已暂停展示个股盈亏。</p></section>'
+    stocks = data["stocks"]
+    if not stocks:
+        return '<section><h2>个股盈亏</h2><p>本次回测没有成交。</p></section>'
+    records = table(["代码", "期末股数", "已实现（元）", "浮动（元）", "总盈亏（元）"],
+                    ((escape(r["instrument"]) + (" · 缺价" if r["stale"] else ""), f'{r["shares"]:,}',
+                      f'{r["realized"]:+,.2f}', f'{r["unrealized"]:+,.2f}', f'{r["total"]:+,.2f}')
+                     for r in stocks))
+    return f"""<section><h2>个股盈亏 · {len(stocks)} 只</h2>
+<div class="summary">{stat("完整交易", data["closed"])}{stat("胜率", number(data["win_rate"], ".2%"))}
+{stat("盈亏比", number(data["payoff"]))}{stat("平均持有（交易日）", number(data["average_days"], ".1f"))}</div>
+<p>成交 {data["fills"]} 笔。完整交易中盈利 {data["wins"]} 次，亏损 {data["losses"]} 次，持平 {data["flat"]} 次。
+每次开仓至清仓计一次，按交易日计算持有时间，含买入日、不含清仓日。胜率为盈利次数除以完整交易次数，分母包含持平次数，盈亏比为平均盈利除以平均亏损绝对值。</p>
+<p>总盈亏 {data["total"]:+,.2f} 元，已实现 {data["realized"]:+,.2f} 元，期末浮动 {data["unrealized"]:+,.2f} 元。
+买入费用计入持仓成本，已实现盈亏含卖出费用、推算分红和零碎股折现。未清仓部分按期末市值结算。</p>
+<details class="stockRanks"><summary>查看全部 {len(stocks)} 只股票的盈亏排名</summary>
+<div class="scroll">{records}</div></details></section>"""
 
 
 def render_case(out, key, config, metrics):
@@ -231,6 +248,7 @@ def render_case(out, key, config, metrics):
     body = f"""{performance_view(key, UNIVERSES[portfolio["universe"]], metrics)}
 {curves_view({key: out})}
 {months_view({key: monthly})}
+{stock_view(out, metrics, last, responsive_table)}
 <section><h2>各年区间收益</h2><div class="scroll">
 <table><tr><th>年份</th><th>净收益</th><th>沪深 300</th><th>差值（百分点）</th></tr>{years}</table></div>
 <p>只计算回测区间内的交易日，首尾年份可能不完整。</p></section>

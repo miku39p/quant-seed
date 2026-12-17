@@ -13,6 +13,7 @@ from ..config import TRADING_DEFAULTS
 from ..cleanup import archive_lock, finished_run_start
 from ..cli import write_json
 from ..report_view import execution_label, render_case, render_comparison
+from ..stock_pnl import analyze
 from .jobs import Busy, database
 
 RUNS = Path("runs")
@@ -252,6 +253,14 @@ def artifact(run_id, key, name):
             or name not in ("equity.csv", "positions.csv", "fills.csv", "orders.csv")):
         raise FileNotFoundError
     return child(folder(root, key), name)
+
+
+def stock_pnl(run_id, key, instrument=None):
+    out = artifact(run_id, key, "fills.csv").parent
+    try:
+        return analyze(out, read(out, "metrics.json"), instrument)
+    except (ArithmeticError, KeyError, TypeError, csv.Error) as exc:
+        raise ValueError("个股分析所需的归档记录不完整或格式异常") from exc
 
 
 def series(run_id, key, *, daily=False):

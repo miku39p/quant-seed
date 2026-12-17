@@ -109,6 +109,9 @@ def create_app(args):
         q = request.query_params
         return JSONResponse(results.records(**request.path_params, date=q.get("date"), page=int(q.get("page", 1))))
 
+    def stock_pnl(request):
+        return JSONResponse(results.stock_pnl(**request.path_params))
+
     def series(request):
         return JSONResponse(results.series(**request.path_params, daily=request.query_params.get("daily") == "1"))
 
@@ -149,6 +152,8 @@ def create_app(args):
         Route("/api/jobs/{key}/cancel", cancel, methods=["POST"]),
         Route(prefix + "/delete", submit, methods=["POST"]),
         Route(prefix + "/series", series),
+        Route(prefix + "/stocks", stock_pnl),
+        Route(prefix + "/stocks/{instrument}", stock_pnl),
         Route(prefix + "/{name}", records),
         Route("/reports/{run_id}/comparison.html", report),
         Route("/reports/{run_id}/cases/{key}/report.html", report),

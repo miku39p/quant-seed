@@ -587,12 +587,128 @@ function showCalendar(dates,account,index,selectDay){
   dialog.querySelector('[aria-pressed=true]').focus({preventScroll:true});
 }
 
+function pnlAmount(value){
+  const cls=value>0?'up':value<0?'down':'';
+  return `<strong class="${cls}">${value>0?'+':''}${money(value)}</strong>`;
+}
+function pnlMetrics(items){
+  return `<div class="pnlMetrics">${items.map(([label,value])=>
+    `<div><small>${label}</small><b>${value}</b></div>`).join('')}</div>`;
+}
+function stockEvent(e){
+  const action=e.side==='ACTION', buy=e.side==='BUY';
+  const label=action?'分红送转':buy?'买入':'卖出';
+  const line=action?`${num(e.before)} → ${num(e.remaining)} 股`:`${num(e.shares)} 股 × ${money(e.price)} 元`;
+  const note=action?`分红 ${money(e.dividend)} · 零碎股折现 ${money(e.lieu)}`:
+    `费用 ${money(e.fee)} · 剩余 ${num(e.remaining)} 股`;
+  return `<li><div class="row"><b>${esc(e.date)}</b><span class="pill ${buy?'buy':''}">${label}</span></div>
+    <div class="row"><span>${line}</span><b>${money(e.value)} 元</b></div>
+    <small>${note}</small>
+    ${buy?'':`<div class="row"><small>本次已实现</small>${pnlAmount(e.realized)}</div>`}
+    ${e.profit==null?'':`<div class="row cycle"><span>清仓 · 持有 ${e.days} 个交易日</span>${pnlAmount(e.profit)}</div>`}
+    </li>`;
+}
+async function showStock(c,code){
+  const dialog=$('stockDialog'), body=$('stockBody');
+  $('stockCode').textContent=code;
+  body.textContent='正在读取个股流水…';
+  dialog.showModal();
+  dialog.scrollTop=0;
+  try{
+    const s=await api('runs/'+c.id+'/stocks/'+encodeURIComponent(code));
+    if(!dialog.open||!body.isConnected||$('stockCode').textContent!==code)return;
+    body.innerHTML=`<small>全区间总盈亏（元）</small><div class="stockTotal">${pnlAmount(s.total)}</div>
+      ${pnlMetrics([['已实现',pnlAmount(s.realized)],['期末浮动',pnlAmount(s.unrealized)],
+        ['累计买入',money(s.bought)],['累计卖出',money(s.sold)],['手续费',money(s.fees)],['分红及折现',money(s.income)],
+        ['期末持股',num(s.shares)+' 股'],['期末市值',money(s.value)]])}
+      ${s.stale?'<p class="hint">期末缺收盘价，使用回测估值。</p>':''}
+      <h3>个股流水</h3><p>${s.fills} 笔成交 · ${s.closed} 次清仓 · 金额单位为元</p>
+      <ol>${s.events.map(stockEvent).join('')}</ol>
+      <p>成交价已含滑点，成交金额不含费用。分红和送转按复权因子推算。</p>`;
+  }catch(error){body.textContent=error.message;}
+}
+function showAnalysis(c,data,box){
+  const stocks=data.stocks;
+  if(!stocks.length){box.innerHTML='<h2>个股盈亏</h2><p>本次回测没有成交。</p>';return;}
+  const positive=stocks.filter(s=>s.total>0), negative=stocks.filter(s=>s.total<0).reverse();
+  const peak=Math.max(positive[0]?.total||0,-(negative[0]?.total||0),1);
+  const entry=s=>`<button class="stockRow" data-stock="${esc(s.instrument)}">
+    <span>${esc(s.instrument)}<small>${s.shares?'持有 '+num(s.shares)+' 股':'已清仓'}${s.stale?' · 缺价':''}</small></span>
+    <span class="stockBar" aria-hidden="true"><i class="${s.total>0?'gain':s.total<0?'loss':''}" style="width:${100*Math.abs(s.total)/peak}%"></i></span>
+    ${pnlAmount(s.total)}<span aria-hidden="true">›</span></button>`;
+  const rank=(label,items)=>`<div><div class="row"><h3>${label}</h3><small>共 ${items.length} 只</small></div>
+    ${items.slice(0,5).map(entry).join('')||'<p>暂无</p>'}</div>`;
+  box.innerHTML=`<div class="row"><h2>个股盈亏</h2><small>全区间 · ${stocks.length} 只 · 元</small></div>
+    <div class="pnlSummary"><small>总盈亏</small><div class="stockTotal">${pnlAmount(data.total)}</div>
+      ${pnlMetrics([['已实现',pnlAmount(data.realized)],['期末浮动',pnlAmount(data.unrealized)]])}</div>
+    ${pnlMetrics([['完整交易',num(data.closed)+' 次'],['胜率',data.win_rate==null?'—':money(data.win_rate*100)+'%'],
+      ['盈亏比',money(data.payoff)],['平均持有',data.average_days==null?'—':money(data.average_days,1)+' 个交易日']])}
+    <p>共 ${num(data.fills)} 笔成交。完整交易中盈利 ${data.wins} 次 · 亏损 ${data.losses} 次 · 持平 ${data.flat} 次</p>
+    ${data.closed?'':'<p>尚无清仓记录，暂不计算胜率、盈亏比和平均持有时间。</p>'}
+    ${stocks.some(s=>s.stale)?'<p class="hint">部分期末持仓缺收盘价，浮动盈亏使用回测估值。</p>':''}
+    <details class="pnlHelp"><summary>这些数字怎么算？</summary>
+    <p>从首次买入到全部卖出算一次完整交易，加仓和部分卖出不单独计次。持有时间按交易日计算，含开仓日，不含清仓日。胜率为盈利次数除以完整交易次数，含持平。盈亏比为平均盈利额除以平均亏损额的绝对值，缺少任一类时显示 —。</p>
+    <p>总盈亏为累计卖出金额加期末市值和分红折现，再减累计买入金额与手续费。买入费用计入持仓成本，卖出按平均成本核算。浮动盈亏按期末市值减剩余成本计算。分红送转按复权因子推算，未核对公告。</p></details>
+    <div class="row rankTitle"><h3>按总盈亏排名</h3><button class="subtle" id="allStocks">全部个股 →</button></div>
+    <p>点击股票查看买卖、费用和每次清仓盈亏。</p>
+    <div id="leaders">${rank('盈利最多',positive)}${rank('亏损最多',negative)}</div>
+    <div id="stockList" hidden><div class="row">
+      <input type="search" id="stockSearch" placeholder="搜索证券代码" aria-label="搜索证券代码">
+      <select id="stockOrder" aria-label="排序"><option value="high">盈利优先</option><option value="low">亏损优先</option></select></div>
+      <div id="stockRows"></div><button id="moreStocks">加载更多</button></div>
+    <dialog id="stockDialog" aria-labelledby="stockCode">
+      <div class="row"><h2 id="stockCode"></h2><button class="subtle" id="closeStock">关闭</button></div>
+      <div id="stockBody"></div></dialog>`;
+  let limit=20;
+  function render(){
+    const query=$('stockSearch').value.trim().toUpperCase();
+    const items=stocks.filter(s=>s.instrument.toUpperCase().includes(query));
+    if($('stockOrder').value==='low')items.reverse();
+    $('stockRows').innerHTML=items.slice(0,limit).map(entry).join('')||'<div class="empty">未找到该证券</div>';
+    $('moreStocks').hidden=items.length<=limit;
+  }
+  $('allStocks').onclick=()=>{
+    const all=$('stockList').hidden;
+    $('stockList').hidden=!all;
+    $('leaders').hidden=all;
+    $('allStocks').textContent=all?'返回排行':'全部个股 →';
+    if(all)render();
+  };
+  $('stockSearch').oninput=$('stockOrder').onchange=()=>{limit=20;render();};
+  $('moreStocks').onclick=()=>{limit+=20;render();};
+  $('closeStock').onclick=()=>$('stockDialog').close();
+  box.onclick=e=>{
+    const button=e.target.closest('[data-stock]');
+    if(button)showStock(c,button.dataset.stock);
+  };
+}
+function analysisTabs(c){
+  const box=$('analysis'), daily=$('daily');
+  let loaded=false;
+  for(const tab of $('accountTabs').querySelectorAll('button'))tab.onclick=async()=>{
+    const show=tab.dataset.view==='analysis';
+    box.hidden=!show;
+    daily.hidden=show;
+    for(const b of $('accountTabs').querySelectorAll('button'))b.setAttribute('aria-pressed',b===tab);
+    if(!show||loaded)return;
+    loaded=true;
+    box.textContent='正在核对成交与持仓…';
+    try{
+      const data=await api('runs/'+c.id+'/stocks');
+      if(box.isConnected)showAnalysis(c,data,box);
+    }catch(error){loaded=false;box.textContent=error.message;}
+  };
+}
+
 async function detail(c){
   const current=version;
   const wholeShares=c.metrics.corporate_actions!=null;
   const shareNote=wholeShares?'委托股数按板块规则取整，成交和持仓均为整数股。费用四舍五入到分。':
     '此历史回测显示取整前的委托数量，按复权因子换算的股数可能有小数。';
-  page.innerHTML=hero(c)+chart()+`<section class="daily">
+  page.innerHTML=hero(c)+chart()+`<div id="accountTabs" role="group" aria-label="账户分析">
+    <button data-view="daily" aria-pressed="true">每日账户</button>
+    <button data-view="analysis" aria-pressed="false">个股盈亏</button></div>
+    <section id="analysis" hidden></section><section class="daily" id="daily">
     <div class="row"><h2>每日账户</h2><button class="subtle" data-copy="${c.run.id}">复用本次参数</button></div>
     ${wholeShares?`<p>分红和送转按复权因子推算，未核对公告，可能影响收益。共推算 ${num(c.metrics.corporate_actions)} 次，含零碎股折现的现金合计 ${money(c.metrics.corporate_action_cash)} 元。</p>`:''}
     <div id="accountDay">正在读取交易日…</div>
@@ -601,6 +717,7 @@ async function detail(c){
     <p>${shareNote}成本按买入金额加买入手续费计算，加仓时加权平均，部分卖出时剩余持仓沿用原单位成本。占比按收盘市值除以含现金的总资产计算。</p>
     <p>策略按前收定量。开盘撮合没有指定限价，委托参考价取滑点前的开盘价。成交价含滑点，成交金额与手续费分列。价格和金额单位均为元，缺失数据用“—”表示。</p>
     </details></section>`;
+  analysisTabs(c);
   const data=await plot([c],true);
   if(current!==version || !data)return;
   const {dates,account}=data;

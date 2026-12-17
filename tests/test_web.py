@@ -292,6 +292,23 @@ class WebTests(unittest.TestCase):
         (root / "manifest.json").unlink()
         self.assertEqual(results.history(force=True), [])
 
+    def test_stock_analysis_routes(self):
+        root, folder = self.archive()
+        write_json(folder / "metrics.json", dict(fills=1, fees=5, initial_cash=2000, final_account=2095,
+                   trading_days=1, end="2025-01-02", corporate_actions=0, corporate_action_cash=0))
+        (folder / "equity.csv").write_text("datetime\n2025-01-02\n")
+        (folder / "fills.csv").write_text("trade_date,instrument,side,filled_shares,price_cny,value,cost\n"
+                                          "2025-01-02,SH600001,BUY,100,10,1000,5\n")
+        (folder / "positions.csv").write_text("date,instrument,shares,value\n2025-01-02,SH600001,100,1100\n")
+        (folder / "actions.csv").write_text("date,instrument,cash\n")
+        url = f"/api/runs/{RUN}/mix60_40/stocks"
+        self.assertEqual(json.loads(self.request(url)[1])["unrealized"], 95)
+        self.assertEqual(json.loads(self.request(url + "/SH600001")[1])["events"][0]["fee"], 5)
+        self.assertEqual(self.request(url + "/invalid")[0], 404)
+        self.assertEqual(self.request(url.replace("mix60_40", "missing"))[0], 404)
+        write_json(root / "manifest.json", dict(status="running", cases={"mix60_40": {"status": "running"}}))
+        self.assertEqual(self.request(url)[0], 404)
+
     def test_order_pages_use_trade_date(self):
         _, folder = self.archive()
         (folder / "orders.csv").write_text("signal_date,trade_date,instrument\n"

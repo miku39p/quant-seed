@@ -79,7 +79,7 @@ class BacktestTests(unittest.TestCase):
     def test_compact_run_and_on_demand_reports(self):
         root = self.execute({"a": case(), "b": case("csi500")}, export=False)
         html = results.report(root.name, "a")
-        for title in ("期末模拟持仓", "成本/股", "最近交易记录", "委托参考价/股", "成交股数"):
+        for title in ("个股盈亏", "完整交易", "期末模拟持仓", "成本/股", "最近交易记录", "委托参考价/股", "成交股数"):
             self.assertIn(title, html)
         series = results.series(root.name, "a", daily=True)
         days = series["account"]
@@ -193,6 +193,11 @@ class BacktestTests(unittest.TestCase):
             self.assertEqual((day["cash"], day["total"], day["value"]), (1000, 1000, 0))
             self.assertEqual((day["orders"], day["positions"]), (0, 0))
         self.assertIn("共 0 笔委托", results.report(root.name, "a"))
+        pnl = results.stock_pnl(root.name, "a")
+        self.assertEqual(pnl["stocks"], [])
+        self.assertEqual(pnl["total"], 0)
+        self.assertIsNone(pnl["win_rate"])
+        self.assertIn("本次回测没有成交", results.report(root.name, "a"))
         self.assertTrue((root / "comparison.html").exists())
 
     def test_missing_open_cannot_use_close(self):
@@ -278,6 +283,10 @@ class BacktestTests(unittest.TestCase):
         self.assertEqual((action.shares_before, action.shares_after), (7500, 9750))
         self.assertAlmostEqual(action.dividend_cash, 1500, delta=0.01)
         self.assertEqual(action.lieu_cash, 0)
+        stock = results.stock_pnl(folder.parents[1].name, "a", "SH600001")
+        self.assertEqual(stock["closed"], 1)
+        self.assertAlmostEqual(stock["income"], action.cash)
+        self.assertEqual(stock["events"][1]["remaining"], 9750)
         positions = pd.read_csv(folder / "positions.csv")
         np.testing.assert_array_equal(positions.shares, positions.shares.round())
         orders = pd.read_csv(folder / "orders.csv")
