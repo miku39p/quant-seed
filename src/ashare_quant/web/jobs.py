@@ -79,7 +79,7 @@ def submit(payload, limit=10, token=None):
             key = uuid4().hex
             db.execute("""INSERT INTO jobs(id,created,payload,label,status,stage)
                         VALUES(?,?,?,?,'queued','等待执行')""",
-                       (key, int(time.time()), raw, " · ".join(payload["config"]["cases"])))
+                       (key, int(time.time()), raw, payload.get("name") or " · ".join(payload["config"]["cases"])))
         if token:
             db.execute("INSERT INTO requests VALUES(?,?)", (token, key))
     return key
@@ -306,7 +306,7 @@ def worker(key):
         for field, value in payload["trading"].items():
             argv.extend(["--" + field.replace("_", "-"), str(value)])
         run_experiment(parse_args(argv), progress=progress, raw=json.dumps(payload["config"]).encode(),
-                       run_id=row["run_id"])
+                       run_id=row["run_id"], name=payload.get("name"))
     except Exception as exc:
         with database() as db:
             db.execute("UPDATE jobs SET error=? WHERE id=?", (str(exc)[:600], key))

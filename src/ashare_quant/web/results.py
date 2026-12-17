@@ -1,18 +1,19 @@
-"""Read only allowlisted artifacts from a validated, local run directory."""
+"""Manage validated local runs and serve only allowlisted artifacts."""
 
 import csv
 import json
 import re
+import tempfile
 import threading
 import time
 from functools import lru_cache
 from pathlib import Path
 
 from ..config import TRADING_DEFAULTS
-from ..cleanup import archive_lock
+from ..cleanup import archive_lock, finished_run_start
 from ..cli import write_json
 from ..report_view import execution_label, render_case, render_comparison
-from .jobs import database
+from .jobs import Busy, database
 
 RUNS = Path("runs")
 RUN_ID = re.compile(r"backtest-[0-9]{8}T[0-9]{12}Z")
@@ -139,6 +140,94 @@ def annotate(run_id, data):
                 raise ValueError(".keep 含有自定义内容，请手动管理")
             marker.unlink()
         return _summary(run_id)
+
+
+def delete_case(run_id, key, expected_keys):
+    """Delete exactly the selected case, guarding against stale confirmation dialogs."""
+    global _last_sync
+    with _index_lock, archive_lock():
+        root, config, manifest = load(run_id)
+        if key not in manifest["cases"]:
+            raise FileNotFoundError
+        if not finished_run_start(root):
+            raise Busy("回测尚未结束，无法删除")
+        if expected_keys != list(manifest["cases"]):
+            raise Busy("方案列表已变化，请刷新后再试")
+        marker = root / ".keep"
+        if marker.exists() or marker.is_symlink():
+            raise Busy("请先取消收藏再删除")
+        target = folder(root, key)
+        if not target.is_dir():
+            raise FileNotFoundError
+        with database() as db:
+            if db.execute("SELECT 1 FROM jobs WHERE run_id=? AND status IN ('running','cancelling','queued')",
+                          (run_id,)).fetchone():
+                raise Busy("任务尚未结束，无法删除")
+        _last_sync = None
+        if len(manifest["cases"]) == 1:
+            with tempfile.TemporaryDirectory(dir=RUNS) as tmp:
+                root.rename(Path(tmp) / "removed")
+            return
+        del config["cases"][key], manifest["cases"][key]
+        if all(c["status"] == "success" for c in manifest["cases"].values()):
+            manifest["status"] = "success"
+        with tempfile.TemporaryDirectory(dir=RUNS) as tmp:
+            stage = Path(tmp)
+            write_json(stage / "config.json", config)
+            write_json(stage / "manifest.json", manifest)
+            if (root / "input.json").exists():
+                original = read(root, "input.json")
+                original["cases"].pop(key)
+                write_json(stage / "input.json", original)
+            files = ["config.json", "manifest.json", "input.json", "comparison.csv",
+                     "equity.csv", "monthly.csv", "comparison.html"]
+            for name in files:
+                path = root / name
+                if path.is_symlink() or (path.exists() and not path.is_file()):
+                    raise ValueError("归档文件路径无效")
+            if len(config["cases"]) > 1 and manifest["status"] == "success":
+                _filter_comparison(root, stage, key, config)
+            # Stage all writes first. Keep the originals until the replacement
+            # metadata and remaining summary have both been validated.
+            backups = stage / "backups"
+            backups.mkdir()
+            moved = []
+            try:
+                for path in [target, *(root / name for name in files)]:
+                    if path.exists():
+                        backup = backups / ("case" if path == target else path.name)
+                        path.rename(backup)
+                        moved.append((path, backup))
+                for name in files:
+                    if (stage / name).exists():
+                        (stage / name).rename(root / name)
+                _summary(run_id)
+            except Exception:
+                for path, backup in reversed(moved):
+                    backup.replace(path)
+                raise
+
+
+def _filter_comparison(root, stage, key, config):
+    for name in ("comparison.csv", "monthly.csv", "equity.csv"):
+        if not (root / name).exists():
+            continue
+        with (root / name).open(encoding="utf-8", newline="") as src, \
+                (stage / name).open("w", encoding="utf-8", newline="") as dst:
+            rows = csv.reader(src)
+            header = next(rows)
+            index = header.index(key if name == "equity.csv" else "case")
+            writer = csv.writer(dst, lineterminator="\n")
+            if name == "equity.csv":
+                writer.writerow(header[:index] + header[index+1:])
+                writer.writerows(row[:index] + row[index+1:] for row in rows)
+            else:
+                writer.writerow(header)
+                writer.writerows(row for row in rows if row[index] != key)
+    if (root / "comparison.html").exists():
+        items = {k: (folder(root, k), v["portfolio"], read(folder(root, k), "metrics.json"))
+                 for k, v in config["cases"].items()}
+        (stage / "comparison.html").write_text(render_comparison(root.name, items), encoding="utf-8")
 
 
 def report(run_id, key, *, link_cases=True):

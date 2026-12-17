@@ -57,16 +57,24 @@ class BacktestTests(unittest.TestCase):
         data[index + 1] = value
         data.tofile(path)
 
-    def execute(self, cases, end="2025-01-15", extra=(), export=True):
+    def execute(self, cases, end="2025-01-15", extra=(), export=True, name=None):
         config = {"version": 1, "cases": cases}
         Path("test.json").write_text(json.dumps(config))
         flags = ["--export-html"] if export else []
         args = parse_args(["backtest", *flags, "--config", "test.json", "--start", "2025-01-09",
                            "--end", end, "--data", ".", "--cash", "100000", *extra])
-        root = run_experiment(args)
+        root = run_experiment(args, name=name)
         self.assertEqual(json.loads((root / "input.json").read_text()), config)
         self.assertEqual(json.loads((root / "manifest.json").read_text())["status"], "success")
         return root
+
+    def test_run_name_reaches_history_and_can_be_edited(self):
+        from ashare_quant.web import jobs
+        jobs.initialize()
+        root = self.execute({"a": case()}, name="自选组合")
+        self.assertEqual(results.history()[0]["name"], "自选组合")
+        results.annotate(root.name, {"name": "新名称"})
+        self.assertEqual(results.history(force=True)[0]["name"], "新名称")
 
     def test_compact_run_and_on_demand_reports(self):
         root = self.execute({"a": case(), "b": case("csi500")}, export=False)
@@ -481,3 +489,25 @@ class BacktestTests(unittest.TestCase):
         order, = pd.read_csv(folder / "orders.csv").itertuples()
         self.assertEqual((order.reason, order.status, order.value, order.cost), ("capacity", "unfilled", 0, 0))
         self.assertEqual(order.cash_after, order.cash_before)
+
+    def test_deleting_one_case_updates_comparison_and_keeps_other_reports(self):
+        from ashare_quant.web import jobs
+        jobs.initialize()
+        root = self.execute({"alpha": case(), "beta": case("csi500"), "gamma": case()})
+        results.annotate(root.name, {"note": "保留备注"})
+        results.delete_case(root.name, "beta", ["alpha", "beta", "gamma"])
+        self.assertFalse((root / "cases/beta").exists())
+        for name in ("input.json", "config.json", "manifest.json"):
+            self.assertEqual(list(results.read(root, name)["cases"]), ["alpha", "gamma"])
+        for name in ("comparison.csv", "monthly.csv"):
+            self.assertEqual(set(pd.read_csv(root / name)["case"]), {"alpha", "gamma"})
+        self.assertNotIn("beta", pd.read_csv(root / "equity.csv").columns)
+        self.assertNotIn("cases/beta/", (root / "comparison.html").read_text())
+        self.assertIn("cases/gamma/", results.report(root.name, None))
+        results.delete_case(root.name, "alpha", ["alpha", "gamma"])
+        for name in ("comparison.csv", "monthly.csv", "equity.csv", "comparison.html"):
+            self.assertFalse((root / name).exists())
+        record, = results.history(force=True)
+        self.assertFalse(record["comparison"])
+        self.assertEqual(record["note"], "保留备注")
+        self.assertIn("期末模拟持仓", results.report(root.name, "gamma"))

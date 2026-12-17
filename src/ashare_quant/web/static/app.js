@@ -50,26 +50,176 @@ function jobList(all){
         <a href="#retry/${j.id}">修改参数</a><button class="subtle" data-retry="${j.id}">重新运行</button></div>`:''}</div>`;
     }).join('')+'</section>';
 }
+function defaultRunName(configs){
+  const first=configs[0], code=first.portfolio.universe;
+  const pool=configs.every(c=>c.portfolio.universe===code)?opts.universes[code]||code:'跨股票池';
+  if(configs.length>1)return pool+' · 方案对比';
+  const model=first.strategies[0].name;
+  const title=first.strategies.length>1?'组合策略':opts.models[model]?.title||model;
+  return pool+' · '+(title.length>8?title.slice(0,7)+'…':title);
+}
+const runTitle=r=>r.name||defaultRunName(r.cases.map(c=>c.config));
 function card(r){
+  const multiple=r.cases.length>1;
   const body=r.cases.map(c=>{
-    const id=r.id+'/'+c.key;
-    const param=c.config.portfolio;
-    return c.status==='success'?`<div class="item">
-      <label class="check"><input type="checkbox" data-pick="${id}" aria-label="选择 ${c.key}" ${selected.has(id)?'checked':''}></label>
-      <div><a href="#case/${id}">${c.key}</a><small>${esc(opts.universes[param.universe])} · 每 ${esc(param.interval)} 日调仓</small></div>
-      <a href="#case/${id}">${colored(c.metrics.net_return)}　›</a></div>`:
-      `<p>${c.key} · ${esc(labels[c.status])} ${esc(c.error)}</p>`;
+    const id=r.id+'/'+c.key, p=c.config.portfolio;
+    const success=c.status==='success';
+    const strategies=c.config.strategies.map(s=>opts.models[s.name]?.title||s.name).join(' + ');
+    const deletable=['success','incomplete'].includes(r.status);
+    const pick=success?`<label class="check"><input type="checkbox" data-pick="${id}" aria-label="对比 ${c.key}" ${selected.has(id)?'checked':''}>对比</label>`:'';
+    const title=`<div class="caseTitle"><h3>${esc(c.key)}</h3>
+      <small>${esc(strategies)}</small><small>${esc(opts.universes[p.universe])} · 每 ${esc(p.interval)} 日调仓</small></div>`;
+    return `<div class="swipe" data-id="${id}">
+      ${deletable?`<button class="removeCase" data-delete="${id}" tabindex="-1" aria-hidden="true">删除</button>`:''}
+      <div class="swipeSurface">
+      ${success?`<a class="caseLink" href="#case/${id}">${title}
+        <div class="caseReturn"><small>累计净收益</small>${colored(c.metrics.net_return)}</div><span aria-hidden="true">›</span></a>`:
+        `<div class="row">${title}${pill(c.status)}</div>${c.error?`<p class="error">${esc(c.error)}</p>`:''}`}
+      <div class="caseTools">${pick}
+        ${!multiple?`<button class="subtle" data-copy="${r.id}">复用参数</button>
+        <button class="subtle star" aria-pressed="${r.favorite}" data-favorite="${r.id}">${r.favorite?'★ 已收藏':'☆ 收藏'}</button>`:''}
+        <button class="subtle caseMore" aria-label="${esc(c.key)} 更多操作" data-more="${id}">•••</button>
+      </div></div></div>`;
   }).join('');
-  return `<section class="experiment"><div class="row"><h3>${esc(r.name)||range(r)}</h3>${pill(r.status)}</div>
-    ${r.name?`<p>${range(r)}</p>`:''}
-    <small>${created(r.id)} 创建 · ${r.cases.length} 个方案</small>
+  return `<section class="experiment">
+    <div class="runHeader">
+      <div class="runTop"><h2 class="runName" title="${esc(runTitle(r))}">${esc(runTitle(r))}</h2>
+      <button class="subtle renameRun" data-rename="${r.id}" aria-label="编辑回测名称和备注">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true">
+          <path d="M4 16 16 4a2.83 2.83 0 0 1 4 4L8 20l-5 1zM14 6l4 4M13 21h8"/>
+        </svg>
+      </button></div>
+    <div class="runDates"><span>回测区间</span><time>${esc(r.options.actual_start)}</time> 至 <time>${esc(r.options.actual_end)}</time></div>
+    <div class="runMeta"><small>创建于 ${created(r.id)}${multiple?` · ${r.cases.length} 个方案`:''}</small>${pill(r.status)}</div></div>
     ${r.note?`<p class="note">${esc(r.note)}</p>`:''}
-    <div class="tools"><button class="subtle star" aria-pressed="${r.favorite}" data-favorite="${r.id}">
-    ${r.favorite?'★ 已收藏':'☆ 收藏'}</button><button class="subtle" data-notes="${r.id}">名称与备注</button></div>
-    <div class="list">${body}</div><div class="row list">
-    <button class="subtle" data-copy="${r.id}">复用参数</button>
-    ${r.comparison?`<a href="/reports/${r.id}/comparison.html">查看对比报告 ↗</a>
-    <a href="/reports/${r.id}/comparison.html?download=1" download>导出</a>`:''}</div></section>`;
+    ${body}
+    ${multiple?`<div class="tools runTools"><button class="subtle" data-copy="${r.id}">复用全部参数</button>
+      <button class="subtle star" aria-pressed="${r.favorite}" data-favorite="${r.id}">${r.favorite?'★ 已收藏':'☆ 收藏'}</button>
+      ${r.comparison?`<a href="/reports/${r.id}/comparison.html">对比报告 ↗</a>
+      <a href="/reports/${r.id}/comparison.html?download=1" download>导出</a>`:''}</div>`:''}
+    </section>`;
+}
+function reveal(row,open){
+  if(!row)return;
+  row.classList.toggle('revealed',open);
+  const button=row.querySelector('.removeCase');
+  if(button){
+    button.tabIndex=open?0:-1;
+    button.setAttribute('aria-hidden',String(!open));
+  }
+  row.querySelector('.swipeSurface').style.transform='';
+}
+function closeSwipe(except){
+  for(const row of page.querySelectorAll('.revealed'))if(row!==except)reveal(row,false);
+}
+let drag, suppressed;
+document.addEventListener('pointerdown',e=>{
+  suppressed=null;
+  const row=e.target.closest('.swipe');
+  closeSwipe(row);
+  if(!row?.querySelector('.removeCase')||!e.isPrimary||e.button!==0||e.target.closest('button,input,label'))return;
+  drag={row,x:e.clientX,y:e.clientY,id:e.pointerId,open:row.classList.contains('revealed')};
+});
+page.addEventListener('pointermove',e=>{
+  if(!drag||drag.id!==e.pointerId)return;
+  const {row,x,y,open}=drag, dx=e.clientX-x, dy=e.clientY-y;
+  if(!drag.active){
+    if(Math.abs(dx)+Math.abs(dy)<9)return;
+    if(Math.abs(dx)<Math.abs(dy)*1.3){drag=null;return;}
+    drag.active=true;
+    row.setPointerCapture(e.pointerId);
+    row.classList.add('dragging');
+  }
+  drag.offset=Math.max(0,Math.min(76,(open?76:0)-dx));
+  row.querySelector('.swipeSurface').style.transform='translateX(-'+drag.offset+'px)';
+});
+function endSwipe(e){
+  if(!drag||drag.id!==e.pointerId)return;
+  const {row,active,offset,open}=drag;
+  drag=null;
+  if(!active)return;
+  row.classList.remove('dragging');
+  reveal(row,e.type==='pointercancel'?open:offset>=38);
+  suppressed=row;
+}
+document.addEventListener('pointerup',endSwipe);
+document.addEventListener('pointercancel',endSwipe);
+page.addEventListener('click',e=>{
+  const row=e.target.closest('.swipe');
+  if(!row||e.target.closest('.removeCase'))return;
+  if(row===suppressed||row.classList.contains('revealed')){
+    e.preventDefault();e.stopPropagation();
+    if(row!==suppressed)reveal(row,false);
+    suppressed=null;
+  }
+},true);
+document.addEventListener('keydown',e=>{if(e.key==='Escape')closeSwipe();});
+
+async function updateRun(r,el,body){
+  const updated=await api('runs/'+r.id+'/notes',body);
+  Object.assign(runs.find(item=>item.id===r.id)||r,updated);
+  if($('search'))$('search').oninput();
+  else el.outerHTML=card(r);
+}
+function editRun(r,el){
+  const dialog=$('editor');
+  $('name').placeholder=defaultRunName(r.cases.map(c=>c.config));
+  $('name').value=r.name;$('note').value=r.note;
+  $('noteError').textContent='';
+  $('cancelNotes').onclick=()=>dialog.close();
+  dialog.querySelector('form').onsubmit=async event=>{
+    event.preventDefault();
+    $('saveNotes').disabled=true;
+    try{
+      await updateRun(r,el,{name:$('name').value,note:$('note').value});
+      dialog.close();
+    }catch(e){$('noteError').textContent=e.message;}
+    finally{$('saveNotes').disabled=false;}
+  };
+  dialog.showModal();
+}
+function caseOptions(b,remove){
+  const row=b.closest('.swipe'), [run,key]=row.dataset.id.split('/');
+  const r=runs.find(x=>x.id===run), dialog=$('caseOptions');
+  const last=r.cases.length===1;
+  const canDelete=['success','incomplete'].includes(r.status);
+  const show=confirming=>{
+    dialog.innerHTML=`<h2 id="optionTitle">${confirming?'删除方案「'+esc(key)+'」？':esc(key)}</h2>
+      <p>${esc(runTitle(r))}</p><p>${range(r)} · ${created(r.id)} 创建</p>
+      ${confirming?`<p class="deleteInfo">${last?'这是最后一个方案，整次回测的结果和备注将一并删除。':'仅删除这个方案的回测结果，其余方案和备注会保留。'}删除后无法恢复。</p>`:
+        `<button id="editRun">编辑回测名称与备注</button>`}
+      ${r.favorite?'<p>请先取消收藏，再删除方案。</p>':''}
+      <p role="alert" class="error" id="deleteError"></p>
+      <div class="row"><button id="dismiss" autofocus>取消</button>
+        ${canDelete&&!r.favorite?`<button class="${confirming?'confirmDelete':'danger'}" id="removeResult">${confirming?'确认删除':'删除方案'}</button>`:''}</div>`;
+    $('dismiss').onclick=()=>dialog.close();
+    if($('editRun'))$('editRun').onclick=()=>{
+      dialog.close();
+      editRun(r,row.closest('.experiment'));
+    };
+    const action=$('removeResult');
+    if(action)action.onclick=async()=>{
+      if(!confirming){show(true);$('dismiss').focus();return;}
+      action.disabled=true;
+      try{
+        await api('runs/'+row.dataset.id+'/delete',{cases:r.cases.map(c=>c.key)});
+        selected.delete(row.dataset.id);
+        dialog.close();
+        if($('search')){
+          runs=await api('runs');
+          if(!$('search'))return;
+          $('search').oninput();
+          $('picked').textContent='对比已选 ('+selected.size+')';
+        }else await navigate();
+      }catch(error){
+        if(dialog.open){$('deleteError').textContent=error.message;action.disabled=false;}
+        else notice(error.message);
+      }
+    };
+  };
+  reveal(row,false);
+  show(remove&&canDelete&&!r.favorite);
+  dialog.showModal();
 }
 function pickLink(){
   return `<a class="btn" href="#compare" id="picked">对比已选 (${selected.size})</a>`;
@@ -81,6 +231,7 @@ function hero(c){
   const m=c.metrics;
   return `<section class="hero"><div class="row"><small>${route==='home'?'最近完成 · ':''}${range(c.run)}</small>
     <span class="pill">${esc(opts.universes[c.config.portfolio.universe])}</span></div>
+    <p class="heroName">${esc(runTitle(c.run))}</p>
     <div class="row"><h2>${c.key}</h2><div class="tools"><a class="more" href="${report(c)}">完整报告 ↗</a>
     <a class="more" href="${report(c)}?download=1" download>导出</a></div></div>
     <div class="metrics">${[['累计净收益',pct(m.net_return)],['最大回撤',pct(m.max_drawdown)],
@@ -113,8 +264,9 @@ async function plot(list,daily=false){
   return data[0];
 }
 function table(head,rows,labels=false){
-  return `<div class="scroll"><table><thead><tr>${head.map(v=>`<th>${v}</th>`).join('')}</tr></thead>
-    <tbody>${rows.map(row=>'<tr>'+row.map((v,i)=>`<td${labels?' data-label="'+esc(head[i])+'"':''}>${v}</td>`).join('')+'</tr>').join('')}</tbody></table></div>`;
+  const captions=head.map(v=>String(v).replace(/<[^>]*>/g,""));
+  return `<div class="scroll"><table class="${labels?'':'compareGrid'}"><thead><tr>${head.map(v=>`<th>${v}</th>`).join('')}</tr></thead>
+    <tbody>${rows.map(row=>'<tr>'+row.map((v,i)=>`<td data-label="${esc(captions[i])}">${v}</td>`).join('')+'</tr>').join('')}</tbody></table></div>`;
 }
 function compare(){
   const list=[...selected].map(find).filter(Boolean);
@@ -150,15 +302,17 @@ function compare(){
     chart()+`<section><h2>全区间指标</h2>${table(['方案',...list.map((c,i)=>link(c,(i+1)+' · '+c.key))],[
       ...rows.map(([name,k,f])=>[name,...list.map(c=>f(c.metrics[k]))]),
       ...parameterRows.map(row=>row.map(v=>differences.includes(row)?`<mark>${esc(v??'—')}</mark>`:esc(v??'—')))
-    ])}<p>— 表示未定义或不适用。左右滑动查看各列。</p></section>`);
+    ])}<p>— 表示未定义或不适用。</p></section>`);
   return plot(list);
 }
 
 const costNames={open_cost:'买入费率',close_cost:'卖出费率',min_cost:'最低费用（元）',
   slippage_bps:'滑点（基点）',min_slippage_ticks:'最小滑点档数',max_participation:'成交额上限比例'};
 const paramNames={lookback:'回看天数',fast:'短均线',slow:'长均线'};
-const templateNames={combined:'动量与双均线组合',compare:'三个方案对比',compare_universes:'股票池对比',
-  momentum:'20 日动量',reversal:'10 日反转',double_ma:'双均线强度'};
+function initialCase(){
+  return {portfolio:{universe:'csi300',exposure:0.95,interval:20},
+    strategies:[{name:'momentum',weight:1,count:10,params:{lookback:20}}]};
+}
 const option=(key,name,value)=>`<option value="${esc(key)}" ${key===value?'selected':''}>${esc(name)}</option>`;
 const choices=(list,value)=>Object.entries(list).map(([k,v])=>option(k,v,value)).join('');
 const input=(name,title,val,attrs='type="number" min="1"')=>
@@ -190,6 +344,11 @@ function portfolio(k,c){
     <div class="row">${button('addSignal','＋ 添加策略')}<small class="sum"></small></div></section>`;
 }
 function totals(){
+  const configs=[...document.querySelectorAll('.case')].map(el=>({
+    portfolio:{universe:el.querySelector('[name=universe]').value},
+    strategies:[...el.querySelectorAll('[name=model]')].map(select=>({name:select.value}))
+  }));
+  $('runName').placeholder=defaultRunName(configs);
   document.querySelectorAll('.case').forEach(el=>{
     const sum=[...el.querySelectorAll('[name=weight]')].reduce((s,i)=>s+Number(i.value),0);
     const label=el.querySelector('.sum');
@@ -198,18 +357,18 @@ function totals(){
   });
 }
 function buildForm(r){
-  if(!opts.last||!Object.keys(opts.templates).length){
-    page.innerHTML='<section>请先在服务器上准备本地行情和策略模板。</section>';
+  if(!opts.last||!Object.keys(opts.models).length){
+    page.innerHTML='<section>请先在服务器上准备本地行情和策略。</section>';
     return;
   }
-  const t=opts.templates.momentum?'momentum':Object.keys(opts.templates)[0];
   const o=r?.options??{};
   const dates=`type="date" min="${esc(opts.first)}" max="${esc(opts.last)}"`;
   const yearStart=opts.last.slice(0,4)+'-01-01';
   page.innerHTML=`<h1>新建回测</h1><p>行情快照 ${esc(opts.snapshot)} · ${esc(opts.first)} 至 ${esc(opts.last)}</p>
-    <form id="form"><section><h2>回测设置</h2><div class="fields">
-    <label>策略模板<select id="preset">${r?'<option value="">历史参数</option>':''}
-    ${Object.keys(opts.templates).map(k=>option(k,templateNames[k]||k,r?'':t)).join('')}</select></label>
+    <form id="form"><section class="runSettings"><h2>回测设置</h2>
+    <label class="nameField">回测名称 <small>留空自动命名</small>
+      <input type="text" name="name" id="runName" maxlength="80" value="${esc(r?.retryName)}" autocomplete="off">
+    </label><div class="fields">
     ${input('start','开始日期',o.start??(opts.first>yearStart?opts.first:yearStart),dates)}
     ${input('end','结束日期',o.end??opts.last,dates)}
     ${input('cash','每户初始资金（元）',o.cash??1000000,decimal)}
@@ -221,18 +380,13 @@ function buildForm(r){
     </div><p>费率使用小数，0.0005 表示 0.05%。成交额上限比例为 0 时关闭。</p></details>
     <div class="row submit"><small>按提交顺序执行，关闭网页后回测会继续。</small>
     <button class="primary" type="submit">开始回测 →</button></div></form>`;
-  const fill=entries=>{
-    $('cases').innerHTML=entries.map(([k,c])=>portfolio(k,c)).join('');
-    totals();
-  };
-  fill(r?r.cases.map(c=>[c.key,c.config]):Object.entries(opts.templates[t].cases));
-  $('preset').onchange=e=>{
-    if(e.target.value)fill(Object.entries(opts.templates[e.target.value].cases));
-    else if(r)fill(r.cases.map(c=>[c.key,c.config]));
-  };
+  const entries=r?r.cases.map(c=>[c.key,c.config]):[['case1',initialCase()]];
+  $('cases').innerHTML=entries.map(([k,c])=>portfolio(k,c)).join('');
+  totals();
   $('form').oninput=totals;
   $('form').onchange=e=>{
     if(e.target.name==='model')e.target.closest('.signal').querySelector('.params').innerHTML=params(e.target.value);
+    totals();
   };
   $('form').onsubmit=postForm;
 }
@@ -244,8 +398,7 @@ function edit(b){
       if(group.length>=6)throw Error('一次最多 6 个方案');
       let i=group.length+1;
       while([...document.getElementsByName('key')].some(n=>n.value==='case'+i))i++;
-      const item=Object.values((opts.templates.momentum||Object.values(opts.templates)[0]).cases)[0];
-      $('cases').insertAdjacentHTML('beforeend',portfolio('case'+i,item));
+      $('cases').insertAdjacentHTML('beforeend',portfolio('case'+i,initialCase()));
       break;
     }
     case 'deleteCase':
@@ -285,7 +438,8 @@ async function postForm(event){
       config.cases[key]={portfolio,strategies};
     }
     const trading=Object.fromEntries(Object.keys(costNames).map(k=>[k,Number(fd.get(k))]));
-    await enqueue({config,start:fd.get('start'),end:fd.get('end'),cash:+fd.get('cash'),trading},form);
+    const name=fd.get('name').trim()||defaultRunName(Object.values(config.cases));
+    await enqueue({name,config,start:fd.get('start'),end:fd.get('end'),cash:+fd.get('cash'),trading},form);
     location.hash='jobs';
   }catch(e){notice(e.message);submit.disabled=false;submit.textContent="开始回测 →";}
 }
@@ -324,6 +478,60 @@ function accountTable(name,rows,all){
   return table(headings,cells,true);
 }
 
+function showCalendar(dates,account,index,selectDay){
+  const dialog=$('calendar'), lookup=new Map(dates.map((d,i)=>[d,i]));
+  const pad=n=>String(n).padStart(2,'0');
+  const monthNumber=d=>Number(d.slice(0,4))*12+Number(d.slice(5,7))-1;
+  const first=monthNumber(dates[0]), last=monthNumber(dates.at(-1));
+  let month=monthNumber(dates[index]);
+  dialog.innerHTML=`<div class="row"><h2 id="calTitle">选择交易日</h2>
+    <button class="subtle" id="calClose" aria-label="关闭日历">✕</button></div>
+    <div class="calNav">
+      <button data-step="-12" aria-label="上一年">«</button><button data-step="-1" aria-label="上个月">‹</button>
+      <strong id="month" aria-live="polite"></strong>
+      <button data-step="1" aria-label="下个月">›</button><button data-step="12" aria-label="下一年">»</button>
+    </div>
+    <div class="week">${[...'一二三四五六日'].map(d=>'<span>'+d+'</span>').join('')}</div>
+    <div class="monthDays"></div>
+    <p class="calTip">带点的日期有委托，灰色日期不可选</p>
+    <div class="row"><button class="subtle" data-day="0">首个交易日</button>
+      <button class="subtle" data-day="${dates.length-1}">最后交易日</button></div>`;
+  function draw(){
+    const y=Math.floor(month/12),m=month%12;
+    $('month').textContent=y+' 年 '+(m+1)+' 月';
+    for(const b of dialog.querySelectorAll('[data-step]')){
+      const step=Number(b.dataset.step);
+      b.disabled=Math.abs(step)===12?
+        (step<0?y===Math.floor(first/12):y===Math.floor(last/12)):
+        (month+step<first||month+step>last);
+    }
+    const offset=(new Date(y,m,1).getDay()+6)%7, count=new Date(y,m+1,0).getDate();
+    let html='<span></span>'.repeat(offset);
+    for(let n=1;n<=count;n++){
+      const date=y+'-'+pad(m+1)+'-'+pad(n), i=lookup.get(date);
+      if(i===undefined){html+='<button disabled>'+n+'</button>';continue;}
+      const details=date+'，持仓 '+account[i].positions+' 只，委托 '+account[i].orders+' 笔';
+      html+=`<button data-day="${i}" aria-pressed="${i===index}" aria-label="${details}" title="${details}"
+          class="${account[i].orders?'hasOrders':''}">${n}</button>`;
+    }
+    dialog.querySelector('.monthDays').innerHTML=html;
+  }
+  dialog.onclick=e=>{
+    const b=e.target.closest('button');
+    if(!b||b.disabled)return;
+    if(b.dataset.step){
+      month=Math.min(last,Math.max(first,month+Number(b.dataset.step)));
+      draw();
+    }else{
+      dialog.close();
+      if(b.dataset.day!==undefined)selectDay(Number(b.dataset.day));
+    }
+  };
+  draw();
+  dialog.showModal();
+  dialog.querySelector('[aria-pressed=true]').focus({preventScroll:true});
+}
+
 async function detail(c){
   const current=version;
   const wholeShares=c.metrics.corporate_actions!=null;
@@ -346,10 +554,10 @@ async function detail(c){
   const pending={positions:0,orders:0};
   $('accountDay').innerHTML=`<div class="dayNav">
     <button id="prevDay" aria-label="上一交易日">上一日</button>
-    <label class="dayChoice"><span id="dayLabel" aria-hidden="true"></span>
-      <select id="date" aria-label="选择交易日">${dates.map((day,i)=>
-        `<option value="${esc(day)}">${esc(day)} · ${account[i].positions} 只 · ${account[i].orders} 笔委托</option>`).reverse().join('')}</select>
-    </label>
+    <button class="dayChoice" id="date" aria-haspopup="dialog" aria-label="打开交易日历">
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+        <rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 2v6M17 2v6M3 10h18"/></svg>
+      <span id="dayLabel"></span></button>
     <button id="nextDay" aria-label="下一交易日">下一日</button></div>
     <div id="balance"></div>`;
 
@@ -398,7 +606,7 @@ async function detail(c){
     if(i<0 || i>latest)return;
     index=i;
     all=false;
-    $('date').value=dates[i];
+    $('date').setAttribute('aria-label',dates[i]+'，打开交易日历');
     $('dayLabel').textContent=dates[i];
     $('prevDay').disabled=i===0;
     $('nextDay').disabled=i===latest;
@@ -410,7 +618,7 @@ async function detail(c){
     load('positions');
     load('orders');
   }
-  $('date').onchange=()=>selectDay(dates.indexOf($('date').value));
+  $('date').onclick=()=>showCalendar(dates,account,index,selectDay);
   $('prevDay').onclick=()=>selectDay(index-1);
   $('nextDay').onclick=()=>selectDay(index+1);
   $('timeline').onchange=()=>selectDay(+$('timeline').value);
@@ -420,6 +628,7 @@ async function detail(c){
 async function navigate(){
   const current=++version;
   dispose?.(); dispose=null;
+  for(const modal of document.querySelectorAll('dialog[open]'))modal.close();
   notice();window.scrollTo(0,0);
   const [name,id,key]=location.hash.slice(1).split('/');
   route=name||'home';
@@ -428,7 +637,7 @@ async function navigate(){
   if(route==='new'&&!id)return buildForm();
   if(route==='retry'){
     const p=await api('jobs/'+encodeURIComponent(id)+'/options');
-    if(current===version)buildForm({options:{...p,...p.trading},
+    if(current===version)buildForm({retryName:p.name,options:{...p,...p.trading},
       cases:Object.entries(p.config.cases).map(([key,config])=>({key,config}))});
     return;
   }
@@ -451,17 +660,17 @@ async function navigate(){
   if(route==='history'||route==='run'){
     const list=()=>route==='run'?runs.filter(r=>r.id===id):runs;
     page.innerHTML=`<div class="row"><h1>历史回测</h1>${pickLink()}</div>
-    <p>勾选方案可跨实验对比，点击名称查看持仓和交易。</p>
-    <div class="tools title"><input class="search" type="search" id="search" placeholder="搜索名称、备注、方案或日期" aria-label="筛选回测">
+    <p class="historyHint">点方案查看每日持仓和交易，勾选 2 至 6 个方案对比。<br>向左滑动方案可删除，也可点「•••」管理。</p>
+    <div class="tools filters"><input class="search" type="search" id="search" placeholder="搜索名称、备注、方案或日期" aria-label="筛选回测">
     <label class="check"><input type="checkbox" id="favorites">只看收藏</label>
-    <button class="subtle" id="reindex">重建索引</button></div>
+    <button class="subtle" id="reindex" title="重新读取本地回测记录">刷新记录</button></div>
     <div id="list">${history(list())}</div>`;
     $('reindex').onclick=async()=>{
       await api('runs/reindex',{});await navigate();
     };
     $('favorites').onchange=$('search').oninput=()=>{
       const q=$('search').value.trim().toLowerCase();
-      $('list').innerHTML=history(list().filter(r=>(!$('favorites').checked||r.favorite)&&(r.name+' '+r.note+' '+range(r)+' '+r.cases.map(c=>
+      $('list').innerHTML=history(list().filter(r=>(!$('favorites').checked||r.favorite)&&(runTitle(r)+' '+r.note+' '+range(r)+' '+r.cases.map(c=>
         c.key+' '+c.config.portfolio.universe+' '+opts.universes[c.config.portfolio.universe]+' '+
         c.config.strategies.map(s=>s.name+' '+opts.models[s.name]?.title).join(' ')).join(' ')).toLowerCase().includes(q)));
     };
@@ -469,8 +678,8 @@ async function navigate(){
   }
   const c=cases()[0];
   page.innerHTML=`<div id="queue">${jobList(false)}</div>`+
-    (c?hero(c)+chart():'<section class="empty"><h2>开始第一次回测</h2><p>选择策略模板和时间区间，即可生成一份报告。</p></section>')+
-    `<div class="row title"><h2>最近实验</h2><div class="tools">${pickLink()}<a href="#history">全部 →</a></div></div>`+
+    (c?hero(c)+chart():'<section class="empty"><h2>开始第一次回测</h2><p>设置策略和时间区间，即可生成一份报告。</p></section>')+
+    `<div class="row title"><h2>最近回测</h2><div class="tools">${pickLink()}<a href="#history">全部 →</a></div></div>`+
     history(runs.slice(0,4));
   if(c)return plot([c]);
 }
@@ -497,7 +706,7 @@ async function refresh(){
   if(changed){
     lastJobs=statuses;
     if(route==='jobs')runs=await api('runs');
-    if(finished&&route==='home'&&!$('editor').open)return navigate();
+    if(finished&&route==='home'&&!document.querySelector('dialog[open]'))return navigate();
     if(finished&&['history','run'].includes(route)){
       const current=version;
       const updated=await api('runs');
@@ -527,35 +736,13 @@ page.addEventListener('click',async e=>{
   if(!b)return;
   notice();
   const d=b.dataset;
-  if(d.favorite||d.notes){
-    const r=runs.find(x=>x.id===(d.favorite||d.notes));
-    const el=b.closest('.experiment');
-    async function update(body){
-      const updated=await api('runs/'+r.id+'/notes',body);
-      Object.assign(runs.find(item=>item.id===r.id)||r,updated);
-      if($('search'))$('search').oninput();
-      else el.outerHTML=card(r);
-    }
-    if(d.favorite){
-      if(r.favorite&&!confirm('取消收藏后，过期清理可能会删除本次实验。继续吗？'))return;
-      b.disabled=true;
-      try{await update({favorite:!r.favorite});}finally{b.disabled=false;}
-    }else{
-      const dialog=$('editor');
-      $('name').value=r.name;$('note').value=r.note;
-      $('noteError').textContent='';
-      $('cancelNotes').onclick=()=>dialog.close();
-      dialog.querySelector('form').onsubmit=async event=>{
-        event.preventDefault();
-        $('saveNotes').disabled=true;
-        try{
-          await update({name:$('name').value,note:$('note').value});
-          dialog.close();
-        }catch(e){$('noteError').textContent=e.message;}
-        finally{$('saveNotes').disabled=false;}
-      };
-      dialog.showModal();
-    }
+  if(d.rename)return editRun(runs.find(r=>r.id===d.rename),b.closest('.experiment'));
+  if(d.more||d.delete)return caseOptions(b,Boolean(d.delete));
+  if(d.favorite){
+    const r=runs.find(x=>x.id===d.favorite);
+    if(r.favorite&&!confirm('取消收藏后，过期清理可能会删除本次回测。继续吗？'))return;
+    b.disabled=true;
+    try{await updateRun(r,b.closest('.experiment'),{favorite:!r.favorite});}finally{b.disabled=false;}
   }
   if(d.retry){
     b.disabled=true;

@@ -28,22 +28,18 @@ def inputs(data):
     for name in strategies.available():
         cls = strategies.load(name)
         models[name] = dict(title=cls.title, parameters=cls.parameters)
-    templates = {}
-    for path in sorted(Path("configs/strategies").glob("*.json")):
-        if not path.is_symlink():
-            try:
-                templates[path.stem] = parse_config(path.read_bytes())[0]
-            except (OSError, ValueError):
-                continue
     calendar = data / "calendars/day.txt"
     days = calendar.read_text().split() if calendar.is_file() else []
-    return dict(models=models, templates=templates, universes=UNIVERSES, trading=trading_options({}),
+    return dict(models=models, universes=UNIVERSES, trading=trading_options({}),
                 first=days[0] if days else None, last=days[-1] if days else None, snapshot=data.name)
 
 
 def validate(body, data):
-    if not isinstance(body, dict) or set(body) != {"start", "end", "cash", "config", "trading"}:
+    if not isinstance(body, dict) or set(body) - {"name"} != {"start", "end", "cash", "config", "trading"}:
         raise ValueError("请填写策略、时间、资金和交易设置")
+    name = body.get("name", "")
+    if not isinstance(name, str) or len(name) > 80 or any(ord(c) < 32 for c in name):
+        raise ValueError("回测名称须为单行文本，最多 80 个字符")
     start, end = (date.fromisoformat(body[k]) for k in ("start", "end"))
     if start > end or str(start) != body["start"] or str(end) != body["end"]:
         raise ValueError("回测日期无效")
@@ -62,7 +58,7 @@ def validate(body, data):
     config, cases = parse_config(json.dumps(body["config"], allow_nan=False))
     if len(cases) > 6 or any(len(c.signals) > 8 for c in cases.values()):
         raise ValueError("网页每次最多 6 个方案，每个方案最多 8 个策略")
-    return dict(body, config=config, trading=trading_options(costs), data=str(data.resolve()))
+    return dict(body, name=name.strip(), config=config, trading=trading_options(costs), data=str(data.resolve()))
 
 
 def create_app(args):
@@ -91,6 +87,16 @@ def create_app(args):
                 return JSONResponse({"error": "请求超过 64 KiB"}, 413)
             raw.extend(chunk)
         body = json.loads(raw, object_pairs_hook=_unique)
+        if "key" in request.path_params:
+            if not isinstance(body, dict) or set(body) != {"cases"} or not isinstance(body["cases"], list):
+                raise ValueError("请确认要删除的方案")
+            try:
+                await run_in_threadpool(results.delete_case, **request.path_params, expected_keys=body["cases"])
+            except (OSError, KeyError, IndexError, StopIteration) as exc:
+                if isinstance(exc, FileNotFoundError):
+                    raise
+                raise ValueError("归档异常，无法删除方案") from exc
+            return JSONResponse({"ok": True})
         if "run_id" in request.path_params:
             updated = await run_in_threadpool(results.annotate, request.path_params["run_id"], body)
             return JSONResponse(updated)
@@ -144,6 +150,7 @@ def create_app(args):
         Route("/api/jobs/{key}/options", lambda r: JSONResponse(jobs.retry_options(r.path_params["key"]))),
         Route("/api/jobs", queue), Route("/api/jobs", submit, methods=["POST"]),
         Route("/api/jobs/{key}/cancel", cancel, methods=["POST"]),
+        Route(prefix + "/delete", submit, methods=["POST"]),
         Route(prefix + "/series", series),
         Route(prefix + "/{name}", records),
         Route("/reports/{run_id}/comparison.html", report),

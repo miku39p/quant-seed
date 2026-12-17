@@ -79,6 +79,24 @@ class WebTests(unittest.TestCase):
         self.assertEqual(self.request("/api/jobs", "x" * 65536)[0], 413)
         self.assertFalse(jobs.recent())
 
+    def test_run_name_is_separate_from_strategy_and_survives_retry(self):
+        options = json.loads(self.request("/api/options")[1])
+        self.assertNotIn("templates", options)
+        self.assertIn("momentum", options["models"])
+        for name in (None, 9, "名" * 81, "两\n行"):
+            self.assertEqual(self.request("/api/jobs", self.payload | {"name": name})[0], 400)
+        status, data = self.request("/api/jobs", self.payload | {"name": "  测试组合  "})
+        self.assertEqual(status, 202)
+        key = json.loads(data)["id"]
+        self.assertEqual(jobs.recent()[0]["label"], "测试组合")
+        retry = jobs.retry_options(key)
+        self.assertEqual(retry["name"], "测试组合")
+        self.assertEqual(retry["config"], self.payload["config"])
+        with patch.object(jobs, "run_experiment") as run:
+            jobs.worker(key)
+        self.assertEqual(run.call_args.kwargs["name"], "测试组合")
+        self.assertEqual(json.loads(run.call_args.kwargs["raw"]), self.payload["config"])
+
     def test_queued_snapshot_memory_and_lock(self):
         params = validate(self.payload, Path("."))
         self.assertEqual(params["trading"]["max_participation"], 0)
@@ -244,3 +262,43 @@ class WebTests(unittest.TestCase):
         self.assertEqual(self.request(f"/reports/{RUN}/cases/mix60_40/report.html")[0], 404)
         for path in ("/static/..", "/static/secret", "/api/runs/../a/orders", f"/api/runs/{RUN}/mix60_40/config"):
             self.assertEqual(self.request(path)[0], 404)
+
+    def test_delete_requires_current_unprotected_finished_case(self):
+        root, folder = self.archive()
+        url = f"/api/runs/{RUN}/mix60_40/delete"
+        body = {"cases": ["mix60_40"]}
+        self.assertEqual(len(results.history()), 1)
+        self.assertNotEqual(self.request(url)[0], 200)
+        self.assertEqual(self.request(url, body, origin="https://other.test")[0], 403)
+        self.assertEqual(self.request(url, {})[0], 400)
+        self.assertEqual(self.request(url, {"cases": ["a", "mix60_40"]})[0], 409)
+        self.assertEqual(self.request(url.replace("mix60_40", "missing"), body)[0], 404)
+        results.annotate(RUN, {"favorite": True})
+        self.assertEqual(self.request(url, body)[0], 409)
+        results.annotate(RUN, {"favorite": False})
+        write_json(root / "manifest.json", dict(status="running", cases={"mix60_40": {"status": "pending"}}))
+        self.assertEqual(self.request(url, body)[0], 409)
+        write_json(root / "manifest.json", dict(status="success", cases={"mix60_40": {"status": "success"}}))
+        self.assertTrue(folder.exists())
+        folder.rename(root / "original")
+        folder.symlink_to((root / "original").resolve())
+        self.assertEqual(self.request(url, body)[0], 404)
+        folder.unlink()
+        (root / "original").rename(folder)
+        self.assertEqual(self.request(url, body)[0], 200)
+        self.assertFalse(root.exists())
+        self.assertEqual(results.history(), [])
+        self.assertEqual(self.request(url, body)[0], 404)
+
+    def test_failed_edit_restores_sibling_and_removed_case(self):
+        root, folder = self.archive()
+        cfg = results.read(root, "config.json")
+        cfg["cases"]["other"] = cfg["cases"]["mix60_40"]
+        write_json(root / "config.json", cfg)
+        write_json(root / "manifest.json", dict(status="success",
+                   cases={key: {"status": "success"} for key in cfg["cases"]}))
+        # Missing sibling metrics must abort the edit without losing either case.
+        (folder.parent / "other").mkdir()
+        self.assertEqual(self.request(f"/api/runs/{RUN}/mix60_40/delete", {"cases": list(cfg["cases"])})[0], 404)
+        self.assertEqual(results.load(RUN)[1], cfg)
+        self.assertTrue((folder / "metrics.json").exists())

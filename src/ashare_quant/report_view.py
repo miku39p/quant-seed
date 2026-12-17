@@ -192,17 +192,26 @@ def render_case(out, key, config, metrics):
                     f'<td>{signed(float(r["excess_return"]), pp=True)}</td></tr>' for r in yearly)
     last = sorted((r for r in rows(out, "positions") if r["date"] == metrics["end"]),
                   key=lambda r: -float(r["weight"]))
-    holdings = "".join(
-        f'<tr><td>{escape(r["instrument"])}</td><td>{detail_number(r, "shares")}</td>'
-        f'<td>{detail_number(r, "cost_per_share", 4)}</td><td>{float(r["value"]):,.2f}</td>'
-        f'<td>{float(r["weight"]):.2%}</td></tr>' for r in last)
-    recent = "".join(
-        f'<tr><td>{escape(r["trade_date"])}</td><td>{escape(r["instrument"])}</td>'
-        f'<td>{"买" if r["side"] == "BUY" else "卖"}</td><td>{detail_number(r, "reference_cny")}</td>'
-        f'<td>{detail_number(r, "requested_shares")}</td><td>{detail_number(r, "price_cny")}</td>'
-        f'<td>{detail_number(r, "filled_shares")}</td><td>{detail_number(r, "value")}</td>'
-        f'<td>{detail_number(r, "cost")}</td><td>{execution_label(r)}</td></tr>'
-        for r in reversed(deque(rows(out, "orders"), maxlen=12)))
+    def responsive_table(head, records):
+        titles = "".join(f"<th>{name}</th>" for name in head)
+        body = "".join("<tr>" + "".join(
+            f'<td data-label="{name}">{value}</td>' for name, value in zip(head, record, strict=True)
+        ) + "</tr>" for record in records)
+        return f'<table class="records"><thead><tr>{titles}</tr></thead><tbody>{body}</tbody></table>'
+
+    positions = [
+        (escape(r["instrument"]), detail_number(r, "shares"), detail_number(r, "cost_per_share", 4),
+         f'{float(r["value"]):,.2f}', f'{float(r["weight"]):.2%}') for r in last
+    ]
+    positions.append(("现金", "—", "—", f'{metrics["final_cash"]:,.2f}',
+                      f'{metrics["final_cash"]/metrics["final_account"]:.2%}'))
+    holdings = responsive_table(["代码", "股数", "成本/股（含费）", "市值（元）", "占比"], positions)
+    recent = responsive_table(
+        ["日期", "代码", "方向", "委托参考价/股", "委托股数", "成交价/股", "成交股数", "成交金额", "费用", "执行结果"],
+        ((escape(r["trade_date"]), escape(r["instrument"]), "买" if r["side"] == "BUY" else "卖",
+          detail_number(r, "reference_cny"), detail_number(r, "requested_shares"), detail_number(r, "price_cny"),
+          detail_number(r, "filled_shares"), detail_number(r, "value"), detail_number(r, "cost"), execution_label(r))
+         for r in reversed(deque(rows(out, "orders"), maxlen=12))))
     reasons = "".join(f"<tr><td>{escape(reason)}</td><td>{count}</td></tr>"
                       for reason, count in metrics["execution_reasons"].items())
     stale, stale_end = metrics["stale_holding_days"], metrics["stale_end_holdings"]
@@ -229,8 +238,7 @@ def render_case(out, key, config, metrics):
 {stat("期初资金（元）", f"{cash:,.0f}")}{stat("期末资产（元）", f"{metrics['final_account']:,.0f}")}
 {stat("日均持股", f"{metrics['average_holdings']:.1f} 只")}{stat("累计双边换手率", f"{metrics['total_turnover_rate']:.1%}")}
 </div><h3>期末模拟持仓 · {len(last)} 只</h3><div class="scroll">
-<table><tr><th>代码</th><th>股数</th><th>成本/股（含费）</th><th>市值（元）</th><th>占比</th></tr>{holdings}
-<tr><td>现金</td><td>—</td><td>—</td><td>{metrics["final_cash"]:,.2f}</td><td>{metrics["final_cash"]/metrics["final_account"]:.2%}</td></tr></table></div></section>
+{holdings}</div></section>
 <section><h2>数据质量</h2>
 <p>信号日共检查 {metrics["members_checked"]:,} 条成分记录，其中 {metrics['missing_signal_closes']:,} 条缺少有效收盘价。
 持仓缺收盘价共 {stale} 个证券交易日，沿用上次估值，新建仓使用成交价。</p>
@@ -241,8 +249,7 @@ def render_case(out, key, config, metrics):
 <p>共 {metrics["orders"]} 笔委托，{metrics["fills"]} 笔有成交（含缩量 {metrics['reduced']} 笔），{metrics['unfilled']} 笔未成交。
 费用合计 {metrics['fees']:,.2f} 元，滑点成本 {metrics['slippage_cost']:,.2f} 元，已计入成交价。</p></section>
 <section><h2>最近交易记录</h2><div class="scroll">
-<table><tr><th>日期</th><th>代码</th><th>方向</th><th>委托参考价/股</th><th>委托股数</th>
-<th>成交价/股</th><th>成交股数</th><th>成交金额</th><th>费用</th><th>执行结果</th></tr>{recent}</table></div>
+{recent}</div>
 <p>委托参考价取滑点前的开盘价。{share_note}金额单位为元。</p></section>
 <details><summary>模拟条件</summary>
 <p>股票池 {portfolio["universe"]} · 基准 SH000300 · 每 {portfolio["interval"]} 个交易日调仓 · 目标总仓位 {portfolio["exposure"]:.2%}</p>
@@ -282,7 +289,9 @@ def render_comparison(title, items, *, link_cases=True):
     table_rows = []
     for label, field, spec in measures:
         values = (recovery(r) if field == "recovery_days" else number(r[field], spec) for r in records)
-        table_rows.append(f"<tr><th>{label}</th>" + "".join(f"<td>{v}</td>" for v in values) + "</tr>")
+        cells = "".join(f'<td data-label="{row["case"]}">{v}</td>'
+                        for row, v in zip(records, values, strict=True))
+        table_rows.append(f"<tr><th>{label}</th>{cells}</tr>")
     body = f"""<section class="hero"><h1>{escape(title)} · 方案对比</h1>
 <p>{first['start']} 至 {first['end']} · {first["trading_days"]} 个交易日</p>
 <div class="bench"><p>各账户初始资金 {first['initial_cash']:,.0f} 元</p>
@@ -292,7 +301,7 @@ def render_comparison(title, items, *, link_cases=True):
 <section><h2>绩效对比</h2>
 <div class="scroll"><table class="compare"><thead><tr><th>指标</th>{header}</tr></thead>
 <tbody>{"".join(table_rows)}</tbody></table></div>
-<p>左右滑动切换列。{"点方案名查看账户详情。" if link_cases else ""}分年收益只覆盖所选区间。</p></section>
+<p>{"点方案名查看账户详情。" if link_cases else ""}分年收益只覆盖所选区间。</p></section>
 {months_view(periods)}
 <section><h2>方案参数</h2>{"".join(details)}
 <p>历史模拟按前收定量、次日开盘成交。不同股票池、目标仓位和调仓周期均可能影响结果。</p></section>"""

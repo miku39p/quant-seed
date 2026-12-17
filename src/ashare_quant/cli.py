@@ -95,7 +95,7 @@ def write_json(path, obj):
     temp.replace(path)
 
 
-def run_experiment(args, *, progress=None, raw=None, run_id=None):
+def run_experiment(args, *, progress=None, raw=None, run_id=None, name=None):
     if raw is None:
         raw = args.config.read_bytes()
     doc, cases = parse_config(raw)
@@ -115,6 +115,8 @@ def run_experiment(args, *, progress=None, raw=None, run_id=None):
         progress(run_id, "准备账户", 0)
     root = Path("runs") / run_id
     root.mkdir(parents=True)
+    if name:
+        write_json(root / "notes.json", {"name": name, "note": ""})
     (root / "input.json").write_bytes(raw)
     config = dict(
         **doc, **vars(args), ruleset=RULESET, tick_cny=TICK_CNY,
