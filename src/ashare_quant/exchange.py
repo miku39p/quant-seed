@@ -61,12 +61,8 @@ def whole_shares(amount):
 
 
 def round_fee(fee):
-    """Round a fee to whole cents, halves up, as a broker bills it.
-
-    The float is first cut to 6 decimals so that a fee such as 46.4950 that sits a
-    hair below the half cent in binary still rounds up.
-    """
-    return float(Decimal(repr(round(float(fee), 6))).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+    """Round once, at the billing precision."""
+    return float(Decimal(str(fee)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
 
 
 def corporate_action(shares, ratio, reference):
@@ -253,18 +249,20 @@ class OpenExchange(Exchange):
             return self._active_rule.round_buy(deal_amount)
         return self._active_rule.round_sell(deal_amount, self._active_holding)
 
+    def _fee(self, value, rate):
+        proportional = Decimal(str(value)) * Decimal(str(rate))
+        return round_fee(max(proportional, Decimal(str(self.min_cost))))
+
     def _get_buy_amount_by_cash_limit(self, trade_price, cash, cost_ratio):
-        # Both the proportional fee and the minimum fee must fit the balance.
-        budget = min(cash / (1 + cost_ratio), cash - self.min_cost)
-        estimate = max(0, budget) / trade_price
-        # The fee is billed in whole cents, which can exceed the estimate by half a
-        # cent. Step down by whole lots until the rounded fee fits.
+        # Rounding can reduce the fee by up to half a cent. Start at the upper
+        # bound, then test the actual bill, including the minimum commission.
+        budget = min((cash + 0.005) / (1 + cost_ratio), cash - round_fee(self.min_cost))
         rule = self._active_rule
-        cent = round(trade_price * 100) / 100
-        shares = rule.round_buy(estimate)
+        cents = round(trade_price * 100)
+        shares = rule.round_buy(max(0, budget) / trade_price)
         while shares:
-            value = shares * cent
-            if value + round_fee(max(value * cost_ratio, self.min_cost)) <= cash + 1e-9:
+            value = shares * cents / 100
+            if value + self._fee(value, cost_ratio) <= cash + 1e-9:
                 break
             shares = rule.round_buy(shares - 1)
         return float(shares)
@@ -306,7 +304,7 @@ class OpenExchange(Exchange):
         executable = replace(order, amount=rounded(amount))
         self._active_holding = holding if sell else None
         try:
-            price, value, cost = super()._calc_trade_info_by_order(executable, position, dealt_order_amount)
+            price, value, _ = super()._calc_trade_info_by_order(executable, position, dealt_order_amount)
         finally:
             del self._active_holding
         order.deal_amount, order.factor = executable.deal_amount, executable.factor
@@ -315,7 +313,7 @@ class OpenExchange(Exchange):
             shares = whole_shares(order.deal_amount)
             order.deal_amount = float(shares)
             value = shares * round(price * 100) / 100
-        cost = round_fee(cost)
+        cost = self._fee(value, self.close_cost if sell else self.open_cost) if value else 0.0
         result = price, value, cost
         if isclose(order.deal_amount, order.amount, rel_tol=1e-10):
             reason = "filled"
@@ -330,6 +328,9 @@ class OpenExchange(Exchange):
         reason, opening, lo, hi = self.opening(code, day, order.end_time)
         pos = trade_account.current_position if trade_account is not None else position
         before = whole_shares(pos.get_stock_amount(code)) if pos.check_stock(code) else 0
+        # The pinned Position._sell_stock uses np.isclose to detect liquidation.
+        # Keep the original lot metadata in case it deletes a nonzero remainder.
+        lot = pos.position[code] if before and order.direction == Order.SELL else None
         audit = self.audit[day, code] = dict(
             reason=reason, factor=self.adj_factor(code, day, order.end_time),
             reference_cny=opening,
@@ -347,11 +348,14 @@ class OpenExchange(Exchange):
             # Qlib's Position derives the amount from value / price. Book exact shares.
             shares = whole_shares(order.deal_amount)
             after = before + shares if order.direction == Order.BUY else before - shares
+            if lot is not None and after > 0 and not pos.check_stock(code) and np.isclose(before, shares):
+                pos.position[code] = lot
+                lot["amount"] = after
             held = pos.get_stock_amount(code) if pos.check_stock(code) else 0
             if after < 0 or abs(held - after) > 1e-6:
                 raise ValueError(f"{day.date()} {code} 成交后持仓 {held} 与整数股 {after} 不符")
             if after:
-                pos.position[code]["amount"] = float(after)
+                pos.position[code]["amount"] = after
         audit.update(
             price_cny=f"{price / float(order.factor):.2f}" if value else None,
             cash_after=pos.get_cash(),

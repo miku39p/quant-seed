@@ -211,6 +211,14 @@ def render_case(out, key, config, metrics):
     slip = (f"单边滑点 {costs['slippage_bps']:g} 个基点，按每股 {costs['tick_cny']:.2f} 元取整，"
             f"最少 {costs['min_slippage_ticks']} 档，受价格上下限约束。" if costs["slippage_bps"] else "滑点关闭。")
     quality = (f"期末仍有 {stale_end} 只持仓缺收盘价，期末资产和回撤可能失真。" if stale_end else "")
+    if "corporate_actions" in metrics:
+        share_note = "委托股数为按板块规则取整后的申报数量，股数均为整数。费用四舍五入到分。"
+        action_note = (f"分红和送转按复权因子推算，未核对公告，可能影响收益。"
+                       f"共推算 {metrics['corporate_actions']} 次，含零碎股折现的现金合计 "
+                       f"{metrics['corporate_action_cash']:,.2f} 元。")
+    else:
+        share_note = "此历史回测显示取整前的委托数量，按复权因子换算的股数可能有小数。"
+        action_note = "此历史回测使用调整价格，未单独处理公司行动。"
     body = f"""{performance_view(key, UNIVERSES[portfolio["universe"]], metrics)}
 {curves_view({key: out})}
 {months_view({key: monthly})}
@@ -226,6 +234,7 @@ def render_case(out, key, config, metrics):
 <section><h2>数据质量</h2>
 <p>信号日共检查 {metrics["members_checked"]:,} 条成分记录，其中 {metrics['missing_signal_closes']:,} 条缺少有效收盘价。
 持仓缺收盘价共 {stale} 个证券交易日，沿用上次估值，新建仓使用成交价。</p>
+<p>{action_note}</p>
 {f'<p class="warning">{quality}</p>' if quality else ''}</section>
 <section><h2>委托执行</h2>
 <table><tr><th>结果或主要原因</th><th>笔数</th></tr>{reasons}</table>
@@ -234,12 +243,12 @@ def render_case(out, key, config, metrics):
 <section><h2>最近交易记录</h2><div class="scroll">
 <table><tr><th>日期</th><th>代码</th><th>方向</th><th>委托参考价/股</th><th>委托股数</th>
 <th>成交价/股</th><th>成交股数</th><th>成交金额</th><th>费用</th><th>执行结果</th></tr>{recent}</table></div>
-<p>委托参考价取滑点前的开盘价，委托股数为按板块规则取整后的申报数量，股数均为整数。费用四舍五入到分，金额单位为元。</p></section>
+<p>委托参考价取滑点前的开盘价。{share_note}金额单位为元。</p></section>
 <details><summary>模拟条件</summary>
 <p>股票池 {portfolio["universe"]} · 基准 SH000300 · 每 {portfolio["interval"]} 个交易日调仓 · 目标总仓位 {portfolio["exposure"]:.2%}</p>
 <p>{escape(metrics["description"])}。各策略内部等权，重合目标相加，前收定量，次日开盘先卖后买。</p>
 <p>假设买入费率 {costs['open_cost']:.2%}、卖出费率 {costs['close_cost']:.2%}、每笔最低 {costs['min_cost']:g} 元。{slip}{capacity}</p>
-<p>规则 {costs['ruleset']} 按普通交易日估算涨跌停价和申报数量。未逐日识别风险警示、新股、停复牌、退市和公司行动。使用数据包的调整价格，指数与策略分红口径可能不同。</p>
+<p>规则 {costs['ruleset']} 按普通交易日估算涨跌停价和申报数量。未逐日识别风险警示、新股、停复牌和退市。指数与策略分红口径可能不同。</p>
 </details>"""
     return page(key, "单账户回测", body)
 

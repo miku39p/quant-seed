@@ -8,6 +8,14 @@ from .metrics import performance
 from .report_view import REASONS, render_case, render_comparison
 
 
+ORDER_COLUMNS = [
+    "signal_date", "trade_date", "instrument", "side", "status", "requested_shares",
+    "filled_shares", "value", "cost", "reason", "factor", "reference_cny", "limit_pct",
+    "minimum", "step", "cash_before", "previous_amount_cny", "capacity_cny", "price_cny",
+    "cash_after", "slippage_cost",
+]
+
+
 def account_history(daily, orders, initial, actions=None):
     daily = daily.copy()
     flow = orders.value.where(orders.side == "SELL", -orders.value) - orders.cost
@@ -100,7 +108,14 @@ def holding_details(holdings, fills, actions=None):
 
 
 def save_report(out, key, case, cash, costs, daily, positions, strategy, contributions, coverage):
-    orders = pd.DataFrame(strategy.orders)
+    # All target quantities can round down to zero. Keep the CSV headers and
+    # numeric dtypes so the same reconciliation runs on a cash-only account.
+    orders = pd.DataFrame(strategy.orders, columns=ORDER_COLUMNS)
+    if orders.empty:
+        orders = orders.astype({key: float for key in (
+            "value", "cost", "requested_shares", "filled_shares", "cash_before", "cash_after",
+            "slippage_cost", "capacity_cny",
+        )})
     actions = pd.DataFrame(strategy.actions, columns=[
         "date", "instrument", "factor_before", "factor_after", "ratio", "previous_close_cny",
         "kind", "bonus_multiple", "bonus_per_10", "dividend_per_share", "shares_before",

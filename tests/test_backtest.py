@@ -170,6 +170,22 @@ class BacktestTests(unittest.TestCase):
         self.assertGreaterEqual(next_buy.cash_after, 0)
         self.assertEqual(json.loads((folder / "metrics.json").read_text())["stale_end_holdings"], 0)
 
+    def test_no_affordable_lot_keeps_cash_and_empty_reports(self):
+        root = self.execute({"a": case(), "b": case("csi500")}, extra=["--cash", "1000"])
+        folder = root / "cases/a"
+        for name in ("orders", "fills", "positions"):
+            frame = pd.read_csv(folder / f"{name}.csv")
+            self.assertTrue(frame.empty)
+            self.assertIn("instrument", frame)
+            self.assertEqual(results.records(root.name, "a", name, None, 1)["total"], 0)
+        daily = results.series(root.name, "a", daily=True)["account"]
+        self.assertEqual(len(daily), 5)
+        for day in daily:
+            self.assertEqual((day["cash"], day["total"], day["value"]), (1000, 1000, 0))
+            self.assertEqual((day["orders"], day["positions"]), (0, 0))
+        self.assertIn("共 0 笔委托", results.report(root.name, "a"))
+        self.assertTrue((root / "comparison.html").exists())
+
     def test_missing_open_cannot_use_close(self):
         self.set_quote("open", 3, np.nan)
         folder = self.execute({"a": case()}, "2025-01-09") / "cases/a"
@@ -238,6 +254,7 @@ class BacktestTests(unittest.TestCase):
         metrics = json.loads((folder / "metrics.json").read_text())
         self.assertEqual(metrics["corporate_actions"], 1)
         self.assertAlmostEqual(metrics["corporate_action_cash"], action.cash)
+        self.assertIn("按复权因子推算", results.report(folder.parents[1].name, "a"))
 
     def test_inferred_bonus_with_dividend_and_cash_in_lieu(self):
         # 10-for-3 bonus plus 0.20 yuan per share, against the 10.70 close before the ex-date.
@@ -399,7 +416,8 @@ class BacktestTests(unittest.TestCase):
         exchange = OpenExchange(slippage_bps=10, start_time=day, end_time=day, codes=["SH600002"],
                                 open_cost=0.0005, close_cost=0.0015, min_cost=5, max_participation=0)
         for cash, shares in [(2000, 100), (1006, 100), (1005.99, 0), (4, 0),
-                             (20030.01, 2000), (20030, 1900)]:
+                             (20030.01, 2000), (20030, 1900),
+                             (21031.50, 2000), (21031.51, 2100), (21031.52, 2100)]:
             position = Position(cash=cash)
             order = Order("SH600002", 500000, Order.BUY, day, day + pd.Timedelta(hours=23))
             value, fee, _ = exchange.deal_order(order, position=position, dealt_order_amount={})
@@ -409,6 +427,34 @@ class BacktestTests(unittest.TestCase):
             self.assertAlmostEqual(position.get_cash(), cash - value - fee)
             self.assertGreaterEqual(position.get_cash(), -1e-8)
             self.assertEqual(exchange.audit[day, order.stock_id]["reason"], "cash")
+
+    def test_large_partial_sale_preserves_last_share_until_liquidation(self):
+        from shutil import copytree
+        from qlib.backtest.decision import Order
+        from qlib.backtest.position import Position
+        from ashare_quant.backtest import prepare_period
+        from ashare_quant.exchange import OpenExchange
+
+        copytree("features/sh600002", "features/sh688001")
+        args = parse_args("backtest --config test.json --start 2025-01-09 --end 2025-01-10 --data .".split())
+        start, end = prepare_period(args).days
+        code = "SH688001"
+        exchange = OpenExchange(slippage_bps=0, start_time=start, end_time=end, codes=[code],
+                                open_cost=0.0005, close_cost=0.0015, min_cost=5)
+        position = Position(cash=0, position_dict={code: {"amount": 200000, "price": 9.5}})
+        position.add_count_all("day")
+        for day, shares in [(start, 199999), (end, 1)]:
+            order = Order(code, shares, Order.SELL, day, day + pd.Timedelta(hours=23))
+            cash = position.get_cash()
+            value, fee, price = exchange.deal_order(order, position=position, dealt_order_amount={})
+            self.assertEqual(order.deal_amount, shares)
+            self.assertEqual(value, shares * price)
+            self.assertAlmostEqual(position.get_cash(), cash + value - fee)
+            if day == start:
+                self.assertEqual(position.get_stock_amount(code), 1)
+                self.assertEqual(position.get_stock_price(code), 9.5)
+                self.assertEqual(position.get_stock_count(code, "day"), 1)
+        self.assertFalse(position.check_stock(code))
 
     def test_fingerprints_are_stable_and_detect_mutations(self):
         def record():

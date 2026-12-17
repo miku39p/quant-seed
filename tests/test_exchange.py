@@ -94,6 +94,7 @@ class RuleTests(unittest.TestCase):
 
     def test_fee_rounds_half_up_to_the_cent(self):
         self.assertEqual(round_fee(46.4945), 46.49)
+        self.assertEqual(round_fee(46.4949999), 46.49)
         self.assertEqual(round_fee(46.495), 46.5)
         self.assertEqual(round_fee(42.544), 42.54)
         self.assertEqual(round_fee(0.005), 0.01)
