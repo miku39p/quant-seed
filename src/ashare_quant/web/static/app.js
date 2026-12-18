@@ -1288,7 +1288,7 @@ async function navigate(){
   const tab=['compare','run','periods','batch'].includes(route)?'history':route;
   for(const a of document.querySelectorAll('nav a'))a.classList.toggle('active',a.hash==='#'+tab);
   page.innerHTML='正在加载…';
-  if(['data','new','retry','split'].includes(route)){
+  if(['data','factor','new','retry','split'].includes(route)){
     const next=await api('options');
     if(current!==version)return;
     opts=next;
@@ -1300,6 +1300,7 @@ async function navigate(){
     },5000);
     dispose=()=>clearInterval(timer);
   }
+  if(route==='factor')return factorPage();
   if(route==='new'&&!id)return buildForm();
   if(route==='retry'){
     const p=await api('jobs/'+encodeURIComponent(id)+'/options');

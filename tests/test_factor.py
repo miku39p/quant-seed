@@ -1,0 +1,263 @@
+"""Unit tests for v0.7.1 single-factor research engine and CLI."""
+
+import io
+import json
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+
+import numpy as np
+
+from ashare_quant.cli import parse_args, run_factor_cli
+from ashare_quant.research import (
+    evaluate_factor,
+    factor_catalog,
+    forward_returns,
+    parse_horizons,
+    validate_expressions,
+)
+
+
+class FactorResearchTests(unittest.TestCase):
+    def setUp(self):
+        self.data = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (self.data / "calendars").mkdir(parents=True)
+        (self.data / "instruments").mkdir(parents=True)
+        # 40 trading days in 2025 (valid monotonically increasing ISO dates)
+        from datetime import date, timedelta
+        d = date(2025, 1, 2)
+        days = []
+        while len(days) < 40:
+            if d.weekday() < 5:
+                days.append(d.isoformat())
+            d += timedelta(days=1)
+        self.days = days
+        (self.data / "calendars/day.txt").write_text("\n".join(self.days))
+
+        self.codes = [f"SH60000{i}" for i in range(1, 11)]  # 10 stocks
+        lines = [f"{code}\t{self.days[0]}\t{self.days[-1]}" for code in self.codes]
+        (self.data / "instruments/csi300.txt").write_text("\n".join(lines) + "\n")
+        (self.data / "instruments/all.txt").write_text("\n".join(lines) + "\n")
+
+        # Create strictly monotonic trending prices: higher stock index -> stronger daily growth.
+        # Stock k (k=1..10) grows at daily rate r_k = 0.002 * k, so momentum at T
+        # perfectly predicts forward T+1..T+1+N open-to-open return!
+        for k, code in enumerate(self.codes, 1):
+            folder = self.data / "features" / code.lower()
+            folder.mkdir(parents=True)
+            rate = 0.002 * k
+            t = np.arange(len(self.days), dtype=np.float64)
+            close = 10.0 * ((1.0 + rate) ** t)
+            open_px = close * 0.998
+            high = close * (1.0 + 0.005 * k)
+            low = close * (1.0 - 0.005 * k)
+            volume = np.full(len(self.days), 1000.0 * k) * (1.0 + 0.01 * t)
+            amount = volume * close
+            factor = np.ones(len(self.days))
+            for name, arr in (
+                ("open", open_px),
+                ("close", close),
+                ("high", high),
+                ("low", low),
+                ("volume", volume),
+                ("amount", amount),
+                ("factor", factor),
+            ):
+                np.asarray([0.0, *arr], dtype="<f4").tofile(folder / f"{name}.day.bin")
+
+    def _write_field(self, code, field, values, offset=0):
+        np.asarray([float(offset), *values], dtype="<f4").tofile(
+            self.data / "features" / code.lower() / f"{field}.day.bin"
+        )
+
+    def test_forward_return_label_alignment(self):
+        # Verify exact T -> T+1 open -> T+1+N open alignment
+        opens = [10.0, 12.0, 15.0, 18.0, 24.0] + [24.0] * (len(self.days) - 5)
+        self._write_field("SH600001", "open", opens)
+        # Signal date index 0 -> entry at index 1 (12.0), exit for N=1 at index 2 (15.0), N=3 at index 4 (24.0)
+        labels = forward_returns(self.data, self.days, ["SH600001"], 0, 2, horizons=(1, 3))
+        self.assertAlmostEqual(labels.returns[1][0, 0], 15.0 / 12.0 - 1.0, places=5)
+        self.assertAlmostEqual(labels.returns[3][0, 0], 24.0 / 12.0 - 1.0, places=5)
+        # Signal date index 1 -> entry at index 2 (15.0), exit for N=1 at index 3 (18.0)
+        self.assertAlmostEqual(labels.returns[1][1, 0], 18.0 / 15.0 - 1.0, places=5)
+
+        # Invalid/zero/NaN opens must yield NaN, and end-of-calendar yields NaN
+        opens_bad = list(opens)
+        opens_bad[1] = 0.0
+        opens_bad[2] = np.nan
+        self._write_field("SH600001", "open", opens_bad)
+        labels_bad = forward_returns(self.data, self.days, ["SH600001"], 0, len(self.days), horizons=(1, 5))
+        self.assertTrue(np.isnan(labels_bad.returns[1][0, 0]))
+        self.assertTrue(np.isnan(labels_bad.returns[1][1, 0]))
+        self.assertTrue(np.isnan(labels_bad.returns[1][-1, 0]))
+        self.assertTrue(np.isnan(labels_bad.returns[1][-2, 0]))
+        self.assertTrue(np.isnan(labels_bad.returns[5][-6, 0]))
+
+    def test_no_lookahead_guard(self):
+        validate_expressions(["Ref($close, 5)", "Mean($close, 20)"])
+        with self.assertRaisesRegex(ValueError, "未来数据"):
+            validate_expressions(["Ref($close, -1)"])
+        with self.assertRaisesRegex(ValueError, "未来数据"):
+            validate_expressions(["Ref($open, -5) / Ref($open, -1) - 1"])
+
+    def test_exact_ic_rank_ic_quantiles_and_monotonicity(self):
+        # Evaluate momentum (lookback=5) on signal dates [10..29] with horizons [1, 5] and 5 groups
+        res = evaluate_factor(
+            self.data,
+            source="builtin",
+            key="momentum",
+            universe="csi300",
+            start=self.days[10],
+            end=self.days[29],
+            horizons=(1, 5),
+            groups=5,
+            params={"lookback": 5},
+        )
+        self.assertEqual(res["coverage"]["trading_days"], 20)
+        self.assertEqual(res["coverage"]["factor_valid_ratio"], 1.0)
+        h1 = res["results"]["1"]
+        self.assertEqual(h1["evaluated_days"], 20)
+        self.assertAlmostEqual(h1["rank_ic_mean"], 1.0, places=5)
+        self.assertEqual(h1["rank_ic_positive_ratio"], 1.0)
+        self.assertAlmostEqual(h1["monotonicity"], 1.0, places=5)
+        self.assertTrue(h1["is_monotonic"])
+        self.assertEqual(h1["monotonic_direction"], "ascending")
+        # G5 (stocks 9,10: rates 1.8%, 2.0%) - G1 (stocks 1,2: rates 0.2%, 0.4%) = +1.6% per day
+        self.assertAlmostEqual(h1["long_short"]["mean_return"], 0.016, places=4)
+        self.assertEqual(len(h1["ic_series"]), 20)
+        self.assertAlmostEqual(h1["ic_series"][-1]["cum_rank_ic"], 20.0, places=4)
+
+        # Reversal must have exact -1.0 Rank IC and descending monotonicity
+        rev = evaluate_factor(
+            self.data,
+            source="builtin",
+            key="reversal",
+            universe="csi300",
+            start=self.days[10],
+            end=self.days[29],
+            horizons=(1,),
+            groups=5,
+            params={"lookback": 5},
+        )
+        rh1 = rev["results"]["1"]
+        self.assertAlmostEqual(rh1["rank_ic_mean"], -1.0, places=5)
+        self.assertEqual(rh1["rank_ic_positive_ratio"], 0.0)
+        self.assertAlmostEqual(rh1["monotonicity"], -1.0, places=5)
+        self.assertTrue(rh1["is_monotonic"])
+        self.assertEqual(rh1["monotonic_direction"], "descending")
+        self.assertAlmostEqual(rh1["long_short"]["mean_return"], -0.016, places=4)
+
+    def test_missing_data_coverage_and_historical_membership(self):
+        # Make SH600001 suspended (NaN open & close) on days 15..19
+        close = np.fromfile(self.data / "features/sh600001/close.day.bin", dtype="<f4")[1:].astype(float)
+        open_px = np.fromfile(self.data / "features/sh600001/open.day.bin", dtype="<f4")[1:].astype(float)
+        close[15:20] = np.nan
+        open_px[15:20] = np.nan
+        self._write_field("SH600001", "close", close)
+        self._write_field("SH600001", "open", open_px)
+
+        # Restrict SH600010 membership to only days 0..14 (no survivorship bias after day 14)
+        lines = [f"{c}\t{self.days[0]}\t{self.days[-1]}" for c in self.codes[:-1]]
+        lines.append(f"SH600010\t{self.days[0]}\t{self.days[14]}")
+        (self.data / "instruments/csi300.txt").write_text("\n".join(lines) + "\n")
+
+        res = evaluate_factor(
+            self.data,
+            source="builtin",
+            key="momentum",
+            universe="csi300",
+            start=self.days[10],
+            end=self.days[24],
+            horizons=(1,),
+            groups=5,
+            params={"lookback": 3},
+        )
+        # Days 10..14 have 10 members (5*10=50); days 15..24 have 9 members (10*9=90) -> 140 constituent-days
+        self.assertEqual(res["coverage"]["total_constituent_days"], 140)
+        self.assertGreater(res["coverage"]["factor_missing_days"], 0)
+        self.assertLess(res["coverage"]["factor_valid_ratio"], 1.0)
+        h1 = res["results"]["1"]
+        self.assertGreater(h1["missing_count"], 0)
+        self.assertLess(h1["paired_valid_ratio"], 1.0)
+
+    def test_all_builtin_factors_and_strategy_signals(self):
+        # Add stock-specific oscillation and volume acceleration so low_volatility & volume_ratio vary cross-sectionally
+        t = np.arange(len(self.days), dtype=np.float64)
+        for k, code in enumerate(self.codes, 1):
+            rate = 0.002 * k
+            osc = 1.0 + 0.001 * k * np.sin(t * 1.3)
+            close = 10.0 * ((1.0 + rate) ** t) * osc
+            self._write_field(code, "close", close)
+            self._write_field(code, "high", close * (1.0 + 0.004 * k))
+            self._write_field(code, "low", close * (1.0 - 0.004 * k))
+            self._write_field(code, "volume", 1000.0 * ((1.0 + 0.01 * k) ** t))
+        cat = factor_catalog()
+        for key in cat["builtin"]:
+            params = {"lookback": 8}
+            res = evaluate_factor(
+                self.data,
+                source="builtin",
+                key=key,
+                universe="csi300",
+                start=self.days[10],
+                end=self.days[25],
+                horizons=(1, 5),
+                groups=5,
+                params=params,
+            )
+            self.assertEqual(res["factor"]["key"], key)
+            self.assertEqual(res["results"]["1"]["evaluated_days"], 16)
+
+        # Strategy signal evaluation (double_ma)
+        strat = evaluate_factor(
+            self.data,
+            source="strategy",
+            key="double_ma",
+            universe="csi300",
+            start=self.days[12],
+            end=self.days[25],
+            horizons=(1, 5),
+            groups=5,
+            params={"fast": 3, "slow": 6},
+        )
+        self.assertEqual(strat["factor"]["source"], "strategy")
+        self.assertEqual(strat["factor"]["key"], "double_ma")
+        self.assertGreater(strat["results"]["1"]["rank_ic_mean"], 0.9)
+
+    def test_cli_factor_command(self):
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            run_factor_cli(parse_args(["factor", "--list"]))
+        self.assertIn("momentum", buf.getvalue())
+        self.assertIn("double_ma", buf.getvalue())
+
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            run_factor_cli(parse_args([
+                "factor", "--factor", "momentum", "--universe", "csi300",
+                "--start", self.days[10], "--end", self.days[25],
+                "--horizons", "1,5", "--groups", "5", "--lookback", "5",
+                "--data", str(self.data), "--json",
+            ]))
+        parsed = json.loads(buf.getvalue())
+        self.assertEqual(parsed["factor"]["key"], "momentum")
+        self.assertAlmostEqual(parsed["results"]["1"]["rank_ic_mean"], 1.0, places=5)
+
+        out_file = self.data / "out.json"
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            run_factor_cli(parse_args([
+                "factor", "--strategy", "double_ma", "--universe", "csi300",
+                "--start", self.days[12], "--end", self.days[25],
+                "--horizons", "1", "--param", "fast=3", "--param", "slow=6",
+                "--data", str(self.data), "--json", str(out_file),
+            ]))
+        self.assertTrue(out_file.is_file())
+        self.assertIn("单因子检验", buf.getvalue())
+
+    def test_parse_horizons_validation(self):
+        self.assertEqual(parse_horizons("20, 1, 5, 5"), (1, 5, 20))
+        for bad in ("", "0", "61", "abc", [0], [1, 2, 3, 4, 5, 6, 7, 8, 9]):
+            with self.assertRaises(ValueError):
+                parse_horizons(bad)

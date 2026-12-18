@@ -157,3 +157,18 @@ uv run --locked quant-seed serve --public-host quant.example.com
 内存和磁盘以 MiB 计，设为 0 可单独关闭对应检查。启动时同时满足启动门槛和系统保留值。调度器读取 Linux 可用内存和 cgroup v2 剩余额度，约每半秒采样一次。瞬时峰值可能超过阈值。数学库线程数设为 1。
 
 长期运行可用 [systemd 用户服务示例](../scripts/quant-seed.service.example)。将两处目录改为实际路径，启用远程访问前按上述步骤配置域名与 Access。运行用户需要能读取本地行情并写入 `state/`、`runs/`。不要同时启动第二个服务。
+
+## 因子研究
+
+点击导航栏「因子研究」进入单因子截面检验页面，也可使用命令行 `quant-seed factor --list` 查看可用因子与策略。
+
+**口径与防未来数据**　所有检验与回测执行口径保持一致：T 日收盘计算因子分数，T+1 开盘买入，持有 N 个交易日后于 T+1+N 开盘按复权开盘价卖出（默认同时检验 1、5、10、20 日）。未来收益标签在 `research/labels.py` 独立生成，已有策略表达式在加载前经 Qlib 窗口检查拦截未来数据引用。
+
+**结果视图**　展示当前持有期的 Rank IC 均值、Rank ICIR、IC 胜率、多空收益差与有效样本覆盖率；点击「持有期衰减对比」表格的任意行可切换分组平均收益柱状图与累计 Rank IC 曲线。缺失、停牌或无效开盘价不会静默丢弃，页面会明确给出因子有效率、标签有效率及缺失股日数。
+
+命令行示例：
+
+```bash
+quant-seed factor --factor momentum --universe csi300 --start 2025-01-01 --end 2025-12-31
+quant-seed factor --strategy double_ma --param fast=5 --param slow=20 --start 2025-01-01 --end 2025-12-31 --json
+```
