@@ -37,6 +37,21 @@ def parse_args(argv=None):
     clean = commands.add_parser("clean", help="清理过期的历史回测", allow_abbrev=False)
     clean.add_argument("--dry-run", action="store_true", help="仅预览待删除目录和预计释放空间")
     clean.add_argument("--days", type=int, help="覆盖本次清理的保留天数，至少 1 天")
+    sig = commands.add_parser("signals", help="按最新或指定交易日生成每日选股与调仓信号", allow_abbrev=False)
+    sig.add_argument("--strategy", action="append", help="策略名（可重复传入，支持 name:weight 如 momentum:0.6）")
+    sig.add_argument("--config", type=Path, help="复用已有策略配置 JSON（与 --strategy 互斥）")
+    sig.add_argument("--case", help="使用 --config 时指定方案键名（默认取第一个方案）")
+    sig.add_argument("--universe", default="csi300", help="股票池（默认 csi300）")
+    sig.add_argument("--date", dest="signal_date", help="信号日期 YYYY-MM-DD（默认快照最新交易日）")
+    sig.add_argument("--topk", type=int, default=10, help="选股数量（默认 10）")
+    sig.add_argument("--cash", type=float, default=100_000.0, help="可用资金（元，默认 100000）")
+    sig.add_argument("--exposure", type=float, default=1.0, help="目标仓位比例（默认 1.0）")
+    sig.add_argument("--param", dest="params", action="append", default=[], metavar="KEY=VALUE",
+                     help="策略参数覆盖，可重复传入（如 --param lookback=20）")
+    sig.add_argument("--positions", help="当前持仓（JSON 文件路径，或内联如 SH600519:100,SZ000001:500）")
+    sig.add_argument("--data", type=Path, help="Qlib 数据快照目录")
+    sig.add_argument("--json", dest="json_out", help="输出完整 JSON（文件路径，或 - 打印到标准输出）")
+    sig.add_argument("--export-csv", type=Path, help="导出目标仓位或调仓单到 CSV 文件")
     run = commands.add_parser("backtest", help="按策略 JSON 运行历史回测", allow_abbrev=False)
     run.add_argument("--config", type=Path, required=True, help="策略配置文件")
     run.add_argument("--start", type=iso_date, help="开始日期 YYYY-MM-DD")
@@ -60,6 +75,15 @@ def parse_args(argv=None):
     if args.command == "serve":
         if not 1 <= args.port <= 65535 or (args.min_free_mb is not None and args.min_free_mb < 0):
             serve.error("端口或内存下限无效")
+        return args
+    if args.command == "signals":
+        if args.config and args.strategy:
+            sig.error("--config 与 --strategy 不能同时使用")
+        try:
+            if args.data is None:
+                args.data = snapshot.current()
+        except (ValueError, OSError) as exc:
+            sig.error(str(exc))
         return args
     if args.command == "clean":
         if args.days is not None and args.days < 1:
@@ -247,12 +271,166 @@ def run_experiment(args, *, progress=None, raw=None, run_id=None, name=None, bat
     return root
 
 
+
+def _parse_cli_params(items):
+    parsed = {}
+    for item in items:
+        if "=" not in item:
+            raise ValueError(f"--param 格式应为 key=value，实际为 {item!r}")
+        key, raw = item.split("=", 1)
+        key = key.strip()
+        val_str = raw.strip()
+        if val_str.lower() == "true":
+            val = True
+        elif val_str.lower() == "false":
+            val = False
+        else:
+            try:
+                val = int(val_str)
+            except ValueError:
+                try:
+                    val = float(val_str)
+                except ValueError:
+                    val = val_str
+        parsed[key] = val
+    return parsed
+
+
+def _parse_cli_strategies(items, params, topk):
+    if not items:
+        return None, None
+    if len(items) == 1 and ":" not in items[0]:
+        return items[0], None
+    specs = []
+    explicit_weights = []
+    for item in items:
+        if ":" in item:
+            name, w_str = item.split(":", 1)
+            try:
+                w = float(w_str)
+            except ValueError as exc:
+                raise ValueError(f"策略权重无效：{item}") from exc
+            specs.append({"name": name.strip(), "weight": w, "count": topk, "params": dict(params)})
+            explicit_weights.append(w)
+        else:
+            specs.append({"name": item.strip(), "weight": None, "count": topk, "params": dict(params)})
+    missing = [s for s in specs if s["weight"] is None]
+    if missing:
+        rem = 1.0 - sum(explicit_weights)
+        if rem <= 0:
+            raise ValueError("已指定策略权重之和已超过或等于 1")
+        each = rem / len(missing)
+        for s in missing:
+            s["weight"] = each
+    return None, specs
+
+
+def format_signals_text(res):
+    lines = []
+    snap_note = f"（由 {res['requested_date']} 对齐至最近交易日）" if res["date_snapped"] else ""
+    exec_note = "（顺延估算）" if res["execution_date_estimated"] else ""
+    strat_desc = " + ".join(
+        f"{s['name']}({int(round(s['weight'] * 100))}%)" if res["multi_strategy"] else s["name"]
+        for s in res["strategies"]
+    )
+    lines.append(f"=== Quant Seed 每日选股信号 ({res['snapshot']}) ===")
+    lines.append(f"策略：{strat_desc}  |  股票池：{res['universe_label']} ({res['universe']})")
+    lines.append(f"信号日期：{res['signal_date']}{snap_note}  |  计划执行日：{res['execution_date']}{exec_note}")
+    cov = res["coverage"]
+    lines.append(
+        f"样本覆盖：成分 {cov['universe_count']} 只，有效价 {cov['valid_price_count']} 只，"
+        f"有效打分 {cov['valid_score_count']} 只，缺价/停牌 {cov['missing_price_count']} 只"
+    )
+    sm = res["summary"]
+    lines.append(
+        f"资金概览：总预算 ¥{sm['total_budget']:,.2f}  |  预估投入 ¥{sm['estimated_invested']:,.2f}  |  "
+        f"预估费用 ¥{sm['estimated_fees']:,.2f}  |  预计剩余 ¥{sm['estimated_cash_left']:,.2f}  "
+        f"（可交易 {sm['tradable_count']}/{sm['selected_count']} 只）"
+    )
+    lines.append("")
+    lines.append("【目标仓位清单】")
+    lines.append(f"{'排名':>4}  {'代码':<10} {'参考价':>8} {'日涨跌':>8} {'目标权重':>8} {'建议股数':>8} {'预估金额':>11}  说明")
+    for row in res["targets"]:
+        chg = f"{row['daily_change'] * 100:+.2f}%" if row["daily_change"] is not None else "—"
+        lines.append(
+            f"{row['rank']:>4}  {row['instrument']:<10} {row['reference_price']:>8.2f} {chg:>8} "
+            f"{row['target_weight'] * 100:>7.2f}% {row['target_shares']:>8d} {row['estimated_value']:>11,.2f}  {row['note']}"
+        )
+    if res["rebalance_orders"]:
+        lines.append("")
+        lines.append("【调仓指令（先卖后买）】")
+        lines.append(f"{'方向':<4}  {'代码':<10} {'现有':>8} {'目标':>8} {'变动':>8} {'参考价':>8} {'预估金额':>11}  说明")
+        for o in res["rebalance_orders"]:
+            px = f"{o['reference_price']:.2f}" if o["reference_price"] is not None else "—"
+            lines.append(
+                f"{o['action']:<4}  {o['instrument']:<10} {o['current_shares']:>8d} {o['target_shares']:>8d} "
+                f"{o['delta_shares']:>+8d} {px:>8} {o['estimated_value']:>11,.2f}  {o['note']}"
+            )
+    runners_up = [c for c in res["candidates"] if not c["selected"]][:5]
+    if runners_up:
+        lines.append("")
+        lines.append("【候补前 5 名】")
+        for c in runners_up:
+            chg = f"{c['daily_change'] * 100:+.2f}%" if c["daily_change"] is not None else "—"
+            lines.append(
+                f"  #{c['rank']:<3} {c['instrument']:<10} 分数 {c['score']:+.4f}  参考价 {c['reference_price']:.2f}  日涨跌 {chg}  {c['status']}"
+            )
+    return "\n".join(lines)
+
+
+def run_signals(args):
+    from .data import manager
+    from .signals import export_signals_csv, generate_signals
+    from .web.jobs import engine_lock
+
+    params = _parse_cli_params(args.params)
+    single_strategy, specs = _parse_cli_strategies(args.strategy, params, args.topk)
+    positions_input = None
+    if args.positions:
+        p = Path(args.positions)
+        positions_input = p.read_text(encoding="utf-8") if p.is_file() else args.positions
+
+    with manager.lock("snapshot.lock", shared=True, wait=True), engine_lock():
+        result = generate_signals(
+            args.data,
+            universe=args.universe,
+            requested_date=args.signal_date,
+            topk=args.topk,
+            cash=args.cash,
+            exposure=args.exposure,
+            strategy=single_strategy,
+            params=params,
+            strategy_specs=specs,
+            config_path=args.config,
+            case_key=args.case,
+            positions=positions_input,
+        )
+
+    if args.export_csv:
+        saved = export_signals_csv(result, args.export_csv)
+        if args.json_out != "-":
+            print(f"CSV 已保存到 {saved.resolve()}")
+
+    if args.json_out == "-":
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    else:
+        if args.json_out:
+            out_path = Path(args.json_out)
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+            print(f"JSON 已保存到 {out_path.resolve()}")
+        print(format_signals_text(result))
+    return result
+
+
 def main():
     args = parse_args()
     try:
         if args.command == "serve":
             from .web.app import serve
             serve(args)
+        elif args.command == "signals":
+            run_signals(args)
         elif args.command == "clean":
             policy = load_retention()
             if args.days is not None:
@@ -263,5 +441,5 @@ def main():
             with engine_lock():
                 run_experiment(args)
     except (ValueError, OSError) as exc:
-        action = {"clean": "清理", "serve": "启动服务", "backtest": "回测"}[args.command]
+        action = {"clean": "清理", "serve": "启动服务", "backtest": "回测", "signals": "选股信号生成"}[args.command]
         raise SystemExit(f"{action}失败，{exc}") from exc

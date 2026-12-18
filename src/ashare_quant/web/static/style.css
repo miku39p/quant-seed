@@ -534,3 +534,19 @@ a.runDates{min-height:32px;color:var(--green)}
   #market>.row:first-child{grid-column:1/-1}
   .marketControls{align-self:center}
 }
+
+/* v0.8 daily signals */
+.sig-pos-box{margin-top:12px;padding:10px 14px;border:1px dashed var(--line);border-radius:10px;background:#fafcfb}
+.sig-pos-box summary{cursor:pointer;font-size:14px;font-weight:600;color:var(--green)}
+.sig-pos-box textarea{width:100%;margin-top:6px;border:1px solid #cedbd7;border-radius:8px;padding:8px 10px;font:14px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace}
+.table-wrap{overflow-x:auto;margin-top:10px;-webkit-overflow-scrolling:touch}
+.sig-table{width:100%;border-collapse:collapse;font-size:14px;white-space:nowrap}
+.sig-table th,.sig-table td{padding:9px 10px;border-bottom:1px solid var(--line);text-align:right}
+.sig-table th:nth-child(1),.sig-table td:nth-child(1),.sig-table th:nth-child(2),.sig-table td:nth-child(2),.sig-table th:last-child,.sig-table td:last-child{text-align:left}
+.sig-table th{color:var(--quiet);font-weight:600;font-size:13px}
+.sig-badge{display:inline-block;padding:2px 9px;border-radius:999px;font-size:12px;font-weight:650}
+.sig-badge.buy{background:#e6f6ee;color:var(--green)}
+.sig-badge.sell{background:#fdebe8;color:var(--up)}
+.sig-badge.hold{background:#eef1f1;color:#5c6e6c}
+.sig-badge.warn{background:#fff4db;color:#88420e}
+.sig-note-warn{color:#963819;font-size:13px;font-weight:550}

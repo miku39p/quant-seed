@@ -628,3 +628,56 @@ class WebTests(unittest.TestCase):
         self.assertEqual(self.request(f"/api/runs/{RUN}/mix60_40/delete", {"cases": list(cfg["cases"])})[0], 404)
         self.assertEqual(results.load(RUN)[1], cfg)
         self.assertTrue((folder / "metrics.json").exists())
+
+    def test_signals_catalog_and_generate_api(self):
+        from tests.test_signals import make_snapshot
+
+        make_snapshot(Path("."))
+        self.assertEqual(self.request("/static/signals.js")[0], 200)
+        status, body = self.request("/api/signals/catalog")
+        self.assertEqual(status, 200)
+        cat = json.loads(body)
+        self.assertIn("momentum", cat["models"])
+        self.assertEqual(cat["default_universe"], "csi300")
+        self.assertIsNotNone(cat["signal_date"])
+        self.assertIsNotNone(cat["execution_date"])
+
+        # Valid single-strategy run
+        status, body = self.request(
+            "/api/signals/generate",
+            {"strategy": "momentum", "params": {"lookback": 3}, "universe": "csi300", "topk": 3, "cash": 50000},
+        )
+        self.assertEqual(status, 200, body.decode("utf-8", "ignore"))
+        res = json.loads(body)
+        self.assertEqual(len(res["targets"]), 3)
+        self.assertEqual(res["universe"], "csi300")
+
+        # Multi-strategy + positions rebalance
+        status, body = self.request(
+            "/api/signals/generate",
+            {
+                "strategies": [
+                    {"name": "momentum", "weight": 0.5, "count": 2, "params": {"lookback": 3}},
+                    {"name": "reversal", "weight": 0.5, "count": 2, "params": {"lookback": 3}},
+                ],
+                "universe": "csi300",
+                "topk": 2,
+                "cash": 20000,
+                "positions": "SZ000001 100",
+            },
+        )
+        self.assertEqual(status, 200, body.decode("utf-8", "ignore"))
+        res2 = json.loads(body)
+        self.assertTrue(res2["multi_strategy"])
+        self.assertTrue(any(o["action"] == "卖出" and o["instrument"] == "SZ000001" for o in res2["rebalance_orders"]))
+
+        # Unknown key rejected (400)
+        status, _ = self.request("/api/signals/generate", {"strategy": "momentum", "bogus": 1})
+        self.assertEqual(status, 400)
+
+        # Cross-origin rejected (403)
+        status, _ = asyncio.run(
+            http(self.app, "/api/signals/generate", {"strategy": "momentum"}, origin="http://evil.example")
+        )
+        self.assertEqual(status, 403)
+

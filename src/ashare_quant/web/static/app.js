@@ -1300,6 +1300,7 @@ async function navigate(){
     },5000);
     dispose=()=>clearInterval(timer);
   }
+  if(route==='signals')return signalsPage();
   if(route==='new'&&!id)return buildForm();
   if(route==='retry'){
     const p=await api('jobs/'+encodeURIComponent(id)+'/options');
