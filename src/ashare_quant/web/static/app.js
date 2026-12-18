@@ -12,7 +12,7 @@ const labels = {success:'已完成',running:'运行中',incomplete:'未完成',q
 const pill = s => `<span class="pill ${esc(s)}">${labels[s] || '未知状态'}</span>`;
 const fmt = t => new Date(t).toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false});
 const created = id => fmt(id.replace(/^backtest-(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)\d+Z$/,'$1-$2-$3T$4:$5:$6Z'));
-const selected = new Set();
+const selected=new Set();
 let opts, runs=[], jobs=[], dispose, route='', version=0, active=false;
 function accounts(r){
   if(r.batch)return [];
@@ -212,13 +212,12 @@ function caseOptions(b){
     action.disabled=true;
     try{
       await api('runs/'+row.dataset.id+'/delete',{cases:r.cases.map(c=>c.key)});
-      selected.delete(row.dataset.id);
       dialog.close();
       if($('search')){
-        runs=await api('runs');
-        if(!$('search'))return;
+        const search=$('search'), updated=await api('runs');
+        if(!search.isConnected)return;
+        setRuns(updated);
         $('search').oninput();
-        $('picked').textContent='对比已选 ('+selected.size+')';
       }else await navigate();
     }catch(error){
       if(dialog.open){$('deleteError').textContent=error.message;action.disabled=false;}
@@ -228,9 +227,25 @@ function caseOptions(b){
   reveal(row,false);
   dialog.showModal();
 }
-function pickLink(){
-  return `<a class="btn" href="#compare" id="picked">对比已选 (${selected.size})</a>`;
+function setRuns(data){
+  runs=data;
+  // A deleted multi-period case can have several selected accounts.
+  for(const id of selected)if(!find(id))selected.delete(id);
+  updatePicks();
 }
+function updatePicks(){
+  const n=selected.size;
+  $('pickBar').hidden=!n||!['home','history','run','periods'].includes(route);
+  $('picked').textContent=n===1?'已选 1 个，再选 1 个':`已选 ${n} / ${opts.max_cases} 个`;
+  $('comparePicks').disabled=n<2;
+}
+$('comparePicks').onclick=()=>location.hash='compare';
+$('clearPicks').onclick=()=>{
+  selected.clear();
+  for(const box of page.querySelectorAll('[data-pick]'))box.checked=false;
+  notice();
+  updatePicks();
+};
 function historyCards(list=runs){
   return list.length?`<div class="deck">${list.map(card).join('')}</div>`:'<div class="empty">没有匹配的回测</div>';
 }
@@ -268,7 +283,7 @@ function periodSummary(r){
         `<div class="runHeader">${heading}</div>`}${items}</section>`;
     });
   }
-  page.innerHTML=`<div class="row"><h1>多区间回测</h1>${pickLink()}</div>
+  page.innerHTML=`<h1>多区间回测</h1>
     <section class="windowInfo"><div class="row"><h2>${esc(runTitle(r))}</h2>${pill(r.status)}</div>
       <p>${windows.length} 个区间 · ${r.cases.length} 个方案 · 每户初始资金 ${num(r.options.cash)} 元</p>
       <p>点日期查看该段，点方案名进入账户。</p>
@@ -434,13 +449,14 @@ function periodComparison(r,period){
   return result;
 }
 function compare(){
-  const list=[...selected].map(find).filter(Boolean);
+  if(selected.size<2)return location.replace('#history');
+  const list=[...selected].map(find);
   page.innerHTML=`<div class="row"><h1>方案对比</h1><a href="#history">选择历史方案 →</a></div>
-    <p>从历史回测中勾选 2 至 9 个方案。仅叠加交易日和基准行情一致的曲线。</p>
+    <p>仅叠加交易日和基准行情一致的曲线。移出对比不会删除回测。</p>
     <section>${list.map((c,i)=>`<div class="row"><div>${link(c,(i+1)+' · '+esc(accountName(c)))}
       <p>${accountRange(c)} · ${created(c.run.id)} 创建</p></div>
-      <button class="subtle" data-remove="${c.id}">移除</button></div>`).join('')||'<p>还没有选中方案。</p>'}</section>`;
-  if(list.length>=2)return comparisonResults(list);
+      <button class="subtle" data-remove="${c.id}">移出对比</button></div>`).join('')}</section>`;
+  return comparisonResults(list);
 }
 function comparisonResults(list,picker=''){
   const fields=[['初始资金','cash'],['行情快照','snapshot'],['交易规则','ruleset'],['版本','quant_seed'],
@@ -580,7 +596,13 @@ function totals(){
     strategies:[...el.querySelectorAll('[name=model]')].map(select=>({name:select.value}))
   }));
   $('runName').placeholder=defaultRunName(configs)+($('batchOn').checked?' · 参数测试':'');
-  document.querySelectorAll('.case').forEach(el=>{
+  const addCase=$('form').querySelector('[data-edit=addCase]');
+  addCase.disabled=configs.length>=opts.max_cases;
+  addCase.textContent=addCase.disabled?`已达 ${opts.max_cases} 个方案上限`:'＋ 添加对比方案';
+  document.querySelectorAll('.case').forEach((el,i)=>{
+    const addSignal=el.querySelector('[data-edit=addSignal]');
+    addSignal.disabled=configs[i].strategies.length>=opts.max_strategies;
+    addSignal.textContent=addSignal.disabled?`已达 ${opts.max_strategies} 个策略上限`:'＋ 添加策略';
     const sum=[...el.querySelectorAll('[name=weight]')].reduce((s,i)=>s+Number(i.value),0);
     const label=el.querySelector('.sum');
     label.textContent='权重合计 '+(sum*100).toFixed(2)+'%';
@@ -670,6 +692,20 @@ function buildForm(r){
     page.innerHTML=`<section id="noModels">请先在 <a href="#data">数据管理</a> 下载行情，并确认服务器上已有策略。${esc(opts.warnings?.join(' '))}</section>`;
     return;
   }
+  if(r?.cases.length>opts.max_cases){
+    page.innerHTML=`<h1>选择要复用的方案</h1><section>
+      <p>原回测有 ${r.cases.length} 个方案，每次可选 1 至 ${opts.max_cases} 个。原记录会保留。</p>
+      ${r.cases.map(c=>`<label class="check"><input type="checkbox">${esc(c.key)}</label>`).join('')}
+      <button class="primary" id="reuseCases" disabled>继续新建回测</button></section>`;
+    const boxes=[...page.querySelectorAll('input')], next=$('reuseCases');
+    for(const box of boxes)box.onchange=()=>{
+      const count=boxes.filter(b=>b.checked).length;
+      next.disabled=!count;
+      for(const b of boxes)b.disabled=!b.checked&&count>=opts.max_cases;
+    };
+    next.onclick=()=>buildForm({...r,cases:r.cases.filter((_,i)=>boxes[i].checked)});
+    return;
+  }
   const o=r?.options??{};
   const yearStart=opts.last.slice(0,4)+'-01-01';
   const periods=o.periods??[{start:o.start??(opts.first>yearStart?opts.first:yearStart),end:o.end??opts.last}];
@@ -685,7 +721,7 @@ function buildForm(r){
     <div id="periods">${periods.map(p=>periodRow(p.start,p.end)).join('')}</div>
     <button type="button" class="subtle" data-edit="addPeriod">＋ 添加区间</button>
     <p id="periodPreview" aria-live="polite"></p>
-    <p>各方案独立运行。同一方案内的策略合并到一个账户，权重合计需为 100%。</p>
+    <p>每次最多 ${opts.max_cases} 个方案，各自独立运行。每个方案最多 ${opts.max_strategies} 个策略，权重合计需为 100%。</p>
     ${r?'<p>使用当前行情快照与交易规则。</p>':''}</section>
     <div id="cases"></div><div class="tools title">${button('addCase','＋ 添加对比方案')}</div>
     <section class="batchPanel"><label class="check"><input type="checkbox" id="batchOn" ${o.batch?'checked':''}>批量测试参数</label>
@@ -754,7 +790,6 @@ function edit(b){
       break;
     case 'splitYears':splitYears();break;
     case 'addCase':{
-      if(group.length>=9)throw Error('一次最多 9 个方案');
       let i=group.length+1;
       while([...document.getElementsByName('key')].some(n=>n.value==='case'+i))i++;
       $('cases').insertAdjacentHTML('beforeend',portfolio('case'+i,initialCase()));
@@ -764,7 +799,6 @@ function edit(b){
       if(group.length===1)throw Error('至少保留一个方案');
       el.remove();break;
     case 'addSignal':{
-      if(el.querySelectorAll('.signal').length>=8)throw Error('每个方案最多 8 个策略');
       el.querySelector('.signals').insertAdjacentHTML('beforeend',signal({name:defaultModel(),weight:0,count:10}));
       break;
     }
@@ -1164,9 +1198,11 @@ async function navigate(){
   dispose?.(); dispose=null;
   for(const modal of document.querySelectorAll('dialog[open]'))modal.close();
   notice();window.scrollTo(0,0);
-  const [name,id,key]=location.hash.slice(1).split('/');
+  const [name,id,key,group]=location.hash.slice(1).split('/');
   route=name||'home';
-  for(const a of document.querySelectorAll('nav a'))a.classList.toggle('active',a.hash==='#'+route);
+  $('pickBar').hidden=true;
+  const tab=['compare','run','periods'].includes(route)?'history':route;
+  for(const a of document.querySelectorAll('nav a'))a.classList.toggle('active',a.hash==='#'+tab);
   page.innerHTML='正在加载…';
   if(['data','new','retry','split'].includes(route)){
     const next=await api('options');
@@ -1189,12 +1225,12 @@ async function navigate(){
   }
   const data=await api('runs');
   if(current!==version)return;
-  runs=data;
+  setRuns(data);
   if(route==='data')return qualityPage(id&&key?id+'/'+key:null);
   if(route==='split'){
     const c=find(id+'/'+key);
     if(!c||c.config.strategies.length<2)throw Error('找不到组合方案，请重新选择');
-    return independentForm(c);
+    return independentForm(c,Number(group||1));
   }
   if(route==='new'){
     const src=runs.find(r=>r.id===id);
@@ -1223,7 +1259,6 @@ async function navigate(){
     return;
   }
   if(route==='case'&&!find(id+'/'+key)){page.innerHTML='<section>该方案不可用或已被清理。<a href="#history">返回历史</a></section>';return;}
-  for(const k of selected)if(!find(k))selected.delete(k);
   if(route==='case'&&find(id+'/'+key))return detail(find(id+'/'+key));
   if(route==='compare')return compare();
   if(route==='jobs'){
@@ -1232,8 +1267,8 @@ async function navigate(){
   }
   if(route==='history'||route==='run'){
     const list=()=>route==='run'?runs.filter(r=>r.id===id):runs;
-    page.innerHTML=`<div class="row"><h1>历史回测</h1>${pickLink()}</div>
-    <p class="historyHint">点方案查看每日持仓和交易，勾选 2 至 9 个方案对比。<br>左滑或点「•••」可删除方案。</p>
+    page.innerHTML=`<h1>历史回测</h1>
+    <p class="historyHint">点方案看明细，勾选 2 至 ${opts.max_cases} 个对比，左滑删除。</p>
     <div class="tools filters"><input class="search" type="search" id="search" placeholder="搜索名称、备注、方案、基准或日期" aria-label="筛选回测">
     <label class="check"><input type="checkbox" id="favorites">只看收藏</label>
     <button class="subtle" id="reindex" title="重新读取本地回测记录">刷新记录</button></div>
@@ -1259,7 +1294,7 @@ async function navigate(){
     list.sort((a,b)=>(b.metrics.actual_end||'').localeCompare(a.metrics.actual_end||''))[0];
   page.innerHTML=`<div id="queue">${jobList(false)}</div>`+
     (c?hero(c)+chart(periodPicker(c)):runs[0]?.batch?'':'<section class="empty"><h2>开始第一次回测</h2><p>设置策略和时间区间，即可生成一份报告。</p></section>')+
-    `<div class="row title"><h2>最近回测</h2><div class="tools">${pickLink()}<a href="#history">全部 →</a></div></div>`+
+    `<div class="row title"><h2>最近回测</h2><a href="#history">全部 →</a></div>`+
     historyCards(runs.slice(0,2));
   if(c)return homeChart(c,list);
 }
@@ -1293,7 +1328,7 @@ async function refresh(){
       const current=version;
       const updated=await api('runs');
       if(current===version){
-        runs=updated;
+        setRuns(updated);
         $('search').oninput();
       }
     }
@@ -1309,9 +1344,10 @@ async function refresh(){
 page.addEventListener('change',e=>{
   const id=e.target.dataset.pick;
   if(!id)return;
-  if(e.target.checked&&selected.size>=9){e.target.checked=false;notice('最多同时比较 9 个方案');return;}
+  if(e.target.checked&&selected.size>=opts.max_cases){e.target.checked=false;notice(`最多同时比较 ${opts.max_cases} 个方案`);return;}
+  notice();
   if(e.target.checked)selected.add(id);else selected.delete(id);
-  $('picked').textContent=`对比已选 (${selected.size})`;
+  updatePicks();
 });
 page.addEventListener('click',async e=>{
   const b=e.target.closest('button');
@@ -1329,7 +1365,12 @@ page.addEventListener('click',async e=>{
   if(d.retry){
     b.disabled=true;
     try{
-      await enqueue(await api('jobs/'+d.retry+'/options'),b);
+      const payload=await api('jobs/'+d.retry+'/options');
+      if(Object.keys(payload.config.cases).length>opts.max_cases){
+        location.hash='retry/'+d.retry;
+        return;
+      }
+      await enqueue(payload,b);
       await poll(true);
     }finally{b.disabled=false;}
   }

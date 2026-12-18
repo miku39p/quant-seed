@@ -24,12 +24,15 @@ from .resources import load_resources
 
 STATIC = Path(__file__).parent / "static"
 MAX_BODY = 65536
+MAX_CASES = 6
+MAX_STRATEGIES = 8
 
 
 def inputs(data):
     calendar = data / "calendars/day.txt"
     days = calendar.read_text().split() if calendar.is_file() else []
-    return dict(max_batch_accounts=MAX_ACCOUNTS, **catalog(), universes=UNIVERSES, trading=trading_options({}),
+    return dict(max_cases=MAX_CASES, max_strategies=MAX_STRATEGIES, max_batch_accounts=MAX_ACCOUNTS,
+                **catalog(), universes=UNIVERSES, trading=trading_options({}),
                 benchmarks=BENCHMARKS, default_benchmark=DEFAULT_BENCHMARK,
                 first=days[0] if days else None, last=days[-1] if days else None, snapshot=data.resolve().name)
 
@@ -52,8 +55,10 @@ def validate(body, data):
     if not isinstance(costs, dict) or costs.keys() - TRADING_DEFAULTS.keys() or None in costs.values():
         raise ValueError("交易设置无效")
     config, cases = parse_config(json.dumps(body["config"], allow_nan=False))
-    if len(cases) > 9 or any(len(c.signals) > 8 for c in cases.values()):
-        raise ValueError("网页每次最多 9 个方案，每个方案最多 8 个策略")
+    if len(cases) > MAX_CASES:
+        raise ValueError(f"每次回测最多 {MAX_CASES} 个方案，请分次提交")
+    if any(len(c.signals) > MAX_STRATEGIES for c in cases.values()):
+        raise ValueError(f"每个方案最多 {MAX_STRATEGIES} 个策略")
     if "batch" in body:
         expand_grid(config, cases, body["batch"], periods)
     benchmark = benchmark_code(body.get("benchmark", DEFAULT_BENCHMARK))

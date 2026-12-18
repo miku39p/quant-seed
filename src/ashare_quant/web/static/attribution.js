@@ -12,16 +12,28 @@ function independentCases(c){
   }))];
 }
 
-function independentForm(c){
+function independentGroups(c){
+  const [combined,...solos]=independentCases(c), size=opts.max_cases-1;
+  const groups=[];
+  for(let offset=0;offset<solos.length;offset+=size){
+    const items=solos.slice(offset,offset+size);
+    const range=items.length===1?offset+1:`${offset+1}～${offset+items.length}`;
+    groups.push({cases:[combined,...items],label:solos.length>size?`组合与第 ${range} 个策略`:''});
+  }
+  return groups;
+}
+
+function independentForm(c,number){
+  const group=independentGroups(c)[number-1];
+  if(!group)return location.replace('#case/'+c.id);
   const o=c.run.options, dates=c.period?c.metrics:o;
   const options={...o,periods:null,start:dates.start,end:dates.end};
-  buildForm({retryName:'组合与单策略对比 · '+c.key,options,cases:independentCases(c)});
+  buildForm({retryName:(group.label||'组合与单策略对比')+' · '+c.key,options,cases:group.cases});
   $('form')?.insertAdjacentHTML('afterbegin',
     '<p class="hint">combined 为原组合。solo_1、solo_2 等按原策略顺序各自使用全部初始资金。确认参数后点击「开始回测」。</p>');
 }
 
-function independentResults(c){
-  const expected=independentCases(c);
+function independentResults(c,expected){
   const same=(a,b)=>Object.keys(a).length===Object.keys(b).length&&Object.keys(a).every(k=>a[k]===b[k]);
   const match=(a,b)=>same(a.portfolio,b.portfolio)&&a.strategies.length===b.strategies.length&&
     a.strategies.every((s,i)=>{
@@ -41,16 +53,25 @@ function independentResults(c){
 }
 
 function comparisonPanel(c){
-  const list=independentResults(c);
-  const title=i=>i?signalName(c.config.strategies[i-1],i-1):'组合';
+  const groups=independentGroups(c);
+  function groupPanel({cases,label},index){
+    const list=independentResults(c,cases);
+    const title=key=>{
+      if(key==='combined')return '组合';
+      const i=Number(key.slice(5))-1;
+      return signalName(c.config.strategies[i],i);
+    };
+    return `${label?`<h3 class="title">${label}</h3>`:''}
+      ${list.length?`<p>同参数对比回测 · ${created(list[0].run.id)} 创建 · ${accountRange(list[0])}</p>
+        <div class="soloRow"><small>账户</small><small>累计净收益</small><small>最大回撤</small></div>
+        ${list.map(a=>`<div class="soloRow">${link(a,esc(title(a.key)))}${colored(a.metrics.net_return)}<span>${pct(a.metrics.max_drawdown)}</span></div>`).join('')}
+        <a href="${reportURL(list[0].run)}">查看净值与回撤对比 ↗</a>`:'<p>暂无对应的独立回测。</p>'}
+      <div class="tools"><a class="btn" href="#split/${c.id}/${index+1}">${list.length?'重新配置对比':'生成独立对比方案'} →</a></div>`;
+  }
   return `<div class="list"><h3>组合与单策略对比</h3>
     <p>各账户使用相同的初始资金、仓位和交易成本，单策略权重设为 100%。独立收益和组合内的收益贡献口径不同。</p>
-    ${list.length?`<p>同参数对比回测 · ${created(list[0].run.id)} 创建 · ${accountRange(list[0])}</p>
-      <div class="soloRow"><small>账户</small><small>累计净收益</small><small>最大回撤</small></div>
-      ${list.map((a,i)=>`<div class="soloRow">${link(a,esc(title(i)))}${colored(a.metrics.net_return)}<span>${pct(a.metrics.max_drawdown)}</span></div>`).join('')}
-      <a href="${reportURL(list[0].run)}">查看净值与回撤对比 ↗</a>`:
-      '<p>暂无对应的独立回测。可生成组合和各单策略的对比方案，使用当前行情和策略代码，提交后保存为一条新回测。</p>'}
-    <div class="tools"><a class="btn" href="#split/${c.id}">${list.length?'重新配置对比':'生成独立对比方案'} →</a></div></div>`;
+    ${groups.length>1?'<p>每组都保留完整原组合，请分组提交回测。</p>':''}
+    ${groups.map(groupPanel).join('')}</div>`;
 }
 
 function showAttribution(c,data,box){

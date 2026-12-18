@@ -258,7 +258,7 @@ function batchResults(r,groups){
     panel.addEventListener('change',e=>{
       const el=e.target,key=el.dataset.group;
       if(!key)return;
-      if(el.checked&&chosen.size>=6){el.checked=false;notice('最多同时比较 6 组');return;}
+      if(el.checked&&chosen.size>=opts.max_cases){el.checked=false;notice(`最多同时比较 ${opts.max_cases} 组`);return;}
       if(el.checked)chosen.add(key);else chosen.delete(key);
       $('batchCompare').textContent='对比 ('+chosen.size+')';
       if(view==='compare')renderCompare();

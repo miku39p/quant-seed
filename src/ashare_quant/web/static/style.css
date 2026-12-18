@@ -179,6 +179,9 @@ input,select,textarea{min-width:0;max-width:100%;font-size:16px}
 input[type=search]{-webkit-appearance:none;appearance:none}
 #legend label{flex-wrap:wrap}
 .historyHint{line-height:1.7}
+#pickBar{position:sticky;bottom:calc(10px + env(safe-area-inset-bottom));z-index:2;display:flex;align-items:center;gap:10px;max-width:540px;padding:8px 10px 8px 14px;margin-bottom:20px;background:white;border:1px solid var(--line);border-radius:14px;box-shadow:0 4px 20px #113b3521}
+#picked{flex:1;font-size:14px;font-weight:600;color:var(--green)}
+#pickBar button{min-height:42px}
 .filters{margin-top:16px}
 .filters .search{flex:1 1 280px}
 .deck{row-gap:0}

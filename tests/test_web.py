@@ -137,13 +137,27 @@ class WebTests(unittest.TestCase):
         self.assertEqual(self.request(f"/api/jobs/{key}/cancel", {})[0], 409)
         self.assertEqual(jobs.recent()[0]["status"], "cancelled")
 
-    def test_attribution_and_nine_way_comparison(self):
+    def test_six_cases_with_eight_strategies_each(self):
+        options = json.loads(self.request("/api/options")[1])
+        self.assertEqual((options["max_cases"], options["max_strategies"]), (6, 8))
         run = self.payload["config"]["cases"]["mix60_40"]
-        cases = {f"item{i}": run for i in range(9)}
+        signal = run["strategies"][0]
+        run["strategies"] = [dict(signal, weight=1/8, params={"lookback": 10+i}) for i in range(8)]
+        cases = {f"item{i}": run for i in range(6)}
         body = self.payload | {"config": {"version": 1, "cases": cases}}
         self.assertEqual(self.request("/api/jobs", body)[0], 202)
         cases["extra"] = run
-        self.assertEqual(self.request("/api/jobs", body)[0], 400)
+        status, error = self.request("/api/jobs", body)
+        self.assertEqual(status, 400)
+        self.assertIn("6 个方案", json.loads(error)["error"])
+        del cases["extra"]
+        cases["item5"] = dict(run, strategies=[dict(signal, weight=1/9)] * 9)
+        status, error = self.request("/api/jobs", body)
+        self.assertEqual(status, 400)
+        self.assertIn("8 个策略", json.loads(error)["error"])
+        self.assertEqual(len(jobs.recent()), 1)
+
+    def test_attribution_routes(self):
         self.assertEqual(self.request("/static/attribution.js")[0], 200)
         self.assertEqual(self.request("/api/runs/bad/combined/attribution")[0], 404)
 
