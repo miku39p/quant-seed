@@ -68,7 +68,7 @@ def validate(root, previous, version):
     days = calendar(root)
     if days[-1] != version:
         raise ValueError("交易日历末日与发布版本不符")
-    if (previous / "calendars/day.txt").exists():
+    if previous is not None and (previous / "calendars/day.txt").exists():
         old = calendar(previous)
         if len(old) >= len(days) or days[:len(old)] != old:
             raise ValueError("新交易日历没有延续当前快照，请核对历史日期")

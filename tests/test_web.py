@@ -181,6 +181,30 @@ class WebTests(unittest.TestCase):
         write_json(root / "config.json", config)
         write_json(root / "manifest.json", dict(status="success", cases={"mix60_40": {"status": "success"}}))
         self.assertEqual(self.request(f"/api/runs/{RUN}/benchmark?code=SH000300")[0], 200)
+        original.rename(original.with_name("removed"))
+        for url in (f"/api/runs/{RUN}/benchmark?code=SH000300", f"/api/runs/{RUN}/mix60_40/audit"):
+            status, body = self.request(url)
+            self.assertEqual(status, 400)
+            self.assertIn("原行情快照", json.loads(body)["error"])
+
+    def test_market_update_and_backtests_exclude_each_other(self):
+        from ashare_quant.data import manager, snapshot
+
+        self.app = create_app(parse_args(["serve"]))
+        original = snapshot.current()
+        original.mkdir(parents=True)
+        Path("calendars").rename(original / "calendars")
+        Path("features").rename(original / "features")
+        with manager.lock("ready.lock"):
+            for action in ("update", "cleanup"):
+                status, data = self.request("/api/jobs", self.payload)
+                self.assertEqual(status, 202)
+                self.assertEqual(self.request("/api/market", dict(action=action))[0], 409)
+                self.assertFalse(manager.REQUEST.exists())
+                jobs.cancel(json.loads(data)["id"])
+                self.assertEqual(self.request("/api/market", dict(action=action))[0], 202)
+                self.assertEqual(self.request("/api/jobs", self.payload)[0], 409)
+                manager.REQUEST.unlink()
 
     def test_quality_checks_are_read_only_and_serialized(self):
         query = dict(universe="csi300", start="2025-01-02", end="2025-01-03")

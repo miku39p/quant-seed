@@ -51,6 +51,7 @@ def metadata(blob):
 class MarketTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(chdir(self.enterContext(tempfile.TemporaryDirectory())))
+        jobs.initialize()
         self.old = snapshot.current()
         (self.old / "calendars").mkdir(parents=True)
         (self.old / "calendars/day.txt").write_text(OLD)
@@ -77,7 +78,8 @@ class MarketTests(unittest.TestCase):
         self.assertEqual(self.job()["state"], "success")
         active = snapshot.current()
         self.assertEqual(active.name, NEW)
-        self.assertEqual(manager.status()["versions"], [NEW, OLD])
+        self.assertEqual(manager.status()["versions"], [NEW])
+        self.assertFalse(self.old.exists())
         self.assertEqual(manager.read(active / "source.json"), manager.read(snapshot.ROOT / "current.json"))
         self.assertEqual(snapshot.for_run(None, dict(snapshot=OLD)), self.old)
         self.assertEqual(snapshot.for_run(None, dict(snapshot="../etc")), active)
@@ -101,6 +103,76 @@ class MarketTests(unittest.TestCase):
             github.ReleaseRedirect().redirect_request(None, None, None, None, None, "https://example.com/")
         self.fetch.assert_not_called()
 
+    def test_publish_failure_keeps_original(self):
+        save = manager.save
+
+        def fail_pointer(path, info):
+            if path == snapshot.ROOT / "current.json":
+                raise OSError("disk full")
+            save(path, info)
+
+        with patch.object(manager, "save", side_effect=fail_pointer):
+            self.assertEqual(self.job()["state"], "failed")
+        self.assertEqual(snapshot.current(), self.old)
+        self.assertEqual((self.old / "calendars/day.txt").read_text(), OLD)
+        self.assertFalse((snapshot.ROOT / NEW).exists())
+
+    def test_only_remove_managed_versions_after_activation(self):
+        def prior(name, source):
+            root = snapshot.ROOT / name
+            root.mkdir()
+            manager.save(root / "source.json", dict(version=name, source=source))
+            return root
+
+        managed = prior("2026-12-10", "github")
+        custom = prior("2026-12-11", "other")
+        newer = prior("2026-12-18", "github")
+        extra = prior("2026-12-12", "github")
+        (extra / "notes.txt").write_text("keep")
+        link = snapshot.ROOT / "2026-12-13"
+        link.symlink_to(newer.resolve(), target_is_directory=True)
+        self.job("check")
+        self.assertTrue(managed.is_dir())
+        self.assertTrue(self.old.is_dir())
+        self.assertEqual(self.job()["state"], "success")
+        self.assertFalse(managed.exists())
+        self.assertFalse(self.old.exists())
+        self.assertTrue(link.is_symlink())
+        self.assertTrue(custom.is_dir())
+        self.assertTrue(newer.is_dir())
+        self.assertTrue((extra / "notes.txt").is_file())
+        self.assertFalse(manager.status()["pending_cleanup"])
+
+    def test_cleanup_failure_retries_without_download(self):
+        with patch.object(manager, "retire_old", side_effect=OSError("busy")):
+            task = self.job()
+        self.assertIn("清理未完成", task["stage"])
+        self.assertEqual(task["state"], "success")
+        self.assertTrue(manager.status()["pending_cleanup"])
+        self.assertEqual(snapshot.current().name, NEW)
+        self.assertTrue(self.old.exists())
+        self.assertEqual(self.job("cleanup")["state"], "success")
+        self.assertFalse(manager.status()["pending_cleanup"])
+        self.assertFalse(self.old.exists())
+        self.assertEqual(self.fetch.call_count, 2)
+
+    def test_interrupted_removal_retries_only_after_validation(self):
+        with patch.object(manager, "retire_old", side_effect=OSError("busy")):
+            self.job()
+        close = snapshot.current() / "features/sh000300/close.day.bin"
+        raw = close.read_bytes()
+        close.write_bytes(b"")
+        self.assertEqual(self.job("cleanup")["state"], "failed")
+        self.assertTrue(self.old.exists())
+        close.write_bytes(raw)
+        with patch.object(manager.shutil, "rmtree", side_effect=OSError("busy")):
+            with self.assertRaises(OSError):
+                manager.retire_old()
+        self.assertTrue(manager.status()["pending_cleanup"])
+        self.assertEqual(self.job("cleanup")["state"], "success")
+        self.assertFalse(manager.status()["pending_cleanup"])
+        self.assertTrue(close.is_file())
+
     def test_failures_preserve_previous_then_retry(self):
         with jobs.engine_lock():
             self.assertEqual(self.job()["state"], "failed")
@@ -115,7 +187,7 @@ class MarketTests(unittest.TestCase):
         self.blob = archive()
         self.doc = metadata(self.blob)
         self.assertEqual(self.job()["state"], "success")
-        self.assertEqual((self.old / "calendars/day.txt").read_text(), OLD)
+        self.assertFalse(self.old.exists())
 
     def test_forbid_traversal_and_links(self):
         link = tarfile.TarInfo("qlib_bin/instruments/linked.txt")

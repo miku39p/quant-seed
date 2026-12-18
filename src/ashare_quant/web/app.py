@@ -102,9 +102,17 @@ def create_app(args):
         with jobs.engine_lock(), archive_lock():
             from .audit import audit
             try:
-                return JSONResponse(audit(archived(request.path_params["run_id"]), **request.path_params))
+                data = archived(request.path_params["run_id"])
+                if not (data / "calendars/day.txt").is_file():
+                    raise ValueError("原行情快照已清理或不可用，无法核对。仍可查看归档结果。")
+                return JSONResponse(audit(data, **request.path_params))
             except (KeyError, IndexError, ZeroDivisionError) as exc:
                 raise ValueError("回测归档或行情记录不完整，无法核对") from exc
+
+    def enqueue(body, token):
+        with manager.backtest_submission():
+            payload = validate(body, active(body))
+            return jobs.submit(payload, policy.max_queued_jobs, token)
 
     async def submit(request):
         raw = bytearray()
@@ -130,9 +138,7 @@ def create_app(args):
         if "run_id" in request.path_params:
             updated = await run_in_threadpool(results.annotate, request.path_params["run_id"], body)
             return JSONResponse(updated)
-        payload = await run_in_threadpool(validate, body, active(body))
-        key = await run_in_threadpool(jobs.submit, payload, policy.max_queued_jobs,
-                                      request.headers.get("idempotency-key"))
+        key = await run_in_threadpool(enqueue, body, request.headers.get("idempotency-key"))
         return JSONResponse(dict(id=key), 202)
 
     def cancel(request):
@@ -149,6 +155,7 @@ def create_app(args):
     def series(request):
         return JSONResponse(results.series(**request.path_params, daily=request.query_params.get("daily") == "1"))
 
+    @manager.lock("snapshot.lock", shared=True, wait=True)
     def benchmark(request):
         query = request.query_params
         curve = int(query["period"]) if "period" in query else None
@@ -156,6 +163,7 @@ def create_app(args):
         return JSONResponse(results.benchmark_view(snapshot.for_run(args.data, config), config,
                                                    query.get("code"), curve))
 
+    @manager.lock("snapshot.lock", shared=True, wait=True)
     def report(request):
         key = request.path_params.get("key")
         run_id = request.path_params["run_id"]
@@ -177,6 +185,7 @@ def create_app(args):
             raise FileNotFoundError
         return FileResponse(STATIC / name)
 
+    @manager.lock("snapshot.lock", shared=True, wait=True)
     def options(request):
         return JSONResponse(dict(**inputs(active()), timeout_minutes=policy.job_timeout_minutes))
 

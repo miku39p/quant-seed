@@ -290,6 +290,8 @@ def benchmark_view(data, config, code, curve=None):
     from ..quality import benchmark_windows
     if data is None or config.get("snapshot") != data.resolve().name:
         raise ValueError("当前行情与回测快照不同，无法切换基准")
+    if not (data / "calendars/day.txt").is_file():
+        raise ValueError("原行情快照已清理或不可用，无法切换基准。仍可查看归档结果。")
     return benchmark_windows(data, code, config.get("periods", [config]), curve=curve)
 
 

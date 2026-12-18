@@ -96,6 +96,12 @@ def retry_options(key):
     return data
 
 
+def has_pending():
+    with database() as db:
+        query = "SELECT 1 FROM jobs WHERE status IN ('queued','running','cancelling') LIMIT 1"
+        return db.execute(query).fetchone() is not None
+
+
 def recent():
     with database() as db:
         return [dict(row) for row in db.execute("""
