@@ -179,7 +179,7 @@ def save_report(out, key, case, cash, costs, daily, positions, strategy, contrib
     return metrics, daily[["nav", "benchmark_nav", "drawdown"]], yearly, monthly
 
 
-def save_comparison(root, title, cases, results, export_html):
+def save_comparison(root, title, cases, results, export_html, benchmark_code):
     if len(results) < 2 or results.keys() != cases.keys():
         raise ValueError("方案结果不完整")
     curves = {key: result[1] for key, result in results.items()}
@@ -187,14 +187,14 @@ def save_comparison(root, title, cases, results, export_html):
     if any(not frame.benchmark_nav.equals(benchmark) for frame in curves.values()):
         raise ValueError("方案之间的交易日或基准不一致")
     equity = pd.DataFrame({key: frame.nav for key, frame in curves.items()})
-    equity["SH000300"] = benchmark
+    equity[benchmark_code] = benchmark
     equity.to_csv(root / "equity.csv", index_label="date")
     records, periods = [], []
     for key, (m, _, yearly, monthly) in results.items():
         case = cases[key]
         stats = {k: v for k, v in m.items() if k not in ("description", "execution_reasons")}
         annual = {f"net_return_{year}": value for year, value in yearly.net_return.items()}
-        records.append(dict(case=key, universe=case.universe, interval=case.interval,
+        records.append(dict(case=key, benchmark=benchmark_code, universe=case.universe, interval=case.interval,
                             exposure=case.exposure, strategies=m["description"],
                             excess_pp=100 * m["excess_return"], **stats, **annual))
         periods.append(monthly.rename_axis("month").reset_index().assign(case=key))
@@ -202,4 +202,4 @@ def save_comparison(root, title, cases, results, export_html):
     pd.concat(periods).to_csv(root / "monthly.csv", index=False)
     if export_html:
         items = {key: (root / "cases" / key, vars(cases[key]), result[0]) for key, result in results.items()}
-        (root / "comparison.html").write_text(render_comparison(title, items), encoding="utf-8")
+        (root / "comparison.html").write_text(render_comparison(title, items, benchmark_code), encoding="utf-8")

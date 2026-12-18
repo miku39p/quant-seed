@@ -311,6 +311,8 @@ def worker(key):
 
     try:
         argv = ["backtest", "--config", "web.json", "--data", payload["data"], "--cash", str(payload["cash"])]
+        if "benchmark" in payload:
+            argv.extend(["--benchmark", payload["benchmark"]])
         if "periods" in payload:
             for item in payload["periods"]:
                 argv.extend(["--period", item["start"], item["end"]])

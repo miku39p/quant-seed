@@ -27,6 +27,18 @@ class QualityTests(unittest.TestCase):
     def write(self, field, values, code="sh600001"):
         np.asarray(values, dtype="<f4").tofile(self.data / f"features/{code}/{field}.day.bin")
 
+    def test_selected_benchmark_detail(self):
+        (self.data / "features/sh000905").mkdir()
+        self.write("close", [0, 1, 1, np.nan, 1], "sh000905")
+        query = dict(self.query, benchmark="SH000905")
+        summary = scan(self.data, query)
+        self.assertEqual(summary["benchmark"], "SH000905")
+        self.assertEqual(summary["issues"]["benchmark"]["samples"][0]["code"], "SH000905")
+        query.update(issue="benchmark", code="SH000905")
+        self.assertEqual(scan(self.data, query)["records"][0]["date"], self.days[2])
+        with self.assertRaises(ValueError):
+            scan(self.data, dict(query, code="SH000300"))
+
     def test_snapshot_offsets_and_history(self):
         self.write("close", [2, 2])
         self.write("factor", [0, 1, 1.01, 1, np.nan])

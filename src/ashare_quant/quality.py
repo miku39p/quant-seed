@@ -7,8 +7,8 @@ from datetime import date
 
 import numpy as np
 
-from .config import UNIVERSES
-from .periods import resolve_periods
+from .config import BENCHMARKS, DEFAULT_BENCHMARK, UNIVERSES, benchmark_code
+from .periods import PeriodError, resolve_periods
 from .rules import ACTION_THRESHOLD
 
 CODE = re.compile(r"[A-Z0-9]{1,20}")
@@ -90,12 +90,43 @@ def _value(value):
     return float(value)
 
 
+def benchmark_windows(data, code, periods, *, curve=None):
+    """Calculate independent returns, keeping daily points for at most one window."""
+    benchmark_code(code)
+    returns = []
+    result = dict(code=code, returns=returns)
+    if curve is not None and not 1 <= curve <= len(periods):
+        raise ValueError("回测区间不存在")
+    days = calendar(data)
+    closes = quotes(data, code, "close", 0, len(days), len(days))
+    invalid = ~np.isfinite(closes) | (closes <= 0)
+    for index, period in enumerate(periods, 1):
+        start = bisect_left(days, period["actual_start"])
+        end = bisect_right(days, period["actual_end"])
+        if (start >= end or days[start] != period["actual_start"] or days[end-1] != period["actual_end"]
+                or period.get("trading_days", end-start) != end-start):
+            raise PeriodError(index, "的交易日历与当前行情不一致")
+        if not start:
+            raise PeriodError(index, "缺少前一交易日，无法计算期初收益")
+        missing = np.flatnonzero(invalid[start-1:end])
+        if len(missing):
+            date_text = days[start-1+missing[0]]
+            hint = "（期初前一交易日）" if missing[0] == 0 else ""
+            raise PeriodError(index, f"的基准 {BENCHMARKS[code]} 缺少 {len(missing)} 天有效收盘价，"
+                              f"首次缺失于 {date_text}{hint}。请更换基准。")
+        returns.append(float(closes[end-1] / closes[start-1] - 1))
+        if index == curve:
+            result.update(dates=days[start:end], nav=(closes[start:end] / closes[start-1]).tolist())
+    return result
+
+
 def scan(data, request):
     required = {"universe", "start", "end"}
-    if (not isinstance(request, dict) or set(request) not in (required, required | {"issue", "code"})
+    if (not isinstance(request, dict) or set(request) - {"benchmark"} not in (required, required | {"issue", "code"})
             or not isinstance(request["universe"], str) or request["universe"] not in UNIVERSES):
         raise ValueError("请选择有效的股票池和日期")
     universe = request["universe"]
+    benchmark = benchmark_code(request.get("benchmark", DEFAULT_BENCHMARK))
     days = calendar(data)
     period, = resolve_periods(data, [dict(start=request["start"], end=request["end"])])
     left = days.index(period["actual_start"])
@@ -108,7 +139,7 @@ def scan(data, request):
         if issue_name in ("size", "empty"):
             if selected != universe:
                 raise ValueError("股票池不匹配")
-        elif issue_name == "benchmark" and selected == "SH000300":
+        elif issue_name == "benchmark" and selected == benchmark:
             members = {}
         elif (issue_name in (*FIELDS, "range", "duplicate", "outside", "inside_close",
                             "outside_close", "jump", "fall")
@@ -156,8 +187,8 @@ def scan(data, request):
 
     previous = max(0, left - 1)
     if not detail or issue_name == "benchmark":
-        bench = quotes(data, "SH000300", "close", previous, right, len(days))
-        record("benchmark", "SH000300", ~np.isfinite(bench) | (bench <= 0), previous, bench)
+        bench = quotes(data, benchmark, "close", previous, right, len(days))
+        record("benchmark", benchmark, ~np.isfinite(bench) | (bench <= 0), previous, bench)
     stocks = 0
     for code, spans in sorted(members.items()):
         weight = _coverage(spans, left, right)
@@ -201,7 +232,7 @@ def scan(data, request):
     for name, issue in issues.items():
         issue["days"] = int(affected[name].sum())
     expected = int(counts.sum())
-    return dict(**period, universe=universe, stocks=stocks, minimum=int(counts.min()),
+    return dict(**period, benchmark=benchmark, universe=universe, stocks=stocks, minimum=int(counts.min()),
                 maximum=int(counts.max()), latest=int(counts[-1]), expected=expected,
                 valid_close=expected - issues.get("close", {}).get("count", 0),
                 has_previous=bool(left), issues=issues)

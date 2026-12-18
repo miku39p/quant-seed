@@ -12,10 +12,11 @@ const qualityHelp={
 const qualityLabels={
   inside_close:'覆盖期内的收盘价',outside_close:'覆盖期外的收盘价',
   range:'开盘价或收盘价越出高低价', empty:'没有成分股',size:'成分股数量偏离标称值',
-  duplicate:'成分区间重叠',outside:'超出证券覆盖期',benchmark:'沪深 300 基准收盘价',
+  duplicate:'成分区间重叠',outside:'超出证券覆盖期',
   jump:'复权因子上升超 0.3%',fall:'复权因子下降超 0.3%'
 };
-const qualityTitle=(key,item)=>{
+const qualityTitle=(key,item,code)=>{
+  if(key==='benchmark')return benchmarkName(code)+' 基准收盘价';
   const label=qualityFields[key]||qualityLabels[key];
   if(item?.missing==null)return label;
   return label+(item.missing===item.count?'缺失':item.missing?'缺失或数值异常':'数值异常');
@@ -29,7 +30,7 @@ function qualityReport(r){
   const items=r.issues;
   const count=key=>items[key]?.count||0;
   function line(key,neutral=false){
-    const item=items[key],label=qualityTitle(key,item);
+    const item=items[key],label=qualityTitle(key,item,r.benchmark);
     if(!item){
       const status=qualityFields[key]||['inside_close','outside_close','benchmark'].includes(key)?'未发现异常':'0 天';
       return `<div class="qualityLine"><span>${label}</span><small>${status}</small></div>`;
@@ -80,12 +81,12 @@ function qualityReport(r){
 function bindQualityReport(output,r){
   const dialog=output.querySelector('dialog');
   const body=dialog.querySelector('.qualityBody');
-  const query={start:r.start,end:r.end,universe:r.universe};
+  const query={start:r.start,end:r.end,universe:r.universe,benchmark:r.benchmark};
   let request=0;
   dialog.querySelector('button').onclick=()=>dialog.close();
   async function show(key,s){
     const token=++request;
-    const title=qualityTitle(key,r.issues[key]);
+    const title=qualityTitle(key,r.issues[key],r.benchmark);
     dialog.querySelector('h2').textContent=opts.universes[s.code]||s.code;
     dialog.querySelector('small').textContent=title+' · '+num(s.count)+' 个交易日';
     body.innerHTML='<p>正在读取交易日明细…</p>';
@@ -168,6 +169,8 @@ function auditReport(c,r){
     <p>${esc(runTitle(c.run))} · ${esc(accountName(c))}<br>${accountRange(c)}</p>
     ${r.samples.map(s=>`<div class="list"><b class="error">${esc(s.message)}</b><p>${esc(s.code)} ${esc(s.date)}</p></div>`).join('')}
     ${r.errors>r.samples.length?`<p>只显示前 ${r.samples.length} 处。</p>`:''}
+    <div class="list"><div class="row"><h3>归档基准净值</h3><b>${num(r.benchmark_days)} 个交易日</b></div>
+    <p>按${esc(benchmarkName(r.benchmark))} 的收盘价逐日核对，从期初前一交易日收盘起算。</p></div>
     <div class="list"><div class="row"><h3>信号日期与历史成分</h3><b>${num(r.targets)} 条选股</b></div>
     <p>核对调仓前一交易日的成分资格、收盘价和复权因子。</p></div>
     <div class="list"><div class="row"><h3>开盘交易限制</h3><b>${num(r.orders)} 笔委托</b></div>
@@ -193,6 +196,7 @@ function qualityPage(id){
       <button aria-pressed="${!id}">行情检查</button><button aria-pressed="${!!id}">回测核对</button></div>
     <section id="qualitySettings"><form id="qualityForm" ${id?'hidden':''} novalidate>
       <div class="fields"><label>股票池<select name="universe">${choices(opts.universes,'csi300')}</select></label>
+      <label>检查基准<select name="benchmark">${choices(opts.benchmarks,opts.default_benchmark)}</select></label>
       ${dateInput('start','开始日期',start)}${dateInput('end','结束日期',opts.last)}
       <button class="primary">开始检查</button></div></form>
       <form id="auditForm" ${id?'':'hidden'}>
@@ -230,7 +234,7 @@ function qualityPage(id){
   form.oninput=()=>output.innerHTML='';
   if(list.length){
     const picker=audit.elements.account;
-    const showRange=()=>{const c=find(picker.value);$('auditRange').innerHTML=esc(opts.universes[c.config.portfolio.universe])+' · '+accountRange(c)+'<br>创建于 '+created(c.run.id);};
+    const showRange=()=>{const c=find(picker.value);$('auditRange').innerHTML=esc(opts.universes[c.config.portfolio.universe])+' · '+accountRange(c)+'<br>归档基准 '+esc(benchmarkName(c.run.options.benchmark))+' · 创建于 '+created(c.run.id);};
     showRange();
     picker.onchange=()=>{
       showRange();output.innerHTML='';

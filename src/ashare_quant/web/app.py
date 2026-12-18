@@ -14,7 +14,8 @@ from starlette.responses import FileResponse, HTMLResponse, JSONResponse, PlainT
 from starlette.routing import Route
 
 from ..batch import MAX_ACCOUNTS, expand_grid
-from ..config import TRADING_DEFAULTS, UNIVERSES, _unique, parse_config, trading_options
+from ..config import (BENCHMARKS, DEFAULT_BENCHMARK, TRADING_DEFAULTS, UNIVERSES, _unique,
+                      benchmark_code, parse_config, trading_options)
 from ..periods import PeriodError, resolve_periods
 from . import jobs, results
 from .models import catalog
@@ -28,12 +29,15 @@ def inputs(data):
     calendar = data / "calendars/day.txt"
     days = calendar.read_text().split() if calendar.is_file() else []
     return dict(max_batch_accounts=MAX_ACCOUNTS, **catalog(), universes=UNIVERSES, trading=trading_options({}),
+                benchmarks=BENCHMARKS, default_benchmark=DEFAULT_BENCHMARK,
                 first=days[0] if days else None, last=days[-1] if days else None, snapshot=data.name)
 
 
 def validate(body, data):
+    from ..quality import benchmark_windows
     fields = {"cash", "config", "trading"}
-    if not isinstance(body, dict) or set(body) - {"name", "batch"} not in (fields | {"start", "end"}, fields | {"periods"}):
+    required = (fields | {"start", "end"}, fields | {"periods"})
+    if not isinstance(body, dict) or set(body) - {"name", "batch", "benchmark"} not in required:
         raise ValueError("请填写策略、时间、资金和交易设置")
     name = body.get("name", "")
     if not isinstance(name, str) or len(name) > 80 or any(ord(c) < 32 for c in name):
@@ -51,7 +55,10 @@ def validate(body, data):
         raise ValueError("网页每次最多 9 个方案，每个方案最多 8 个策略")
     if "batch" in body:
         expand_grid(config, cases, body["batch"], periods)
-    return dict(body, name=name.strip(), config=config, trading=trading_options(costs), data=str(data.resolve()))
+    benchmark = benchmark_code(body.get("benchmark", DEFAULT_BENCHMARK))
+    benchmark_windows(data, benchmark, periods)
+    return dict(body, name=name.strip(), benchmark=benchmark, config=config,
+                trading=trading_options(costs), data=str(data.resolve()))
 
 
 def create_app(args):
@@ -128,12 +135,19 @@ def create_app(args):
     def series(request):
         return JSONResponse(results.series(**request.path_params, daily=request.query_params.get("daily") == "1"))
 
+    def benchmark(request):
+        query = request.query_params
+        curve = int(query["period"]) if "period" in query else None
+        _, config, _ = results.load(request.path_params["run_id"])
+        return JSONResponse(results.benchmark_view(args.data, config, query.get("code"), curve))
+
     def report(request):
         key = request.path_params.get("key")
         run_id = request.path_params["run_id"]
         try:
-            content = results.report(run_id, key, link_cases=request.query_params.get("download") != "1")
-        except (KeyError, IndexError, ValueError, TypeError, OSError):
+            content = results.report(run_id, key, link_cases=request.query_params.get("download") != "1",
+                                     data=args.data, benchmark=request.query_params.get("benchmark"))
+        except (KeyError, IndexError, TypeError, OSError):
             raise FileNotFoundError from None
         response = HTMLResponse(content)
         if request.query_params.get("download") == "1":
@@ -144,7 +158,7 @@ def create_app(args):
         name = request.path_params.get("name", "index.html")
         if name == "report.js":
             return FileResponse(STATIC.parents[1] / name)
-        if name not in ("index.html", "app.js", "batch.js", "quality.js", "attribution.js", "style.css"):
+        if name not in ("index.html", "app.js", "benchmark.js", "batch.js", "quality.js", "attribution.js", "style.css"):
             raise FileNotFoundError
         return FileResponse(STATIC / name)
 
@@ -168,6 +182,7 @@ def create_app(args):
         Route("/api/jobs/{key}/options", lambda r: JSONResponse(jobs.retry_options(r.path_params["key"]))),
         Route("/api/jobs", queue), Route("/api/jobs", submit, methods=["POST"]),
         Route("/api/jobs/{key}/cancel", cancel, methods=["POST"]),
+        Route("/api/runs/{run_id}/benchmark", benchmark),
         Route(prefix + "/delete", submit, methods=["POST"]),
         Route(prefix + "/audit", check_account),
         Route(prefix + "/series", series),

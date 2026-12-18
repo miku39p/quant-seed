@@ -10,7 +10,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from ..attribution import attribute
-from ..config import TRADING_DEFAULTS
+from ..config import DEFAULT_BENCHMARK, TRADING_DEFAULTS, benchmark_code
 from ..cleanup import archive_lock, finished_run_start
 from ..cli import write_json
 from ..periods import period_rows, save_period_summary
@@ -282,27 +282,51 @@ def _filter_comparison(root, stage, key, config):
     if (root / "comparison.html").exists():
         items = {k: (folder(root, k), v["portfolio"], read(folder(root, k), "metrics.json"))
                  for k, v in config["cases"].items()}
-        (stage / "comparison.html").write_text(render_comparison(root.name, items), encoding="utf-8")
+        html = render_comparison(root.name, items, config.get("benchmark", DEFAULT_BENCHMARK))
+        (stage / "comparison.html").write_text(html, encoding="utf-8")
 
 
-def report(run_id, key, *, link_cases=True):
+def benchmark_view(data, config, code, curve=None):
+    from ..quality import benchmark_windows
+    if data is None or config.get("snapshot") != data.resolve().name:
+        raise ValueError("当前行情与回测快照不同，无法切换基准")
+    return benchmark_windows(data, code, config.get("periods", [config]), curve=curve)
+
+
+def report(run_id, key, *, link_cases=True, data=None, benchmark=None):
     root, config, manifest = load(run_id)
     if "batch" in config:
         raise FileNotFoundError
+    original = config.get("benchmark", DEFAULT_BENCHMARK)
+    code = original if benchmark is None else benchmark_code(benchmark)
+    view = None
     if key:
         name, out = account(root, manifest, key)
-        return render_case(out, name, config, read(out, "metrics.json"))
+    if code != original:
+        period = None if "periods" in config else 1
+        if key and "~" in key:
+            period = int(key.partition("~")[2])
+        view = benchmark_view(data, config, code, period)
+        config = dict(config, benchmark=code)
+    if key:
+        return render_case(out, name, config, read(out, "metrics.json"), view=view)
     if "periods" in config:
         records = list(period_rows(root, config, manifest))
+        if view:
+            for row in records:
+                if row["status"] == "success":
+                    value = view["returns"][row["period"] - 1]
+                    row.update(benchmark_return=value, excess_return=row["net_return"] - value)
         title = read(root, "notes.json").get("name") if (root / "notes.json").exists() else ""
-        return render_periods(title or run_id, config, records, link_cases=link_cases, web=True)
+        return render_periods(title or run_id, config, records, link_cases=link_cases, web=True,
+                              switched=view is not None)
     if manifest["status"] != "success" or len(config["cases"]) < 2:
         raise FileNotFoundError
     items = {}
     for name, case in config["cases"].items():
         out = folder(root, name)
         items[name] = (out, case["portfolio"], read(out, "metrics.json"))
-    return render_comparison(run_id, items, link_cases=link_cases)
+    return render_comparison(run_id, items, code, link_cases=link_cases, view=view)
 
 
 def artifact(run_id, key, name):

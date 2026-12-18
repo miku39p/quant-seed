@@ -88,9 +88,11 @@ function mountChart(data, prefix='') {
     const pos = e.clientX - svg.getBoundingClientRect().left;
     point(Math.min(last,Math.max(-1,Math.round((last+1)*(pos-left)/(right-left))-1)));
   }
-  svg.addEventListener('pointerdown',inspect);
-  svg.addEventListener('pointermove',e => { if(e.pointerType==='mouse'||e.buttons) inspect(e); });
-  range.addEventListener('input',()=>point(+range.value));
+  const events = new AbortController();
+  const options = {signal:events.signal};
+  svg.addEventListener('pointerdown',inspect,options);
+  svg.addEventListener('pointermove',e => { if(e.pointerType==='mouse'||e.buttons) inspect(e); },options);
+  range.addEventListener('input',()=>point(+range.value),options);
   for (const button of $('tabs')?.querySelectorAll('button') || []) button.onclick = () => {
     mode = button.dataset.mode;
     for (const tab of $('tabs').querySelectorAll('button')) tab.setAttribute('aria-pressed',tab===button);
@@ -101,7 +103,7 @@ function mountChart(data, prefix='') {
   if ($('tabs')) $('tabs').hidden = false;
   draw();
   $('fallback').hidden = true;
-  window.addEventListener('resize',draw);
+  window.addEventListener('resize',draw,options);
   if ($('picker')) {
     const change = () => {
       for (const block of document.querySelectorAll('.calendar')) block.hidden = block.dataset.case !== $('picker').value;
@@ -110,7 +112,7 @@ function mountChart(data, prefix='') {
     $('picker').onchange = change;
     change();
   }
-  const unmount = () => window.removeEventListener('resize',draw);
+  const unmount = () => events.abort();
   unmount.redraw = draw;
   return unmount;
 }

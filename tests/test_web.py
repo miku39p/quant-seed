@@ -3,6 +3,7 @@
 import asyncio
 import json
 import sqlite3
+import struct
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -23,8 +24,9 @@ RUN = "backtest-20261216T080943136782Z"
 async def http(app, path, body=None, host=LOCAL, origin="http://" + LOCAL, extra=None):
     headers = {"host": host, "origin": origin, "content-type": "application/json",
                "x-quant-seed": "1", **(extra or {})}
+    path, _, query = path.partition("?")
     scope = dict(type="http", http_version="1.1", scheme="http", path=path,
-                 method="GET" if body is None else "POST", query_string=b"",
+                 method="GET" if body is None else "POST", query_string=query.encode(),
                  headers=[(k.encode(), v.encode()) for k, v in headers.items()])
     messages = []
     done = asyncio.Event()
@@ -46,11 +48,76 @@ class WebTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(chdir(self.enterContext(tempfile.TemporaryDirectory())))
         Path("calendars").mkdir()
-        Path("calendars/day.txt").write_text("2025-01-02\n2025-01-03\n")
+        self.calendar("2024-12-31\n2025-01-02\n2025-01-03\n")
         self.payload = dict(config=json.loads((ROOT / "configs/strategies/combined.json").read_text()),
                             start="2025-01-02", end="2025-01-03", trading={}, cash=1000000)
         jobs.initialize()
         self.app = create_app(parse_args(["serve", "--data", ".", "--public-host", "quant.example.com"]))
+
+    def calendar(self, days):
+        Path("calendars/day.txt").write_text(days)
+        self.closes("sh000300", [100] * len(days.split()))
+
+    def closes(self, code, values):
+        path = Path("features") / code / "close.day.bin"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(struct.pack(f"<{len(values)+1}f", 0, *values))
+
+    def test_benchmark_options_validation_and_retry(self):
+        self.closes("sh000905", [100, 101, 102])
+        options = json.loads(self.request("/api/options")[1])
+        self.assertEqual(options["default_benchmark"], "SH000300")
+        self.assertEqual(options["benchmarks"]["SH000905"], "中证 500")
+        self.assertEqual(self.request("/static/benchmark.js")[0], 200)
+        self.assertEqual(validate(self.payload, Path("."))["benchmark"], "SH000300")
+        for code in ("../all", "SH600001", "sh000905", None, [], "SH000985"):
+            self.assertEqual(self.request("/api/jobs", dict(self.payload, benchmark=code))[0], 400)
+        self.assertFalse(jobs.recent())
+        status, body = self.request("/api/jobs", dict(self.payload, benchmark="SH000905"))
+        self.assertEqual(status, 202)
+        key = json.loads(body)["id"]
+        self.assertEqual(jobs.retry_options(key)["benchmark"], "SH000905")
+        with patch.object(jobs, "run_experiment") as run:
+            jobs.worker(key)
+        self.assertEqual(run.call_args.args[0].benchmark, "SH000905")
+
+    def test_switch_benchmark_reads_only_selected_index_and_keeps_archive(self):
+        root = Path("runs") / RUN
+        root.mkdir(parents=True)
+        config = dict(self.payload["config"], run_id=RUN, snapshot=Path.cwd().name,
+                      benchmark="SH000300", actual_start="2025-01-02", actual_end="2025-01-03")
+        write_json(root / "config.json", config)
+        write_json(root / "manifest.json", dict(status="success", cases={"mix60_40": {"status": "success"}}))
+        self.closes("sh000905", [100, 101, 102])
+        url = f"/api/runs/{RUN}/benchmark"
+        for query in ("", "?code=SH600001", "?code=../all", "?code=SH000905&period=0",
+                      "?code=SH000905&period=2", "?code=SH000905&period=bogus"):
+            self.assertEqual(self.request(url + query)[0], 400)
+        status, body = self.request(url + "?code=SH000905&period=1")
+        self.assertEqual(status, 200)
+        view = json.loads(body)
+        self.assertEqual(view["nav"], [1.01, 1.02])
+        self.assertEqual(view["dates"], ["2025-01-02", "2025-01-03"])
+        self.assertAlmostEqual(view["returns"][0], 0.02)
+        self.assertNotIn("nav", json.loads(self.request(url + "?code=SH000905")[1]))
+        self.assertEqual(results.read(root, "config.json"), config)
+        self.assertFalse(jobs.recent())
+        write_json(root / "config.json", dict(config, snapshot="other"))
+        self.assertEqual(self.request(url + "?code=SH000905")[0], 400)
+
+    def test_benchmark_gap_in_second_period_or_previous_close(self):
+        self.calendar("2024-12-31\n2025-01-02\n2025-01-03\n2025-01-06\n2025-01-07\n")
+        payload = {k: v for k, v in self.payload.items() if k not in ("start", "end")}
+        payload.update(benchmark="SH000905", periods=[dict(start="2025-01-02", end="2025-01-02"),
+                                                    dict(start="2025-01-06", end="2025-01-07")])
+        for prices, day in [([100, 100, 0, 102, 103], "2025-01-03"),
+                            ([100, 100, 101, float("nan"), 103], "2025-01-06")]:
+            self.closes("sh000905", prices)
+            status, body = self.request("/api/jobs", payload)
+            self.assertEqual(status, 400)
+            self.assertEqual(json.loads(body)["period"], 2)
+            self.assertIn(day, json.loads(body)["error"])
+        self.assertFalse(jobs.recent())
 
     def request(self, *args, **kwargs):
         return asyncio.run(http(self.app, *args, **kwargs))
@@ -183,7 +250,7 @@ class WebTests(unittest.TestCase):
         self.assertEqual(self.request("/static/batch.js")[0], 200)
 
     def test_period_validation_queue_and_retry(self):
-        Path("calendars/day.txt").write_text("2025-01-02\n2025-01-03\n2025-01-06\n2025-01-07\n")
+        self.calendar("2024-12-31\n2025-01-02\n2025-01-03\n2025-01-06\n2025-01-07\n")
         first = dict(start="2025-01-02", end="2025-01-03")
         second = dict(start="2025-01-04", end="2025-01-07")
         args = {k: v for k, v in self.payload.items() if k not in ("start", "end")}
@@ -209,7 +276,7 @@ class WebTests(unittest.TestCase):
         self.assertEqual(json.loads(run.call_args.kwargs["raw"]), self.payload["config"])
 
     def test_period_errors_identify_row_and_correction(self):
-        Path("calendars/day.txt").write_text("2024-06-14\n2025-11-03\n2026-08-18\n2026-12-14\n")
+        self.calendar("2024-06-13\n2024-06-14\n2025-11-03\n2026-08-18\n2026-12-14\n")
         first = dict(start="2024-06-14", end="2025-11-01")
         second = dict(start="2026-08-18", end="2026-12-14")
         args = {k: v for k, v in self.payload.items() if k not in ("start", "end")}

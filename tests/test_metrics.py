@@ -1,11 +1,14 @@
 import json
 import math
+import tempfile
 import unittest
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
 from ashare_quant.metrics import performance
+from ashare_quant.report_view import calendar_returns
 
 
 def history(nav, *, benchmark=None, dates=None):
@@ -15,6 +18,17 @@ def history(nav, *, benchmark=None, dates=None):
 
 
 class PerformanceTests(unittest.TestCase):
+    def test_switched_report_uses_previous_month_and_year_end(self):
+        daily = history([1.05, 1.1, 0.9, 1.2], dates=["2024-12-30", "2024-12-31", "2025-01-02", "2025-02-03"])
+        _, monthly, yearly = performance(daily)
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        view = dict(dates=daily.index.strftime("%Y-%m-%d").tolist(), nav=[1, 1.1, 0.99, 1.188])
+        for unit, frame, expected in [("month", monthly, [0.1, -0.1, 0.2]), ("year", yearly, [0.1, 0.08])]:
+            frame.to_csv(folder / f"{unit}ly.csv", index_label=unit)
+            result = calendar_returns(folder, unit, view)
+            np.testing.assert_allclose([row["benchmark_return"] for row in result], expected)
+            np.testing.assert_allclose([row["excess_return"] for row in result], frame.net_return - expected, atol=1e-14)
+
     def test_first_day_loss_and_recovery(self):
         daily = history([0.9, 0.8, 0.95, 1.0])
         m, _, _ = performance(daily)

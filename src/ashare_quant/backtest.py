@@ -11,11 +11,10 @@ from qlib.contrib.evaluate import backtest_daily
 from qlib.data import D
 from qlib.data.data import ExpressionD
 
+from .config import BENCHMARKS, benchmark_code
 from .exchange import OpenExchange
 from .portfolio import PortfolioStrategy, rank_portfolio
 from .provenance import case_digest
-
-BENCHMARK = "SH000300"
 
 
 @dataclass(frozen=True)
@@ -42,10 +41,14 @@ def prepare_period(args):
     if first < 1:
         raise ValueError("缺少首个信号日")
     previous = calendar[first - 1]
-    quotes = D.features([BENCHMARK], ["$close"], previous, days[-1], freq="day")
+    code = benchmark_code(args.benchmark)
+    quotes = D.features([code], ["$close"], previous, days[-1], freq="day")
+    if quotes.empty:
+        raise ValueError(f"基准 {BENCHMARKS[code]} 在所选区间没有行情")
     prices = quotes["$close"].droplevel("instrument").reindex(days.insert(0, previous))
-    if not (np.isfinite(prices) & (prices > 0)).all():
-        raise ValueError("基准存在缺失或无效收盘价")
+    missing = prices.index[~np.isfinite(prices) | (prices <= 0)]
+    if len(missing):
+        raise ValueError(f"基准 {BENCHMARKS[code]} 在 {missing[0].date()} 等 {len(missing)} 个交易日缺少有效收盘价")
     return Period(days, previous, first - 1, prices.astype(float).pct_change().iloc[1:])
 
 

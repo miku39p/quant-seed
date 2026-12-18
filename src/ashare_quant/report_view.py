@@ -5,7 +5,7 @@ import json
 from html import escape
 from pathlib import Path
 
-from .config import ANNUAL_DAYS, RISK_FREE_RATE, UNIVERSES
+from .config import ANNUAL_DAYS, BENCHMARKS, DEFAULT_BENCHMARK, RISK_FREE_RATE, UNIVERSES, benchmark_code
 from .stock_pnl import analyze, rows
 
 
@@ -36,7 +36,7 @@ def detail_number(row, field, digits=2):
     return f"{float(value):,.{digits}f}"
 
 
-def page(title, label, body):
+def page(title, label, body, code):
     css = Path(__file__).with_name("report.css").read_text(encoding="utf-8")
     js = Path(__file__).with_name("report.js").read_text(encoding="utf-8")
     return f"""<!doctype html>
@@ -47,13 +47,13 @@ def page(title, label, body):
 QUANT SEED</div><span>{label}</span></header>
 {body}
 <details><summary>指标怎么算</summary>
-<p>从期初净值 1 开始计算。净收益已包含费用和滑点，超额收益为策略与沪深 300 的区间收益差，单位为百分点。</p>
+<p>从期初净值 1 开始计算。净收益已包含费用和滑点，超额收益为策略与{BENCHMARKS[code]} 的区间收益差，单位为百分点。</p>
 <p>每年按 {ANNUAL_DAYS} 个交易日复合年化。日净收益率的样本标准差乘以 √{ANNUAL_DAYS} 得到年化波动率。
 夏普比率按日均净收益率与日波动率计算，无风险利率假设为 {RISK_FREE_RATE:.0%}。卡玛比率为年化收益除以最大回撤的绝对值。</p>
 <p>最大回撤从此前高点计算，恢复用时从谷底算到首次收复该高点，均按交易日计。
 月度胜率为正收益月份占比，首尾月只计区间内交易。日均双边换手率取每天买卖成交额之和除以前一日总资产后求平均，包含未交易日。未定义的指标显示为 —。</p>
 </details>
-<footer>QUANT SEED · 历史模拟<span>基准为沪深 300 · SH000300</span></footer>
+<footer>QUANT SEED · 历史模拟<span>基准为{BENCHMARKS[code]} · {code}</span></footer>
 </main><script>{js}</script></body></html>"""
 
 
@@ -95,22 +95,51 @@ def short_sample(m):
     return ""
 
 
-def curves_view(curves):
-    dates, lines = [], []
+def relative_metrics(metrics, view):
+    if not view:
+        return metrics
+    value = view["nav"][-1] - 1
+    return dict(metrics, benchmark_return=value, excess_return=metrics["net_return"] - value)
+
+
+def calendar_returns(folder, unit, view):
+    records = list(rows(folder, unit + "ly"))
+    if view:
+        size = 7 if unit == "month" else 4
+        endings = {day[:size]: value for day, value in zip(view["dates"], view["nav"], strict=True)}
+        if list(endings) != [row[unit] for row in records]:
+            raise ValueError("归档与基准的统计区间不一致")
+        previous = 1.0
+        for row in records:
+            end = endings[row[unit]]
+            value = end / previous - 1
+            row.update(benchmark_return=value, excess_return=float(row["net_return"]) - value)
+            previous = end
+    return records
+
+
+def curves_view(curves, code, view):
+    dates, benchmark, lines = [], [], []
     for name, folder in curves.items():
-        values, dd, benchmark = [], [], []
-        dates = []
+        values, dd, nav, calendar = [], [], [], []
         for row in rows(folder, "equity"):
-            dates.append(row["datetime"])
+            calendar.append(row["datetime"])
             values.append(round(float(row["nav"]), 8))
             dd.append(round(float(row["drawdown"]), 8))
-            benchmark.append(round(float(row["benchmark_nav"]), 8))
+            nav.append(float(row["benchmark_nav"]))
+        if view:
+            if calendar != view["dates"]:
+                raise ValueError("归档交易日与基准日期不一致")
+            nav = view["nav"]
+        if lines and (dates != calendar or benchmark != nav):
+            raise ValueError("方案之间的交易日或基准净值不一致")
+        dates, benchmark = calendar, nav
         lines.append(dict(name=name, nav=values, dd=dd))
     high, dd = 1, []
     for value in benchmark:
         high = max(high, value)
         dd.append(round(value / high - 1, 8))
-    lines.append(dict(name="沪深 300", benchmark=True, nav=benchmark, dd=dd))
+    lines.append(dict(name=BENCHMARKS[code], benchmark=True, nav=[round(v, 8) for v in benchmark], dd=dd))
     series = json.dumps(dict(dates=dates, lines=lines), ensure_ascii=False, allow_nan=False,
                         separators=(",", ":")).replace("<", r"\u003c")
     return f"""<section><div class="chart-title"><h2>收益走势</h2>
@@ -124,7 +153,7 @@ def curves_view(curves):
 <script type="application/json" id="series">{series}</script></section>"""
 
 
-def months_view(frames):
+def months_view(frames, code):
     options = "".join(f'<option value="{escape(key)}">{escape(key)}</option>' for key in frames)
     picker = (f'<label class="picker" hidden>方案 <select id="picker">{options}</select></label>'
               if len(frames) > 1 else "")
@@ -146,7 +175,7 @@ def months_view(frames):
                 rgb = "196,53,34" if v > 0 else "0,124,97"
                 alpha = 0 if v == 0 else 0.06 + 0.27 * min(abs(v) / .10, 1)
                 cells.append(f'<div class="month" style="background:rgba({rgb},{alpha:.3f})" '
-                             f'title="沪深 300 {float(row["benchmark_return"]):+.2%} · {row["trading_days"]} 个交易日">'
+                             f'title="{BENCHMARKS[code]} {float(row["benchmark_return"]):+.2%} · {row["trading_days"]} 个交易日">'
                              f'<span>{month}月</span><b>{v:+.2%}</b></div>')
             years.append(f'<h3>{year} 年</h3><div class="months">{"".join(cells)}</div>')
         wins = sum(float(row["net_return"]) > 0 for row in monthly)
@@ -158,11 +187,11 @@ def months_view(frames):
 <p>颜色深浅表示涨跌幅度，达到 10% 后保持最深。首尾月份可能不完整。</p></section>"""
 
 
-def performance_view(key, universe, m):
+def performance_view(key, universe, m, code):
     return f"""<section class="hero"><h1>{escape(key)} · {universe}</h1>
 <p>{m['start']} 至 {m['end']} · {m['trading_days']} 个交易日 · {m['rebalances']} 次调仓</p>
 <p class="sublabel">累计净收益</p><div class="big">{m['net_return']:+.2%}</div>
-<div class="bench"><p>沪深 300　{m['benchmark_return']:+.2%}</p>
+<div class="bench"><p>{BENCHMARKS[code]}　{m['benchmark_return']:+.2%}</p>
 <p>超额收益　{100*m['excess_return']:+.2f} 个百分点</p></div>
 <div class="stats">{stat("年化收益", number(m['annualized_return'], "+.2%"))}
 {stat("最大回撤", number(m['max_drawdown'], ".2%"))}
@@ -198,12 +227,14 @@ def stock_view(out, metrics, last, table):
 <div class="scroll">{records}</div></details></section>"""
 
 
-def render_case(out, key, config, metrics):
+def render_case(out, key, config, metrics, *, view=None):
+    metrics = relative_metrics(metrics, view)
+    code = benchmark_code(config.get("benchmark", DEFAULT_BENCHMARK))
     cash = metrics["initial_cash"]
     costs = config
     portfolio = config["cases"][key]["portfolio"]
-    monthly = list(rows(out, "monthly"))
-    yearly = list(rows(out, "yearly"))
+    monthly = calendar_returns(out, "month", view)
+    yearly = calendar_returns(out, "year", view)
     years = "".join(f'<tr><td>{int(r["year"])}</td><td>{signed(float(r["net_return"]))}</td>'
                     f'<td>{float(r["benchmark_return"]):+.2%}</td>'
                     f'<td>{signed(float(r["excess_return"]), pp=True)}</td></tr>' for r in yearly)
@@ -245,12 +276,12 @@ def render_case(out, key, config, metrics):
     else:
         share_note = "此历史回测显示取整前的委托数量，按复权因子换算的股数可能有小数。"
         action_note = "此历史回测使用调整价格，未单独处理公司行动。"
-    body = f"""{performance_view(key, UNIVERSES[portfolio["universe"]], metrics)}
-{curves_view({key: out})}
-{months_view({key: monthly})}
+    body = f"""{performance_view(key, UNIVERSES[portfolio["universe"]], metrics, code)}
+{curves_view({key: out}, code, view)}
+{months_view({key: monthly}, code)}
 {stock_view(out, metrics, last, responsive_table)}
 <section><h2>各年区间收益</h2><div class="scroll">
-<table><tr><th>年份</th><th>净收益</th><th>沪深 300</th><th>差值（百分点）</th></tr>{years}</table></div>
+<table><tr><th>年份</th><th>净收益</th><th>{BENCHMARKS[code]}</th><th>差值（百分点）</th></tr>{years}</table></div>
 <p>只计算回测区间内的交易日，首尾年份可能不完整。</p></section>
 <section><h2>账户与持仓</h2><div class="summary">
 {stat("期初资金（元）", f"{cash:,.0f}")}{stat("期末资产（元）", f"{metrics['final_account']:,.0f}")}
@@ -270,22 +301,27 @@ def render_case(out, key, config, metrics):
 {recent}</div>
 <p>委托参考价取滑点前的开盘价。{share_note}金额单位为元。</p></section>
 <details><summary>模拟条件</summary>
-<p>股票池 {portfolio["universe"]} · 基准 SH000300 · 每 {portfolio["interval"]} 个交易日调仓 · 目标总仓位 {portfolio["exposure"]:.2%}</p>
+<p>股票池 {portfolio["universe"]} · 基准 {code} · 每 {portfolio["interval"]} 个交易日调仓 · 目标总仓位 {portfolio["exposure"]:.2%}</p>
 <p>{escape(metrics["description"])}。各策略内部等权，重合目标相加，前收定量，次日开盘先卖后买。</p>
 <p>假设买入费率 {costs['open_cost']:.2%}、卖出费率 {costs['close_cost']:.2%}、每笔最低 {costs['min_cost']:g} 元。{slip}{capacity}</p>
 <p>规则 {costs['ruleset']} 按普通交易日估算涨跌停价和申报数量。未逐日识别风险警示、新股、停复牌和退市。指数与策略分红口径可能不同。</p>
 </details>"""
-    return page(key, "单账户回测", body)
+    return page(key, "单账户回测", body, code)
 
 
-def render_comparison(title, items, *, link_cases=True):
+def render_comparison(title, items, code, *, link_cases=True, view=None):
+    code = benchmark_code(code)
+
+    query = f"?benchmark={code}" if view else ""
+
     def account(key, suffix=""):
-        return f'<a href="cases/{key}/report.html">{key}{suffix}</a>' if link_cases else key
+        return f'<a href="cases/{key}/report.html{query}">{key}{suffix}</a>' if link_cases else key
 
     records, details, curves, periods = [], [], {}, {}
     for key, (folder, case, metrics) in items.items():
         curves[key] = folder
-        periods[key] = list(rows(folder, "monthly"))
+        metrics = relative_metrics(metrics, view)
+        periods[key] = calendar_returns(folder, "month", view)
         annual = {"net_return_" + str(int(r["year"])): float(r["net_return"]) for r in rows(folder, "yearly")}
         records.append(dict(case=key, excess_pp=100*metrics["excess_return"], **metrics, **annual))
         link = account(key)
@@ -313,27 +349,28 @@ def render_comparison(title, items, *, link_cases=True):
     body = f"""<section class="hero"><h1>{escape(title)} · 方案对比</h1>
 <p>{first['start']} 至 {first['end']} · {first["trading_days"]} 个交易日</p>
 <div class="bench"><p>各账户初始资金 {first['initial_cash']:,.0f} 元</p>
-<p>沪深 300 区间收益 {first['benchmark_return']:+.2%}</p></div></section>
+<p>{BENCHMARKS[code]} 区间收益 {first['benchmark_return']:+.2%}</p></div></section>
 {short_sample(first)}
-{curves_view(curves)}
+{curves_view(curves, code, view)}
 <section><h2>绩效对比</h2>
 <div class="scroll"><table class="compare"><thead><tr><th>指标</th>{header}</tr></thead>
 <tbody>{"".join(table_rows)}</tbody></table></div>
 <p>{"点方案名查看账户详情。" if link_cases else ""}分年收益只覆盖所选区间。</p></section>
-{months_view(periods)}
+{months_view(periods, code)}
 <section><h2>方案参数</h2>{"".join(details)}
 <p>历史模拟按前收定量、次日开盘成交。不同股票池、目标仓位和调仓周期均可能影响结果。</p></section>"""
-    return page(title, f"{len(items)} 个独立账户", body)
+    return page(title, f"{len(items)} 个独立账户", body, code)
 
 
-def render_periods(title, config, records, *, link_cases=True, web=False):
+def render_periods(title, config, records, *, link_cases=True, web=False, switched=False):
     """Independent accounts have no shared NAV or compound return across windows."""
+    code = benchmark_code(config.get("benchmark", DEFAULT_BENCHMARK))
     sections = []
     by_period = [[] for _ in config["periods"]]
     for row in records:
         by_period[row["period"] - 1].append(row)
     for index, period in enumerate(config["periods"], 1):
-        body = []
+        body, links = [], []
         for row in by_period[index - 1]:
             key = row["case"]
             label = escape(key)
@@ -343,16 +380,23 @@ def render_periods(title, config, records, *, link_cases=True, web=False):
                 continue
             if link_cases:
                 path = f"cases/{key}~{index}" if web else f"cases/{key}/p{index}"
-                label = f'<a href="{path}/report.html">{label} ↗</a>'
+                query = f"?benchmark={code}" if switched else ""
+                links.append(f"{path}/report.html{query}")
+                label = f'<a href="{links[-1]}">{label} ↗</a>'
             cells = [("方案", label), ("净收益", signed(row["net_return"])),
-                     ("沪深 300", signed(row["benchmark_return"])), ("超额（百分点）", signed(row["excess_return"], True)),
+                     (BENCHMARKS[code], signed(row["benchmark_return"])), ("超额（百分点）", signed(row["excess_return"], True)),
                      ("最大回撤", number(row["max_drawdown"], ".2%")), ("夏普", number(row["sharpe_ratio"]))]
             body.append("<tr>" + "".join(f'<td data-label="{k}">{v}</td>' for k, v in cells) + "</tr>")
-        sections.append(f"""<section><h2>第 {index} 段 · {escape(period['start'])} 至 {escape(period['end'])}</h2>
-<p>实际交易日 {escape(period['actual_start'])} 至 {escape(period['actual_end'])} · {period['trading_days']} 天</p>
-<div class="scroll"><table class="records"><thead><tr><th>方案</th><th>净收益</th><th>沪深 300</th>
+        heading = (f"<h2>第 {index} 段 · {escape(period['start'])} 至 {escape(period['end'])}</h2>"
+                   f"<p>实际交易日 {escape(period['actual_start'])} 至 {escape(period['actual_end'])} · {period['trading_days']} 天</p>")
+        if len(links) == 1:
+            heading = f'<a class="periodLink" href="{links[0]}">{heading}</a>'
+        elif web and links:
+            heading = f'<a class="periodLink" href="/#periods/{escape(config["run_id"])}/{index}">{heading}</a>'
+        sections.append(f"""<section>{heading}
+<div class="scroll"><table class="records"><thead><tr><th>方案</th><th>净收益</th><th>{BENCHMARKS[code]}</th>
 <th>超额（百分点）</th><th>最大回撤</th><th>夏普</th></tr></thead><tbody>{''.join(body)}</tbody></table></div></section>""")
     body = f"""<section class="hero"><h1>{escape(title)} · 多区间回测</h1>
 <p>{len(config["periods"])} 个区间 · {len(config["cases"])} 个方案 · 每户初始资金 {config['cash']:,.2f} 元</p>
 <p>每段独立空仓开始，调仓周期从该段首个交易日起算。各段收益不拼接，跨年连续持仓的分年收益可能不同。</p></section>"""
-    return page(title, "多区间回测", body + "".join(sections))
+    return page(title, "多区间回测", body + "".join(sections), code)

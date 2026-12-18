@@ -25,7 +25,6 @@ const cases = () => runs.flatMap(accounts);
 const accountName=c=>c.key+(c.period?' · 第 '+c.period+' 段':'');
 const accountRange=c=>c.period?esc(c.metrics.actual_start)+' 至 '+esc(c.metrics.actual_end):range(c.run);
 const find = id => cases().find(c=>c.id===id);
-const report = c => `/reports/${c.run.id}/cases/${c.key}${c.period?'~'+c.period:''}/report.html`;
 const range = r => esc(r.options.actual_start)+' 至 '+esc(r.options.actual_end);
 const link = (c,label) => `<a href="#case/${c.id}">${label}</a>`;
 function notice(msg=''){
@@ -71,6 +70,8 @@ const runTitle=r=>r.name||defaultRunName(r.cases.map(c=>c.config));
 function card(r){
   const windows=r.options.periods;
   const multiple=!r.batch&&(r.cases.length>1||!!windows);
+  const dates=`<span>${windows?windows.length+' 个独立区间':'回测区间'}</span>
+    <time>${esc(r.options.actual_start)}</time> 至 <time>${esc(r.options.actual_end)}</time>`;
   const body=r.cases.map(c=>{
     const id=r.id+'/'+c.key, p=c.config.portfolio;
     const success=c.status==='success';
@@ -95,7 +96,7 @@ function card(r){
         <button class="subtle caseMore" aria-label="${esc(c.key)} 删除方案" data-more="${id}">•••</button>
       </div></div></div>`;
   }).join('');
-  return `<section class="experiment">
+  return `<section class="experiment" data-run="${r.id}">
     <div class="runHeader">
       <div class="runTop"><h2 class="runName" title="${esc(runTitle(r))}">${esc(runTitle(r))}</h2>
       <button class="subtle renameRun" data-rename="${r.id}" aria-label="编辑回测名称和备注">
@@ -103,14 +104,14 @@ function card(r){
           <path d="M4 16 16 4a2.83 2.83 0 0 1 4 4L8 20l-5 1zM14 6l4 4M13 21h8"/>
         </svg>
       </button></div>
-    <div class="runDates"><span>${windows?windows.length+' 个独立区间':'回测区间'}</span><time>${esc(r.options.actual_start)}</time> 至 <time>${esc(r.options.actual_end)}</time></div>
-    <div class="runMeta"><small>创建于 ${created(r.id)}${multiple?` · ${r.cases.length} 个方案`:''}</small>${pill(r.status)}</div></div>
+    ${windows?`<a class="runDates" href="#${r.batch?'batch':'periods'}/${r.id}">${dates} ›</a>`:`<div class="runDates">${dates}</div>`}
+    <div class="runMeta"><small>基准 ${esc(benchmarkName(activeBenchmark(r)))}</small><small>创建于 ${created(r.id)}${multiple?` · ${r.cases.length} 个方案`:''}</small>${pill(r.status)}</div></div>
     ${r.note?`<p class="note">${esc(r.note)}</p>`:''}
     ${body}
     ${multiple?`<div class="tools runTools"><button class="subtle" data-copy="${r.id}">复用全部参数</button>
       <button class="subtle star" aria-pressed="${r.favorite}" data-favorite="${r.id}">${r.favorite?'★ 已收藏':'☆ 收藏'}</button>
-      ${r.comparison?`<a href="/reports/${r.id}/comparison.html">${windows?'区间报告':'对比报告'} ↗</a>
-      <a href="/reports/${r.id}/comparison.html?download=1" download>导出</a>`:''}</div>`:''}
+      ${r.comparison?`<a href="${reportURL(r)}">${windows?'区间报告':'对比报告'} ↗</a>
+      <a href="${reportURL(r,'',true)}" download>导出</a>`:''}</div>`:''}
     </section>`;
 }
 function reveal(row,open){
@@ -233,45 +234,62 @@ function pickLink(){
 function historyCards(list=runs){
   return list.length?`<div class="deck">${list.map(card).join('')}</div>`:'<div class="empty">没有匹配的回测</div>';
 }
+function periodLink(r,index){
+  const ready=r.cases.filter(c=>c.periods[index].status==='success');
+  if(!ready.length)return null;
+  if(ready.length===1)return {url:'#case/'+r.id+'/'+ready[0].key+'~'+(index+1),title:'查看明细'};
+  return {url:'#periods/'+r.id+'/'+(index+1),title:'对比 '+ready.length+' 个方案'};
+}
 function periodSummary(r){
   const windows=r.options.periods;
-  const rows=windows.map((w,i)=>{
-    const items=r.cases.map(c=>{
-      const result=c.periods[i], id=r.id+'/'+c.key+'~'+(i+1);
-      if(result.status!=='success')return `<div class="windowFailed"><div class="row"><b>${esc(c.key)}</b>${pill(result.status)}</div>
-        ${result.error?`<p class="error">${esc(result.error)}</p>`:''}</div>`;
-      const difference=result.excess_return*100;
-      return `<div class="windowResult">
-        <div class="row"><a href="#case/${id}">${esc(c.key)} ›</a>
-          <label class="check"><input type="checkbox" data-pick="${id}" ${selected.has(id)?'checked':''}>对比</label></div>
-        <a class="windowStats" href="#case/${id}">
-          <div><small>累计净收益</small>${colored(result.net_return)}</div>
-          <div><small>沪深 300</small>${colored(result.benchmark_return)}</div>
-          <div><small>超额（百分点）</small><strong class="${difference>0?'up':'down'}">${difference>0?'+':''}${money(difference)}</strong></div>
-          <div><small>最大回撤</small><strong>${pct(result.max_drawdown)}</strong></div></a>
-        </div>`;
-    }).join('');
-    return `<section class="windowCard"><div class="runHeader"><div class="row"><h2>第 ${i+1} 段</h2><small>${w.trading_days} 个交易日</small></div>
-      <b>${esc(w.actual_start)} 至 ${esc(w.actual_end)}</b>
-      ${w.actual_start!==w.start||w.actual_end!==w.end?`<small>所选区间 ${esc(w.start)} 至 ${esc(w.end)}</small>`:''}</div>${items}</section>`;
-  });
+  function cards(view,code){
+    return windows.map((w,i)=>{
+      const items=r.cases.map(c=>{
+        const result=relativeMetrics(c.periods[i],view,i+1), id=r.id+'/'+c.key+'~'+(i+1);
+        if(result.status!=='success')return `<div class="windowFailed"><div class="row"><b>${esc(c.key)}</b>${pill(result.status)}</div>
+          ${result.error?`<p class="error">${esc(result.error)}</p>`:''}</div>`;
+        const difference=result.excess_return*100;
+        return `<div class="windowResult">
+          <div class="row"><a href="#case/${id}">${esc(c.key)} ›</a>
+            <label class="check"><input type="checkbox" data-pick="${id}" ${selected.has(id)?'checked':''}>对比</label></div>
+          <a class="windowStats" href="#case/${id}">
+            <div><small>累计净收益</small>${colored(result.net_return)}</div>
+            <div><small>${esc(benchmarkName(code))}</small>${colored(result.benchmark_return)}</div>
+            <div><small>超额（百分点）</small><strong class="${difference>0?'up':'down'}">${difference>0?'+':''}${money(difference)}</strong></div>
+            <div><small>最大回撤</small><strong>${pct(result.max_drawdown)}</strong></div></a>
+          </div>`;
+      }).join('');
+      const target=periodLink(r,i);
+      const heading=`<div class="row"><h2>第 ${i+1} 段</h2>${target?`<span>${target.title} ›</span>`:''}</div>
+        <b>${esc(w.actual_start)} 至 ${esc(w.actual_end)}</b>
+        <small>${w.trading_days} 个交易日${w.actual_start!==w.start||w.actual_end!==w.end?` · 所选区间 ${esc(w.start)} 至 ${esc(w.end)}`:''}</small>`;
+      return `<section class="windowCard">${target?
+        `<a class="runHeader" href="${target.url}">${heading}</a>`:
+        `<div class="runHeader">${heading}</div>`}${items}</section>`;
+    });
+  }
   page.innerHTML=`<div class="row"><h1>多区间回测</h1>${pickLink()}</div>
     <section class="windowInfo"><div class="row"><h2>${esc(runTitle(r))}</h2>${pill(r.status)}</div>
       <p>${windows.length} 个区间 · ${r.cases.length} 个方案 · 每户初始资金 ${num(r.options.cash)} 元</p>
-      <p>各段独立空仓开始，收益不拼接。点方案看该段明细。</p>
-      <div class="tools"><button class="subtle" data-copy="${r.id}">复用全部参数</button>
-      <a href="/reports/${r.id}/comparison.html?download=1" download>导出汇总</a>
+      <p>点日期查看该段，点方案名进入账户。</p>
+      ${benchmarkPicker()}<div class="tools"><button class="subtle" data-copy="${r.id}">复用全部参数</button>
+      <a href="${reportURL(r,'',true)}" download>导出汇总</a>
       <a href="#run/${r.id}">管理回测</a></div></section>
-    <div class="windows">${rows.join('')}</div>`;
+    <div class="windows"></div>`;
+  return bindBenchmarks([{run:r}],([view],[code])=>{
+    page.querySelector('.windows').innerHTML=cards(view,code).join('');
+    page.querySelector('.windowInfo a[download]').href=reportURL(r,'',true);
+  });
 }
 
 function hero(c){
   const m=c.metrics;
-  return `<section class="hero"><div class="row"><small>${route==='home'?'最近完成 · ':''}${accountRange(c)}</small>
-    <span class="pill">${esc(opts.universes[c.config.portfolio.universe])}</span></div>
+  const dateLink=route==='home'&&c.period?`<a href="#case/${c.id}">${accountRange(c)} ›</a>`:accountRange(c);
+  return `<section class="hero"><div class="row"><small>${route==='home'?'最近完成 · ':''}${dateLink}</small>
+    <span class="pill">股票池 ${esc(opts.universes[c.config.portfolio.universe])}</span></div>
     <p class="heroName">${esc(runTitle(c.run))}</p>
-    <div class="row"><h2>${esc(accountName(c))}</h2><div class="tools">${c.period?`<a href="#periods/${c.run.id}">区间汇总</a>`:''}<a class="more" href="${report(c)}">完整报告 ↗</a>
-    <a class="more" href="${report(c)}?download=1" download>导出</a></div></div>
+    <div class="row"><h2>${esc(accountName(c))}</h2><div class="tools">${c.period?`<a href="#periods/${c.run.id}">区间汇总</a>`:''}<a class="more" href="${reportURL(c.run,c.id.split('/')[1])}">完整报告 ↗</a>
+    <a class="more" href="${reportURL(c.run,c.id.split('/')[1],true)}" download>导出</a></div></div>
     <div class="metrics">${[['累计净收益',pct(m.net_return)],['最大回撤',pct(m.max_drawdown)],
     ['年化收益',pct(m.annualized_return)],['夏普比率',num(m.sharpe_ratio)]].map(([k,v])=>`<div><small>${k}</small><strong>${v}</strong></div>`).join('')}</div></section>`;
 }
@@ -294,9 +312,19 @@ function chart(picker=''){
   return `<section><div class="chart-title"><h2>收益走势</h2><div id="tabs">
   <button data-mode="nav" aria-pressed="true">累计收益</button><button data-mode="dd" aria-pressed="false">回撤</button></div></div>
   ${picker}
+  ${benchmarkPicker()}
   <p id="fallback">正在读取曲线…</p><div id="live" hidden><div id="legend"></div>
   <svg id="graph" role="img" aria-label="累计收益曲线"></svg><input type="range" min="-1" step="1" id="timeline" aria-label="选择期初或交易日">
   <div class="row"><span id="stamp"></span><small>拖动查看 · 虚线为基准</small></div></div></section>`;
+}
+function bindPeriodPicker(change){
+  const picker=$('homePeriod');
+  if(!picker)return;
+  if(picker.tagName==='SELECT')picker.onchange=()=>change(+picker.value);
+  else picker.onclick=e=>{
+    const button=e.target.closest('button');
+    if(button)change(+button.value);
+  };
 }
 function homeChart(initial,list){
   const picker=$('homePeriod');
@@ -324,39 +352,86 @@ function homeChart(initial,list){
     $('fallback').hidden=false;
     $('live').hidden=true;
     $('legend').replaceChildren();
+    $('benchmark').disabled=true;
+    $('relative').replaceChildren();
     load(next);
   }
-  if(picker.tagName==='SELECT')picker.onchange=()=>change(+picker.value);
-  else picker.onclick=e=>{
-    const button=e.target.closest('button');
-    if(button)change(+button.value);
-  };
+  bindPeriodPicker(change);
   return load(initial);
 }
-async function plot(list,daily=false){
+async function plot(list,daily=false,updateTable=null){
   const current=version;
   const data=await Promise.all(list.map(c=>api('runs/'+c.id+'/series'+(daily?'?daily=1':''))));
   if(current!==version)return;
-  const {dates,bench}=data[0];
-  if(data.some(d=>d.dates.length!==dates.length||d.dates.some((v,i)=>dates[i]!==v||Math.abs(d.bench[i]-bench[i])>1e-8))){
-    $('fallback').textContent='交易日或基准序列不同，保留各自完整区间的指标，暂停叠图。';
-    $('tabs').hidden=true;
-    return;
-  }
-  const lines=[...data.map((d,i)=>({nav:d.nav,name:(list.length>1?(i+1)+' · ':'')+accountName(list[i])})),
-    {name:'沪深 300',benchmark:true,nav:bench}];
-  for(const l of lines){
-    let high=1;
-    l.dd=l.nav.map(v=>v/(high=Math.max(high,v))-1);
-  }
-  const previous=dispose, unmount=mountChart({dates,lines});
-  dispose=()=>{previous?.();unmount();};
+  const {dates}=data[0];
+  let removeChart;
+  const previous=dispose;
+  dispose=()=>{previous?.();removeChart?.();};
+  await bindBenchmarks(list.map((c,i)=>({run:c.run,period:c.period,dates:data[i].dates})),(views,codes)=>{
+    const metrics=list.map((c,i)=>relativeMetrics(c.metrics,views[i],c.period||1));
+    const curves=data.map((d,i)=>views[i]?.nav??d.bench);
+    const bench=curves[0], mixed=new Set(codes).size>1;
+    const cursor=removeChart?$('timeline').value:null;
+    removeChart?.();
+    removeChart=null;
+    $('legend').replaceChildren();
+    if(updateTable)updateTable(metrics,codes);
+    else{
+      const c=list[0], m=metrics[0], pp=m.excess_return*100;
+      $('relative').innerHTML=`<div><small>区间基准收益</small>${colored(m.benchmark_return)}</div>
+        <div><small>超额收益（百分点）</small><strong class="${pp>0?'up':'down'}">${pp>0?'+':''}${money(pp)}</strong></div>`;
+      for(const a of page.querySelectorAll('.hero .more'))a.href=reportURL(c.run,c.id.split('/')[1],a.hasAttribute('download'));
+      const cardNode=page.querySelector('.experiment[data-run="'+c.run.id+'"]');
+      if(cardNode)cardNode.outerHTML=card(c.run);
+    }
+    if(mixed||data.some((d,i)=>!sameDates(dates,d.dates)||curves[i].some((v,j)=>Math.abs(v-bench[j])>1e-8))){
+      $('fallback').hidden=false;
+      $('fallback').textContent=(mixed?'所选基准不同，请在上方统一基准':'交易日或基准净值不同')+'，暂停叠图。下表按各自的基准和区间显示指标。';
+      $('tabs').hidden=true;
+      $('live').hidden=true;
+      return;
+    }
+    const lines=[...data.map((d,i)=>({nav:d.nav,name:(list.length>1?(i+1)+' · ':'')+accountName(list[i])})),
+      {name:benchmarkName(codes[0]),benchmark:true,nav:bench}];
+    for(const l of lines){
+      let high=1;
+      l.dd=l.nav.map(v=>v/(high=Math.max(high,v))-1);
+    }
+    removeChart=mountChart({dates,lines});
+    if(cursor!==null){
+      $('timeline').value=cursor;
+      $('timeline').dispatchEvent(new Event('input'));
+    }
+  });
   return data[0];
 }
 function table(head,rows,labels=false){
   const captions=head.map(v=>String(v).replace(/<[^>]*>/g,""));
   return `<div class="scroll"><table class="${labels?'':'compareGrid'}"><thead><tr>${head.map(v=>`<th>${v}</th>`).join('')}</tr></thead>
     <tbody>${rows.map(row=>'<tr>'+row.map((v,i)=>`<td data-label="${esc(captions[i])}">${v}</td>`).join('')+'</tr>').join('')}</tbody></table></div>`;
+}
+function periodComparison(r,period){
+  const list=accounts(r).filter(c=>c.period===period);
+  if(!list.length){
+    page.innerHTML=`<section>该区间暂无已完成的方案。<a href="#periods/${r.id}">返回区间汇总</a></section>`;
+    return;
+  }
+  if(list.length===1){
+    location.replace('#case/'+list[0].id);
+    return;
+  }
+  page.innerHTML=`<div class="row"><h1>第 ${period} 段 · 方案对比</h1><a href="#periods/${r.id}">区间汇总</a></div>
+    <p>${esc(runTitle(r))} · ${accountRange(list[0])}</p>
+    <section class="periodAccounts"><div class="row"><h2>已完成的方案</h2><small>累计净收益</small></div>
+      ${list.map((c,i)=>`<a href="#case/${c.id}"><span>${i+1} · ${esc(c.key)}</span>${colored(c.metrics.net_return)} ›</a>`).join('')}
+    </section>`;
+  const periods=r.options.periods.map((w,i)=>({...w,period:i+1,status:periodLink(r,i)?'success':'failed'}));
+  const result=comparisonResults(list,periodPicker({period,periods}));
+  bindPeriodPicker(next=>{
+    const target=periodLink(r,next-1);
+    if(target)location.hash=target.url;
+  });
+  return result;
 }
 function compare(){
   const list=[...selected].map(find).filter(Boolean);
@@ -365,8 +440,10 @@ function compare(){
     <section>${list.map((c,i)=>`<div class="row"><div>${link(c,(i+1)+' · '+esc(accountName(c)))}
       <p>${accountRange(c)} · ${created(c.run.id)} 创建</p></div>
       <button class="subtle" data-remove="${c.id}">移除</button></div>`).join('')||'<p>还没有选中方案。</p>'}</section>`;
-  if(list.length<2)return;
-  const fields=[['初始资金','cash'],['行情快照','snapshot'],['基准','benchmark'],['交易规则','ruleset'],['版本','quant_seed'],
+  if(list.length>=2)return comparisonResults(list);
+}
+function comparisonResults(list,picker=''){
+  const fields=[['初始资金','cash'],['行情快照','snapshot'],['交易规则','ruleset'],['版本','quant_seed'],
     ...Object.entries(costNames).map(([k,v])=>[v,k])];
   const different=fields.filter(([,k])=>new Set(list.map(c=>c.run.options[k])).size>1);
   const parameters=list.map(c=>{
@@ -385,15 +462,19 @@ function compare(){
   for(const [name,k] of different)parameterRows.push([name,...list.map(c=>c.run.options[k])]);
   const differences=parameterRows.filter(([, ...values])=>new Set(values).size>1);
   const rows=[['净收益','net_return',colored],['年化收益','annualized_return',pct],['基准收益','benchmark_return',pct],
+    ['超额（百分点）','excess_return',v=>v==null?'—':money(v*100)],
     ['最大回撤','max_drawdown',pct],['年化波动率','annualized_volatility',pct],['夏普比率','sharpe_ratio',num],
     ['卡玛比率','calmar_ratio',num],['月度胜率','monthly_win_rate',pct],['日均双边换手','average_daily_turnover',pct],
     ['费用（元）','fees',num],['成交笔数','fills',num]];
   page.insertAdjacentHTML('beforeend',(differences.length?`<p class="hint">有 ${differences.length} 项参数不同，已在下表标出。</p>`:'')+
-    chart()+`<section><h2>全区间指标</h2>${table(['方案',...list.map((c,i)=>link(c,(i+1)+' · '+esc(accountName(c))))],[
-      ...rows.map(([name,k,f])=>[name,...list.map(c=>f(c.metrics[k]))]),
+    chart(picker)+'<section><h2>全区间指标</h2><div id="comparison"></div><p>— 表示未定义或不适用。</p></section>');
+  return plot(list,false,(metrics,codes)=>{
+    $('comparison').innerHTML=table(['方案',...list.map((c,i)=>link(c,(i+1)+' · '+esc(accountName(c))))],[
+      ['对比基准',...codes.map(code=>esc(benchmarkName(code)))],
+      ...rows.map(([name,k,f])=>[name,...metrics.map(m=>f(m[k]))]),
       ...parameterRows.map(row=>row.map(v=>differences.includes(row)?`<mark>${esc(v??'—')}</mark>`:esc(v??'—')))
-    ])}<p>— 表示未定义或不适用。</p></section>`);
-  return plot(list);
+    ]);
+  });
 }
 
 const costNames={open_cost:'买入费率',close_cost:'卖出费率',min_cost:'最低费用（元）',
@@ -977,7 +1058,7 @@ async function detail(c){
   const wholeShares=c.metrics.corporate_actions!=null;
   const shareNote=wholeShares?'委托股数按板块规则取整，成交和持仓均为整数股。费用四舍五入到分。':
     '此历史回测显示取整前的委托数量，按复权因子换算的股数可能有小数。';
-  page.innerHTML=hero(c)+chart()+`<div id="accountTabs" role="group" aria-label="账户分析">
+  page.innerHTML=hero(c)+chart(periodPicker(c))+`<div id="accountTabs" role="group" aria-label="账户分析">
     <button data-view="daily" aria-pressed="true">每日账户</button>
     <button data-view="analysis" aria-pressed="false">个股盈亏</button>
     ${c.config.strategies.length>1?'<button data-view="attribution" aria-pressed="false">策略贡献</button>':''}</div>
@@ -991,6 +1072,10 @@ async function detail(c){
     <p>${shareNote}成本按买入金额加买入手续费计算，加仓时加权平均，部分卖出时剩余持仓沿用原单位成本。占比按收盘市值除以含现金的总资产计算。</p>
     <p>策略按前收定量。开盘撮合没有指定限价，委托参考价取滑点前的开盘价。成交价含滑点，成交金额与手续费分列。价格和金额单位均为元，缺失数据用“—”表示。</p>
     </details></section>`;
+  bindPeriodPicker(period=>{
+    if(period!==c.period&&c.periods[period-1]?.status==='success')
+      location.hash='case/'+c.run.id+'/'+c.key+'~'+period;
+  });
   analysisTabs(c);
   const data=await plot([c],true);
   if(current!==version || !data)return;
@@ -1129,7 +1214,7 @@ async function navigate(){
   if(route==='periods'){
     const r=runs.find(x=>x.id===id);
     if(r?.batch)return location.hash='batch/'+id;
-    if(r?.options.periods)return periodSummary(r);
+    if(r?.options.periods)return key?periodComparison(r,Number(key)):periodSummary(r);
     page.innerHTML='<section>区间回测不可用。<a href="#history">返回历史</a></section>';
     return;
   }
@@ -1145,7 +1230,7 @@ async function navigate(){
     const list=()=>route==='run'?runs.filter(r=>r.id===id):runs;
     page.innerHTML=`<div class="row"><h1>历史回测</h1>${pickLink()}</div>
     <p class="historyHint">点方案查看每日持仓和交易，勾选 2 至 9 个方案对比。<br>左滑或点「•••」可删除方案。</p>
-    <div class="tools filters"><input class="search" type="search" id="search" placeholder="搜索名称、备注、方案或日期" aria-label="筛选回测">
+    <div class="tools filters"><input class="search" type="search" id="search" placeholder="搜索名称、备注、方案、基准或日期" aria-label="筛选回测">
     <label class="check"><input type="checkbox" id="favorites">只看收藏</label>
     <button class="subtle" id="reindex" title="重新读取本地回测记录">刷新记录</button></div>
     <div id="list">${historyCards(list())}</div>`;
@@ -1154,7 +1239,7 @@ async function navigate(){
     };
     $('favorites').onchange=$('search').oninput=()=>{
       const q=$('search').value.trim().toLowerCase();
-      $('list').innerHTML=historyCards(list().filter(r=>(!$('favorites').checked||r.favorite)&&(runTitle(r)+' '+r.note+' '+range(r)+' '+(r.options.periods??[]).map(w=>w.start+' '+w.end+' '+w.actual_start+' '+w.actual_end).join(' ')+' '+r.cases.map(c=>
+      $('list').innerHTML=historyCards(list().filter(r=>(!$('favorites').checked||r.favorite)&&(runTitle(r)+' '+r.note+' '+benchmarkName(activeBenchmark(r))+' '+activeBenchmark(r)+' '+range(r)+' '+(r.options.periods??[]).map(w=>w.start+' '+w.end+' '+w.actual_start+' '+w.actual_end).join(' ')+' '+r.cases.map(c=>
         c.key+' '+c.config.portfolio.universe+' '+opts.universes[c.config.portfolio.universe]+' '+
         c.config.strategies.map(s=>s.name+' '+opts.models[s.name]?.title).join(' ')).join(' ')).toLowerCase().includes(q)));
     };

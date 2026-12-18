@@ -95,14 +95,14 @@ function batchResults(r,groups){
   const measures={mean:'净收益',excess:'超额收益',dd:'最大回撤',sharpe:'夏普比率'};
   const fmtValue=(k,v)=>v==null?'—':k==='wins'?v+' / '+length+' 段':k==='sharpe'?num(v):
     k==='excess'?money(v*100)+' 个百分点':pct(v);
-  groups.forEach(g=>{g.stats=batchStats(g.parts.slice(0,length));});
+  const original=groups;
   const chosen=new Set();
   let index=0,expanded=null,view='rank';
   const size=5;
-  const success=groups.filter(g=>g.stats).length;
+  const success=groups.filter(g=>g.parts.slice(0,length).every(p=>p.status==='success')).length;
   page.innerHTML=`<div class="row"><h1>批量测试</h1><a href="#history">历史回测</a></div>
     <section class="batchHero"><div class="row"><h2>${esc(runTitle(r))}</h2>${pill(r.status)}</div>
-    <p>${groups.length} 组参数 × ${periods.length} 段 · 成功 ${completed} / ${groups.length*periods.length} 次${failed?' · 失败 '+failed+' 次':''}</p>
+    ${benchmarkPicker()}<p>${groups.length} 组参数 × ${periods.length} 段 · 成功 ${completed} / ${groups.length*periods.length} 次${failed?' · 失败 '+failed+' 次':''}</p>
     <details><summary>查看区间与参数</summary>
       ${periods.map((p,i)=>`<p>${periodName(i)} · ${p.trading_days} 个交易日${i>=length?' · 样本外验证':''}</p>`).join('')}
       ${dims.map(k=>`<p>${esc(titles[k])}　${esc(grid[k].join('、'))}</p>`).join('')}
@@ -134,7 +134,7 @@ function batchResults(r,groups){
       const block=`<div class="groupPeriod"><small>${periodName(i)} · ${periods[i].trading_days} 个交易日</small>
         ${m?`<div class="batchStats">
           <div><small>净收益</small>${colored(m.net_return)}</div>
-          <div><small>沪深 300</small>${colored(m.benchmark_return)}</div>
+          <div><small>${esc(benchmarkName(activeBenchmark(r)))}</small>${colored(m.benchmark_return)}</div>
           <div><small>最大回撤</small><b>${pct(m.max_drawdown)}</b></div>
           <div><small>夏普</small><b>${num(m.sharpe_ratio)}</b></div></div>`:
           `<p class="error">${esc(p.error||labels[p.status])}</p>`}</div>`;
@@ -268,5 +268,14 @@ function batchResults(r,groups){
       if(key)location.hash='new/'+r.id+'/'+key;
     });
   }
-  renderRank();
+  return bindBenchmarks([{run:r}],([benchmark])=>{
+    groups=original.map(g=>{
+      const parts=g.parts.map((p,i)=>p.metrics?{...p,metrics:relativeMetrics(p.metrics,benchmark,i+1)}:p);
+      return {...g,parts,stats:batchStats(parts.slice(0,length))};
+    });
+    index=0;
+    renderRank();
+    if(view==='map')renderMap();
+    if(view==='compare')renderCompare();
+  });
 }

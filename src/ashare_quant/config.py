@@ -19,6 +19,19 @@ UNIVERSES = {
 }
 
 
+DEFAULT_BENCHMARK = "SH000300"
+BENCHMARKS = {
+    "SH000300": "沪深 300", "SH000905": "中证 500", "SH000906": "中证 800",
+    "SH000852": "中证 1000", "SH000985": "中证全指",
+}
+
+
+def benchmark_code(value):
+    if not isinstance(value, str) or value not in BENCHMARKS:
+        raise ValueError("请选择有效的回测基准")
+    return value
+
+
 def _object(**fields):
     return {"type": "object", "additionalProperties": False,
             "required": list(fields), "properties": fields}

@@ -33,7 +33,7 @@ function independentResults(c){
   for(const r of candidates){
     if(r.batch||r.options.periods||r.status!=='success'||r.cases.length!==expected.length)continue;
     if(['actual_start','actual_end'].some(k=>r.options[k]!==range[k]))continue;
-    if(['cash','snapshot','ruleset','benchmark',...Object.keys(costNames)].some(k=>r.options[k]!==c.run.options[k]))continue;
+    if(['cash','snapshot','ruleset',...Object.keys(costNames)].some(k=>r.options[k]!==c.run.options[k]))continue;
     const list=accounts(r);
     if(expected.every(({key,config},i)=>list[i]?.key===key&&match(config,list[i].config)))return list;
   }
@@ -48,7 +48,7 @@ function comparisonPanel(c){
     ${list.length?`<p>同参数对比回测 · ${created(list[0].run.id)} 创建 · ${accountRange(list[0])}</p>
       <div class="soloRow"><small>账户</small><small>累计净收益</small><small>最大回撤</small></div>
       ${list.map((a,i)=>`<div class="soloRow">${link(a,esc(title(i)))}${colored(a.metrics.net_return)}<span>${pct(a.metrics.max_drawdown)}</span></div>`).join('')}
-      <a href="/reports/${list[0].run.id}/comparison.html">查看净值与回撤对比 ↗</a>`:
+      <a href="${reportURL(list[0].run)}">查看净值与回撤对比 ↗</a>`:
       '<p>暂无对应的独立回测。可生成组合和各单策略的对比方案，使用当前行情和策略代码，提交后保存为一条新回测。</p>'}
     <div class="tools"><a class="btn" href="#split/${c.id}">${list.length?'重新配置对比':'生成独立对比方案'} →</a></div></div>`;
 }

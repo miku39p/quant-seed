@@ -5,6 +5,8 @@ import json
 from bisect import bisect_left, bisect_right
 from datetime import date
 
+from .config import DEFAULT_BENCHMARK
+
 SUMMARY_METRICS = (
     "initial_cash", "final_account", "net_return", "benchmark_return", "excess_return",
     "max_drawdown", "annualized_return", "sharpe_ratio", "fees",
@@ -70,7 +72,8 @@ def period_rows(root, config, manifest):
     for index, period in enumerate(config["periods"], 1):
         for key, state in manifest["cases"].items():
             part = state["periods"][index - 1]
-            record = dict(period=index, case=key, **period, status=part["status"], error=part.get("error"))
+            record = dict(period=index, case=key, benchmark=config.get("benchmark", DEFAULT_BENCHMARK),
+                          **period, status=part["status"], error=part.get("error"))
             if part["status"] == "success":
                 path = root
                 for name in ("cases", key, f"p{index}", "metrics.json"):
@@ -86,7 +89,7 @@ def save_period_summary(root, destination, config, manifest, title):
     from .report_view import render_periods
 
     records = list(period_rows(root, config, manifest))
-    fields = ["period", "case", "start", "end", "actual_start", "actual_end", "trading_days",
+    fields = ["period", "case", "benchmark", "start", "end", "actual_start", "actual_end", "trading_days",
               "status", "error", *SUMMARY_METRICS]
     with (destination / "periods.csv").open("w", encoding="utf-8", newline="") as stream:
         writer = csv.DictWriter(stream, fieldnames=fields, extrasaction="ignore")

@@ -5,6 +5,7 @@ from functools import lru_cache
 from itertools import groupby
 from math import isclose, isfinite
 
+from ..config import DEFAULT_BENCHMARK, benchmark_code
 from ..quality import calendar, membership, quotes
 from ..rules import ACTION_THRESHOLD, RULESET, corporate_action, infer_action, opening_bounds
 from ..stock_pnl import rows
@@ -126,6 +127,19 @@ def audit(data, run_id, key):
         if len(stats["samples"]) < SAMPLE_LIMIT:
             stats["samples"].append(dict(code=code, date=day, message=message))
 
+    benchmark = benchmark_code(config.get("benchmark", DEFAULT_BENCHMARK))
+    prices = series(benchmark, "close")
+    checked = 0
+    for i, row in enumerate(rows(folder, "equity"), 1):
+        if i >= len(prices) or row["datetime"] != days[start+i-1]:
+            raise ValueError("基准交易日期与账户不一致")
+        checked += 1
+        if not (isfinite(prices[i]) and prices[i] > 0 and prices[0] > 0 and isfinite(prices[0])
+                and isclose(prices[i] / prices[0], float(row["benchmark_nav"]), rel_tol=1e-8)):
+            problem("基准净值与本地收盘价不符", benchmark, row["datetime"])
+    if checked != end - start + 1:
+        problem("基准交易日记录不完整", benchmark)
+    stats.update(benchmark=benchmark, benchmark_days=checked)
     seen = set()
     for kind in ("targets", "orders"):
         for row in rows(folder, kind):

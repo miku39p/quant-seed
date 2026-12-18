@@ -12,7 +12,7 @@ from pathlib import Path
 
 from .batch import METRICS, expand_grid
 from .cleanup import auto_clean, clean_runs, load_retention
-from .config import parse_config, trading_options
+from .config import BENCHMARKS, DEFAULT_BENCHMARK, parse_config, trading_options
 from .periods import case_status, resolve_periods, save_period_summary
 from .provenance import project_info, snapshot_info
 
@@ -44,6 +44,8 @@ def parse_args(argv=None):
     run.add_argument("--period", dest="periods", nargs=2, action="append", type=iso_date,
                      metavar=("START", "END"), help="独立区间，重复传入多次。与 --start / --end 互斥")
     run.add_argument("--data", type=Path, default=DEFAULT_DATA, help="Qlib 数据快照目录")
+    run.add_argument("--benchmark", choices=BENCHMARKS, default=DEFAULT_BENCHMARK,
+                     help="所有方案和区间共用的业绩基准（默认沪深 300）")
     run.add_argument("--cash", type=float, default=1_000_000, help="每个方案的初始资金（默认 100 万元）")
     run.add_argument("--export-html", action="store_true", help="同时保存离线 HTML 报告")
     run.add_argument("--hash-snapshot", action="store_true", help="额外计算整份 Qlib 快照的 SHA-256")
@@ -114,7 +116,7 @@ def run_experiment(args, *, progress=None, raw=None, run_id=None, name=None, bat
     if raw is None:
         raw = args.config.read_bytes()
     doc, cases = parse_config(raw)
-    from .backtest import BENCHMARK, prepare_period, simulate
+    from .backtest import prepare_period, simulate
     from .exchange import RULESET, TICK_CNY
     from .metrics import ANNUAL_DAYS, RISK_FREE_RATE
     from .report import save_comparison, save_report
@@ -144,7 +146,7 @@ def run_experiment(args, *, progress=None, raw=None, run_id=None, name=None, bat
     config = dict(
         **doc, **vars(args), ruleset=RULESET, tick_cny=TICK_CNY,
         run_id=run_id, snapshot=args.data.resolve().name,
-        data_path=args.data.resolve(), benchmark=BENCHMARK, deal_price="open",
+        data_path=args.data.resolve(), deal_price="open",
         **provenance, pyqlib=version("pyqlib"), pandas=version("pandas"), **qlib_revision(),
         input_hash_format="pandas-u64-sha256-v1", annualization_days=ANNUAL_DAYS,
         risk_free_rate=RISK_FREE_RATE,
@@ -231,7 +233,7 @@ def run_experiment(args, *, progress=None, raw=None, run_id=None, name=None, bat
         if multi and not batch:
             save_period_summary(root, root, config, manifest, name or args.config.stem)
         elif complete and len(results) > 1:
-            save_comparison(root, args.config.stem, cases, results, args.export_html)
+            save_comparison(root, args.config.stem, cases, results, args.export_html, args.benchmark)
     except Exception as exc:
         manifest.update(status="incomplete", error=str(exc))
         write_json(status_file, manifest)
