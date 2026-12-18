@@ -102,6 +102,50 @@ def create_app(args):
             from ..quality import scan
             return scan(active(body), body)
 
+    @manager.lock("snapshot.lock", shared=True, wait=True)
+    def run_factor(body):
+        if not isinstance(body, dict):
+            raise ValueError("请求格式无效")
+        allowed = {"source", "key", "universe", "start", "end", "horizons", "groups", "params", "snapshot"}
+        unknown = set(body) - allowed
+        if unknown:
+            raise ValueError(f"包含不支持的字段：{', '.join(sorted(unknown))}")
+        payload = dict(body)
+        data = active(payload)
+        with jobs.engine_lock():
+            from ..research import evaluate_factor
+            return evaluate_factor(
+                data,
+                source=payload.get("source", "builtin"),
+                key=payload.get("key"),
+                universe=payload.get("universe", "csi300"),
+                start=payload.get("start"),
+                end=payload.get("end"),
+                horizons=payload.get("horizons"),
+                groups=payload.get("groups", 5),
+                params=payload.get("params"),
+            )
+
+    @manager.lock("snapshot.lock", shared=True, wait=True)
+    def run_corr(body):
+        if not isinstance(body, dict):
+            raise ValueError("请求格式无效")
+        unknown = set(body) - {"items", "universe", "start", "end", "threshold", "snapshot"}
+        if unknown:
+            raise ValueError(f"包含不支持的字段：{', '.join(sorted(unknown))}")
+        payload = dict(body)
+        data = active(payload)
+        with jobs.engine_lock():
+            from ..research.factor import DEFAULT_CORR_THRESHOLD, evaluate_correlation
+            return evaluate_correlation(
+                data,
+                items=payload.get("items"),
+                universe=payload.get("universe", "csi300"),
+                start=payload.get("start"),
+                end=payload.get("end"),
+                threshold=payload.get("threshold", DEFAULT_CORR_THRESHOLD),
+            )
+
     def check_account(request):
         from ..cleanup import archive_lock
         with jobs.engine_lock(), archive_lock():
@@ -132,6 +176,10 @@ def create_app(args):
             return JSONResponse(await run_in_threadpool(manager.submit, body, args.data), 202)
         if request.url.path == "/api/quality":
             return JSONResponse(await run_in_threadpool(check_data, body))
+        if request.url.path == "/api/factor/run":
+            return JSONResponse(await run_in_threadpool(run_factor, body))
+        if request.url.path == "/api/factor/corr":
+            return JSONResponse(await run_in_threadpool(run_corr, body))
         if "key" in request.path_params:
             if not isinstance(body, dict) or set(body) != {"cases"} or not isinstance(body["cases"], list):
                 raise ValueError("请确认要删除的方案")
@@ -188,13 +236,17 @@ def create_app(args):
         name = request.path_params.get("name", "index.html")
         if name == "report.js":
             return FileResponse(STATIC.parents[1] / name)
-        if name not in ("index.html", "app.js", "benchmark.js", "batch.js", "market.js", "quality.js", "attribution.js", "style.css"):
+        if name not in ("index.html", "app.js", "benchmark.js", "batch.js", "market.js", "quality.js", "attribution.js", "factor.js", "style.css"):
             raise FileNotFoundError
         return FileResponse(STATIC / name)
 
     @manager.lock("snapshot.lock", shared=True, wait=True)
     def options(request):
         return JSONResponse(dict(**inputs(active()), timeout_minutes=policy.job_timeout_minutes))
+
+    def factor_meta(request):
+        from ..research import factor_catalog
+        return JSONResponse(factor_catalog())
 
     def queue(request):
         return JSONResponse(dict(jobs=jobs.recent(), free=jobs.available_mb(), minimum=policy.min_available_memory_mb,
@@ -207,6 +259,9 @@ def create_app(args):
         Route("/api/market", lambda r: JSONResponse(manager.status(args.data))),
         Route("/api/market", submit, methods=["POST"]),
         Route("/api/quality", submit, methods=["POST"]),
+        Route("/api/factor/catalog", factor_meta),
+        Route("/api/factor/run", submit, methods=["POST"]),
+        Route("/api/factor/corr", submit, methods=["POST"]),
         Route("/api/models", lambda r: JSONResponse(catalog())),
         Route("/api/runs", lambda r: JSONResponse(results.history())),
         Route("/api/runs/reindex", lambda r: JSONResponse(results.history(force=True)), methods=["POST"]),

@@ -13,8 +13,8 @@ from .config import _number, _unique
 def _read_display(path, model):
     meta = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique,
                       parse_float=_number, parse_constant=_number)
-    if not isinstance(meta, dict) or meta.keys() - {"title", "description", "parameters"}:
-        raise ValueError("展示配置仅支持 title、description 和 parameters")
+    if not isinstance(meta, dict) or meta.keys() - {"title", "description", "style", "logic", "risk", "parameters"}:
+        raise ValueError("展示配置仅支持 title、description、style、logic、risk 和 parameters")
     params = model["parameters"].copy()
     overrides = meta.get("parameters", {})
     if not isinstance(overrides, dict) or overrides.keys() - params.keys():
@@ -26,8 +26,8 @@ def _read_display(path, model):
             raise ValueError(f"{key} 默认值超出 Python 参数约束")
         params[key] = {**params[key], **values}
     for item in (meta, *overrides.values()):
-        if any(not isinstance(item[k], str) for k in ("title", "description") if k in item):
-            raise ValueError("title 和 description 必须为文本")
+        if any(not isinstance(item[k], str) for k in ("title", "description", "style", "logic", "risk") if k in item):
+            raise ValueError("名称、简介、风格、逻辑和风险提示必须为文本")
     if "title" in meta:
         meta["title"] = meta["title"].strip() or model["title"]
     return {**model, **meta, "parameters": params}

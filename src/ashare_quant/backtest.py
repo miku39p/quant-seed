@@ -9,12 +9,12 @@ import qlib
 from qlib.constant import REG_CN
 from qlib.contrib.evaluate import backtest_daily
 from qlib.data import D
-from qlib.data.data import ExpressionD
 
 from .config import BENCHMARKS, benchmark_code
 from .exchange import OpenExchange
 from .portfolio import PortfolioStrategy, rank_portfolio
 from .provenance import case_digest
+from .strategies._expressions import validate_expressions
 
 
 @dataclass(frozen=True)
@@ -63,10 +63,7 @@ def make_plan(case, period):
     for signal in case.signals:
         fields.extend(signal.model.fields(signal.args).values())
     fields = list(dict.fromkeys(fields))
-    for field in fields:
-        _, future = ExpressionD.get_expression_instance(field).get_extended_window_size()
-        if future != 0:
-            raise ValueError(f"信号表达式引用未来数据，禁止回测，{field}")
+    validate_expressions(fields)
     members = D.list_instruments(D.instruments(case.universe), signals[0], signals[-1])
     if not members:
         raise ValueError(f"{case.universe} 在 {signals[0].date()} 起的区间内无历史成分")

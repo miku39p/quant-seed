@@ -4,7 +4,7 @@ v0.6 的[行情模块](market-data.md)位于 `src/ashare_quant/data/`。来源�
 
 v0.4.2 的 [网页工作台](web.md) 位于 `src/ashare_quant/web/`。`app.py` 提供 API 和页面，`static/` 负责浏览器交互，`jobs.py` 调度单个子进程，`resources.py` 检查资源限制，`results.py` 维护历史索引、备注和收藏，按需读取 `runs/` 生成报告。任务 SQLite 和文件锁保存在 Git 忽略的 `state/`。
 
-本文为长期规划。当前版本由 `cli.py` 编排实验，`config.py` 校验输入，`backtest.py` 读取行情并运行 Qlib，`portfolio.py` 合并目标并记录订单，`metrics.py` 计算绩效和分期收益，`report.py` 核对账户并输出明细和报告。`report_view.py` 将共用的 `report.css`、`report.js` 和图表数据嵌入离线页面。策略目录下已有动量、反转和双均线强度三个示例。Qlib 提供交易执行与账户管理，`scripts/build_release.py` 构建主程序和 Qlib 安装包。实际运行方法和产物见 [README](../README.md#快速运行)。
+本文为长期规划。当前版本由 `cli.py` 编排实验，`config.py` 校验输入，`backtest.py` 读取行情并运行 Qlib，`portfolio.py` 合并目标并记录订单，`metrics.py` 计算绩效和分期收益，`report.py` 核对账户并输出明细和报告。`report_view.py` 将共用的 `report.css`、`report.js` 和图表数据嵌入离线页面。策略目录下已有动量、反转、双均线强度、低波动、量价动量和多因子均衡六个示例。`research/` 负责生成未来收益标签、单因子检验和多因子相关性分析。Qlib 提供交易执行与账户管理，`scripts/build_release.py` 构建主程序和 Qlib 安装包。实际运行方法和产物见 [README](../README.md#快速运行)。
 
 ## 1. 顶层目录
 

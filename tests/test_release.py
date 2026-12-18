@@ -71,7 +71,12 @@ class ReleaseTests(unittest.TestCase):
                     self.assertIn("ashare_quant/_build_info.json", archive.namelist())
                     self.assertIn("ashare_quant/report.css", archive.namelist())
                     self.assertIn("ashare_quant/report.js", archive.namelist())
-                    for asset in ("index.html", "app.js", "benchmark.js", "batch.js", "market.js", "quality.js", "attribution.js", "style.css"):
+                    for module in ("research/factor.py", "research/labels.py", "strategies/_expressions.py"):
+                        self.assertIn(f"ashare_quant/{module}", archive.namelist())
+                    for name in ("low_volatility", "multi_factor", "volume_momentum"):
+                        for ext in ("json", "py"):
+                            self.assertIn(f"ashare_quant/strategies/{name}.{ext}", archive.namelist())
+                    for asset in ("index.html", "app.js", "benchmark.js", "batch.js", "market.js", "quality.js", "attribution.js", "factor.js", "style.css"):
                         self.assertIn(f"ashare_quant/web/static/{asset}", archive.namelist())
         self.assertEqual(set(packages), {"pyqlib", "quant-seed"})
         version = packages["pyqlib"]["Version"]

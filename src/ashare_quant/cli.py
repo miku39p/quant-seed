@@ -12,7 +12,7 @@ from pathlib import Path
 
 from .batch import METRICS, expand_grid
 from .cleanup import auto_clean, clean_runs, load_retention
-from .config import BENCHMARKS, DEFAULT_BENCHMARK, parse_config, trading_options
+from .config import BENCHMARKS, DEFAULT_BENCHMARK, UNIVERSES, parse_config, trading_options
 from .data import snapshot
 from .periods import case_status, resolve_periods, save_period_summary
 from .provenance import project_info, snapshot_info
@@ -56,6 +56,25 @@ def parse_args(argv=None):
     costs.add_argument("--slippage-bps", type=float, help="单边滑点（基点）")
     costs.add_argument("--min-slippage-ticks", type=int, help="启用滑点时的最低档数")
     costs.add_argument("--max-participation", type=float, help="前一交易日成交额占比上限，默认 0（关闭）")
+    factor = commands.add_parser("factor", help="单因子截面检验与持有期衰减分析", allow_abbrev=False)
+    modes = factor.add_mutually_exclusive_group(required=True)
+    modes.add_argument("--list", action="store_true", help="列出可用的内置因子与策略信号")
+    modes.add_argument("--corr", metavar="ITEMS",
+                        help="多因子相关性：逗号分隔的内置因子或 strategy:策略名，例如 momentum,low_volatility,strategy:double_ma")
+    factor.add_argument("--threshold", type=float, default=0.7, help="高相关提醒阈值，默认 0.7")
+    modes.add_argument("--factor", dest="factor_key", help="内置因子名称（与 --strategy 二选一）")
+    modes.add_argument("--strategy", dest="strategy_key", help="已有策略名称（与 --factor 二选一）")
+    factor.add_argument("--universe", choices=UNIVERSES, default="csi300", help="股票池（默认 csi300）")
+    factor.add_argument("--start", type=iso_date, help="开始日期 YYYY-MM-DD")
+    factor.add_argument("--end", type=iso_date, help="结束日期 YYYY-MM-DD")
+    factor.add_argument("--horizons", default="1,5,10,20", help="持有期交易日数，逗号分隔（默认 1,5,10,20）")
+    factor.add_argument("--groups", type=int, default=5, help="分组数量，3 到 10（默认 5）")
+    factor.add_argument("--lookback", type=int, help="快捷覆盖 lookback 参数")
+    factor.add_argument("--param", dest="params", action="append", metavar="KEY=VALUE",
+                        help="覆盖因子或策略参数，可重复传入，例如 --param fast=5 --param slow=20")
+    factor.add_argument("--data", type=Path, help="Qlib 数据快照目录")
+    factor.add_argument("--json", dest="json_out", nargs="?", const="-", metavar="PATH",
+                        help="输出 JSON 结果（不填路径则打印到标准输出）")
     args = parser.parse_args(argv)
     if args.command == "serve":
         if not 1 <= args.port <= 65535 or (args.min_free_mb is not None and args.min_free_mb < 0):
@@ -64,6 +83,21 @@ def parse_args(argv=None):
     if args.command == "clean":
         if args.days is not None and args.days < 1:
             clean.error("--days 必须为正整数")
+        return args
+    if args.command == "factor":
+        if args.list:
+            return args
+        if args.corr is not None and (args.lookback is not None or args.params):
+            factor.error("--corr 使用默认参数，不能与 --lookback 或 --param 同时使用")
+        if not args.start or not args.end:
+            factor.error("请填写 --start 和 --end")
+        if args.start > args.end:
+            factor.error("开始日期不能晚于结束日期")
+        try:
+            if args.data is None:
+                args.data = snapshot.current()
+        except (ValueError, OSError) as exc:
+            factor.error(str(exc))
         return args
     try:
         if args.data is None:
@@ -247,6 +281,164 @@ def run_experiment(args, *, progress=None, raw=None, run_id=None, name=None, bat
     return root
 
 
+def _parse_cli_params(args):
+    params = {}
+    if args.lookback is not None:
+        params["lookback"] = args.lookback
+    for item in args.params or ():
+        if "=" not in item:
+            raise ValueError(f"参数格式应为 KEY=VALUE，收到 {item!r}")
+        key, raw = item.split("=", 1)
+        key = key.strip()
+        raw = raw.strip()
+        if not key:
+            raise ValueError(f"参数名不能为空：{item!r}")
+        if key in params:
+            raise ValueError(f"重复的因子参数 {key}")
+        try:
+            val = json.loads(raw)
+        except ValueError:
+            val = raw
+        params[key] = val
+    return params
+
+
+def _fmt_pct(val, signed=True):
+    if val is None:
+        return "—"
+    return f"{val * 100:+.2f}%" if signed else f"{val * 100:.2f}%"
+
+
+def _fmt_num(val, digits=4, signed=False):
+    if val is None:
+        return "—"
+    return f"{val:+.{digits}f}" if signed else f"{val:.{digits}f}"
+
+
+def print_factor_catalog(cat):
+    print("内置因子 (--factor):")
+    for key, item in cat["builtin"].items():
+        defaults = ", ".join(f"{k}={v.get('default')}" for k, v in item["parameters"].items())
+        print(f"  {key:<16} {item['title']}（{defaults}）— {item['description']}")
+    print("\n已有策略信号 (--strategy):")
+    for key, item in cat["strategies"].items():
+        defaults = ", ".join(f"{k}={v.get('default', '?')}" for k, v in item["parameters"].items())
+        print(f"  {key:<16} {item['title']}（{defaults}）— {item.get('description') or '策略打分'}")
+
+
+def run_corr_cli(args):
+    from .research.factor import evaluate_correlation
+
+    items = [part for part in args.corr.split(",") if part.strip()]
+    result = evaluate_correlation(args.data, items=items, universe=args.universe, start=args.start,
+                                  end=args.end, threshold=args.threshold)
+    if args.json_out == "-":
+        print(json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False))
+        return result
+    if args.json_out:
+        out_path = Path(args.json_out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        write_json(out_path, result)
+    labels = [item["label"] for item in result["items"]]
+    width = max(12, *(len(x) + 2 for x in labels))
+    print(f"多因子相关性 · {result['universe_title']} ({result['universe']}) | "
+          f"区间: {result['actual_start']} 至 {result['actual_end']} | 快照: {result['snapshot']}")
+    for n, item in enumerate(result["items"], 1):
+        params_text = ", ".join(f"{k}={v}" for k, v in item["params"].items()) or "无"
+        kind = "内置因子" if item["source"] == "builtin" else "策略信号"
+        print(f"  {n}. {item['label']}（{kind}: {item['key']}，参数: {params_text}，有效率 {item['valid_ratio'] * 100:.2f}%）")
+    for title, key in (("Rank 相关（Spearman，逐日截面平均）", "rank_corr"), ("Pearson 相关（逐日截面平均）", "pearson_corr")):
+        print(f"\n{title}:")
+        print(" " * width + "".join(f"{n:>8d}" for n in range(1, len(labels) + 1)))
+        for n, row in enumerate(result[key], 1):
+            cells = "".join(f"{'—':>8}" if v is None else f"{v:>8.2f}" for v in row)
+            print(f"{str(n) + '. ' + labels[n - 1]:<{width}}{cells}")
+    print(f"\n高相关提醒（|Rank 相关| >= {result['threshold']:.2f}）:")
+    if result["high_correlation"]:
+        for item in result["high_correlation"]:
+            print(f"  - {item['message']}")
+    else:
+        print("  可计算的组合中未发现高相关。")
+    if any(not pair["overlap_days"] for pair in result["pairs"]):
+        print("  部分组合没有可计算相关性的交易日，矩阵以 — 标记。")
+    if args.json_out:
+        print(f"\nJSON 结果已写入 {Path(args.json_out).resolve()}")
+    return result
+
+
+def run_factor_cli(args):
+    from .research import evaluate_factor
+
+    if args.list:
+        from .research import factor_catalog
+        cat = factor_catalog()
+        if args.json_out == "-":
+            print(json.dumps(cat, ensure_ascii=False, indent=2, allow_nan=False))
+        elif args.json_out:
+            path = Path(args.json_out)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            write_json(path, cat)
+        else:
+            print_factor_catalog(cat)
+        return cat
+    if args.corr is not None:
+        return run_corr_cli(args)
+    source = "builtin" if args.factor_key else "strategy"
+    key = args.factor_key or args.strategy_key
+    result = evaluate_factor(
+        args.data,
+        source=source,
+        key=key,
+        universe=args.universe,
+        start=args.start,
+        end=args.end,
+        horizons=args.horizons,
+        groups=args.groups,
+        params=_parse_cli_params(args),
+    )
+    if args.json_out == "-":
+        print(json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False))
+        return result
+    if args.json_out:
+        out_path = Path(args.json_out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        write_json(out_path, result)
+
+    f = result["factor"]
+    cov = result["coverage"]
+    src_label = "内置因子" if f["source"] == "builtin" else "策略信号"
+    params_text = ", ".join(f"{k}={v}" for k, v in f["params"].items()) or "无"
+    print(f"单因子检验 · {f['title']}（{src_label}: {f['key']}，参数: {params_text}）")
+    print(f"股票池: {result['universe_title']} ({result['universe']}) | 区间: {result['actual_start']} 至 {result['actual_end']} | 快照: {result['snapshot']}")
+    print(f"口径: {result['entry_rule']}")
+    print(f"样本覆盖: {cov['trading_days']} 个交易日，日均成分 {cov['avg_constituents']} 只，"
+          f"因子有效率 {cov['factor_valid_ratio'] * 100:.2f}%（缺失 {cov['factor_missing_days']} 股日）")
+    print("\n持有期衰减对比:")
+    print(f"{'持有期':<6} {'有效日':>6} {'均股数':>7} {'IC均值':>9} {'Rank IC':>9} {'Rank ICIR':>10} {'Rank IC胜率':>8} {'多空收益':>10} {'单调性':>8}")
+    for h in result["horizons"]:
+        hr = result["results"][str(h)]
+        mono = _fmt_num(hr["monotonicity"], 2, signed=True)
+        if hr["is_monotonic"]:
+            mono += "*"
+        print(f"{str(h) + '日':<6} {hr['evaluated_days']:>6d} {_fmt_num(hr['avg_n_stocks'], 1):>7} "
+              f"{_fmt_num(hr['ic_mean'], 4, True):>9} {_fmt_num(hr['rank_ic_mean'], 4, True):>9} "
+              f"{_fmt_num(hr['rank_icir'], 2, True):>10} {_fmt_pct(hr['rank_ic_positive_ratio'], False):>8} "
+              f"{_fmt_pct(hr['long_short']['mean_return']):>10} {mono:>8}")
+
+    primary = next((h for h in (5, *result["horizons"]) if str(h) in result["results"] and result["results"][str(h)]["evaluated_days"] > 0), result["horizons"][0])
+    ph = result["results"][str(primary)]
+    print(f"\n分组收益明细（持有 {primary} 日，{ph['quantile_days']} 个有效分组日，共 {result['groups']} 组，G1 最低 → G{result['groups']} 最高）:")
+    print(f"{'分组':<6} {'平均收益':>10} {'胜率':>8} {'估算累计':>10} {'平均股数':>8}")
+    for q in ph["quantiles"]:
+        print(f"{q['label']:<6} {_fmt_pct(q['mean_return']):>10} {_fmt_pct(q['win_rate'], False):>8} "
+              f"{_fmt_pct(q['cum_return']):>10} {_fmt_num(q['avg_count'], 1):>8}")
+    ls = ph["long_short"]
+    print(f"{'多空':<6} {_fmt_pct(ls['mean_return']):>10} {_fmt_pct(ls['win_rate'], False):>8} {_fmt_pct(ls['cum_return']):>10}")
+    if args.json_out:
+        print(f"\nJSON 结果已写入 {Path(args.json_out).resolve()}")
+    return result
+
+
 def main():
     args = parse_args()
     try:
@@ -258,10 +450,17 @@ def main():
             if args.days is not None:
                 policy = replace(policy, days=args.days)
             clean_runs(policy, dry_run=args.dry_run)
+        elif args.command == "factor":
+            if args.list:
+                run_factor_cli(args)
+            else:
+                from .web.jobs import engine_lock
+                with engine_lock():
+                    run_factor_cli(args)
         else:
             from .web.jobs import engine_lock
             with engine_lock():
                 run_experiment(args)
     except (ValueError, OSError) as exc:
-        action = {"clean": "清理", "serve": "启动服务", "backtest": "回测"}[args.command]
+        action = {"clean": "清理", "serve": "启动服务", "backtest": "回测", "factor": "因子检验"}[args.command]
         raise SystemExit(f"{action}失败，{exc}") from exc

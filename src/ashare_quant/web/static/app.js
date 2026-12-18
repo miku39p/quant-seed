@@ -595,8 +595,7 @@ function modelOptions(name){
   const missing=Object.hasOwn(opts.models,name)?'':option('',name+'（不可用，请重新选择）','');
   return missing+Object.entries(opts.models).map(([k,m])=>option(k,m.title,name)).join('');
 }
-function params(name,values={}){
-  const model=opts.models[name];
+function params(name,values={},model=opts.models[name]){
   if(!model)return '';
   return Object.entries(model.parameters).map(([key,p])=>{
     const supplied=Object.hasOwn(values,key);
@@ -616,24 +615,29 @@ function params(name,values={}){
     return `<label>${esc(p.title||key)}${control}${p.description?`<small>${esc(p.description)}</small>`:''}</label>`;
   }).join('');
 }
-function readParams(signal){
-  const model=opts.models[signal.querySelector('[name=model]').value];
+function readParams(signal,model=opts.models[signal.querySelector('[name=model]').value]){
   return Object.fromEntries([...signal.querySelectorAll('[data-param]')].map(el=>{
     const key=el.dataset.param, type=model.parameters[key].type;
     return [key,type==='boolean'?el.value==='true':type==='string'?el.value:Number(el.value)];
   }));
 }
+function strategyMeta(name){
+  const m=opts.models[name];
+  if(!m)return '';
+  return [m.style?'<span class="pill">'+esc(m.style)+'</span> ':'',esc(m.description||''),
+    m.logic?'<br>'+esc(m.logic):'',m.risk?'<br>风险提示：'+esc(m.risk):''].join('');
+}
 function signal(s){
   return `<div class="signal"><div class="row"><select aria-label="策略类型" name="model" data-missing="${esc(s.name)}" required>
     ${modelOptions(s.name)}</select>
     ${button('deleteSignal','移除')}</div>
-    <p class="strategyHint">${esc(opts.models[s.name]?.description)}</p><div class="fields">
+    <p class="strategyHint">${strategyMeta(s.name)}</p><div class="fields">
     ${input('weight','权重（0 至 1）',s.weight,ratio)}${input('count','持股数',s.count)}
     <div class="params">${params(s.name,s.params)}</div></div></div>`;
 }
 function updateSignal(select,values){
   const el=select.closest('.signal'), name=select.value;
-  el.querySelector('.strategyHint').textContent=opts.models[name]?.description||'';
+  el.querySelector('.strategyHint').innerHTML=strategyMeta(name);
   el.querySelector('.params').innerHTML=params(name,values);
 }
 let catalogRequest=0;
@@ -1288,7 +1292,7 @@ async function navigate(){
   const tab=['compare','run','periods','batch'].includes(route)?'history':route;
   for(const a of document.querySelectorAll('nav a'))a.classList.toggle('active',a.hash==='#'+tab);
   page.innerHTML='正在加载…';
-  if(['data','new','retry','split'].includes(route)){
+  if(['data','factor','new','retry','split'].includes(route)){
     const next=await api('options');
     if(current!==version)return;
     opts=next;
@@ -1300,6 +1304,7 @@ async function navigate(){
     },5000);
     dispose=()=>clearInterval(timer);
   }
+  if(route==='factor')return factorPage(current);
   if(route==='new'&&!id)return buildForm();
   if(route==='retry'){
     const p=await api('jobs/'+encodeURIComponent(id)+'/options');

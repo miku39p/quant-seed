@@ -540,3 +540,50 @@ a.runDates{min-height:32px;color:var(--green)}
   #market>.row:first-child{grid-column:1/-1}
   .marketControls{align-self:center}
 }
+
+#factorSourceTabs{display:inline-flex;gap:8px;margin-top:12px}
+#factorSourceTabs button[aria-pressed=true]{background:var(--green);color:#fff;border-color:var(--green)}
+#factorParams{margin-top:12px}
+.factorCards{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px;margin-top:16px}
+.factorCard{background:var(--paper);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+.factorCard small{display:block;font-size:12px;color:var(--quiet)}
+.factorCard b{display:block;font-size:clamp(16px,2vw,22px);margin-top:4px}
+.factorGrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.tableWrap{overflow-x:auto;margin-top:12px}
+.factorTable{width:100%;border-collapse:collapse;font-size:14px}
+.factorTable th,.factorTable td{text-align:right;white-space:nowrap}
+.factorTable th:first-child,.factorTable td:first-child{text-align:left}
+.factorTable tbody tr[data-horizon]{cursor:pointer}
+.factorTable tbody tr[data-horizon]:hover{background:#f7faf8}
+.factorTable tbody tr.selected{background:#eaf4ef}
+.factorTable.compact th,.factorTable.compact td{padding:7px 10px;font-size:13px}
+.factorTable tr.lsRow td{border-top:2px solid var(--line);background:#fafcfb}
+.factorChart{width:100%;height:auto;display:block;margin-top:10px}
+.factorLegend{display:flex;flex-wrap:wrap;gap:14px;font-size:12px;color:var(--quiet);margin-top:6px}
+.factorLegend i{display:inline-block;width:12px;height:3px;border-radius:2px;margin-right:6px;vertical-align:middle}
+.factorMeta p{margin:6px 0;line-height:1.6}
+.factorMeta code{background:var(--paper);padding:2px 6px;border-radius:6px;font-size:12px;color:var(--ink)}
+@media(max-width:940px){
+ .factorCards{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .factorGrid{grid-template-columns:1fr}
+}
+#factorModeTabs,#corrKind{display:inline-flex;gap:8px;margin-top:12px;flex-wrap:wrap}
+#factorModeTabs button[aria-pressed=true],#corrKind button[aria-pressed=true]{background:var(--green);color:#fff;border-color:var(--green)}
+#factorSourceTabs{margin-top:10px}
+.corrChoices h3{margin:12px 0 6px;font-size:14px}
+.corrGrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px}
+.corrChoice{display:flex;align-items:center;gap:8px;border:1px solid var(--line);border-radius:10px;padding:8px 10px;margin:0;cursor:pointer}
+.corrChoice small{display:block;color:var(--quiet);font-size:11px}
+.corrTable{width:100%;border-collapse:collapse;font-size:13px;margin-top:12px}
+.corrTable th,.corrTable td{padding:8px;border:1px solid var(--line);text-align:center;white-space:nowrap}
+.corrTable tbody th{text-align:left;font-weight:550}
+.corrWarning{margin-top:12px;padding:12px 14px;border-radius:10px;background:#fff4ec;border:1px solid #f0c9b4;color:#8a3b22;font-size:13px}
+.corrWarning ul{margin:6px 0 0;padding-left:18px}
+.corrOk{margin-top:12px;padding:10px 14px;border-radius:10px;background:#eef7f1;color:var(--green);font-size:13px}
+.strategyLibrary{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin-top:16px}
+.strategyCard{background:#fff;border:1px solid var(--line);border-radius:14px;padding:16px 18px;min-width:0}
+.strategyCard h3{margin:0;font-size:16px}
+.strategyCard h3 small{color:var(--quiet);font-weight:400;font-size:12px}
+.strategyCard p{margin:8px 0 0;font-size:13px;line-height:1.65;color:var(--ink)}
+.strategyCard .strategyRisk{color:#8a3b22}
+@media(max-width:720px){.strategyLibrary{grid-template-columns:1fr}}

@@ -15,7 +15,7 @@
 
 使用 Python 3.11 和 Qlib 对[本地日频数据](https://github.com/chenditc/investment_data/releases/tag/2026-12-14)进行单策略、组合和多方案回测。开发环境以 editable 模式加载 `refs/qlib` 子模块。发布环境安装从该子模块指定提交编译的 wheel。
 
-## v0.6.4 网页工作台
+## v0.7.2 网页工作台
 
 在 Linux 上完成下方开发环境准备后，运行 `uv run --locked quant-seed serve`，打开 [本机工作台](http://127.0.0.1:8765)。手机或电脑可通过受 Cloudflare Access 保护的现有 Tunnel 访问。外部域名需要显式配置，详见[网页使用与远程部署](docs/web.md)。
 
@@ -28,6 +28,8 @@
 组合方案可在「策略贡献」查看每个策略的累计盈亏、收益贡献、持仓重合度和入选股票明细。分析复用历史归档。点「生成独立对比方案」可比较完整原组合与各单策略的表现，每次最多带入 5 个单策略，超过时分组提交。详见[策略贡献](docs/web.md#策略贡献)。
 
 在「新建回测」勾选「批量测试参数」，为一个方案的各策略填写候选值，跨任意日期区间运行。每批只生成一条历史记录。在「参数排行与热力图」查看分段表现、对比参数并复跑明细。详见[批量测试参数](docs/web.md#批量测试参数)。
+
+打开[因子研究](docs/web.md#因子研究)可检验各持有期的 IC、Rank IC 与分组收益，比较多个信号的截面相关性，或查看策略库。命令行执行 `quant-seed factor --list` 可查看可用因子和策略。
 
 在「数据管理」按股票池和日期检查行情覆盖、历史成分及复权因子。在「每日账户」点「核对本次回测」，可对照本地行情核对选股、委托限制与分红送转推算，无需重跑。检查范围和限制见[数据管理](docs/web.md#数据管理)。
 
@@ -127,6 +129,9 @@ uv run --locked quant-seed backtest --config configs/strategies/compare.json \
 | `momentum` | 回看期内的涨幅 |
 | `reversal` | 回看期内涨幅的相反数 |
 | `double_ma` | 短均线除以长均线再减一，要求长窗口内收盘价齐全。按强度排序，不要求发生金叉 |
+| `low_volatility` | 日收益率样本标准差的相反数 |
+| `volume_momentum` | 上涨时将涨幅乘以短期均量与回看期均量之比，下跌时沿用原收益率 |
+| `multi_factor` | 对动量、低波动和均线偏离的当日截面排名百分位取等权平均 |
 
 新增等权选股策略时，在 [strategies](src/ashare_quant/strategies/) 下复制 `momentum.py` 并改名为 `my_signal.py`，在配置的 `strategies` 中填写 `"name": "my_signal"`。文件名采用 Python 标识符，以下划线开头的辅助模块会被忽略。
 
@@ -150,11 +155,11 @@ uv run --locked quant-seed backtest --config configs/strategies/compare.json \
 }
 ```
 
-顶层可设置 `title` 和 `description`，每个参数可设置 `title`、`description` 和 `default`。工作台和新生成的回测报告共用顶层 `title`。省略展示文件或名称留空时，显示文件名去掉扩展名后的策略标识，例如 `momentum`。已归档的报告保留回测时的名称。JSON 中的默认值须符合 Python 的参数约束，提交后按实际填写的值保存。命令行的 [回测配置](configs/strategies/) 仍要填写完整参数。
+顶层可设置 `title`、`description`、`style`、`logic` 和 `risk`，每个参数可设置 `title`、`description` 和 `default`。工作台和新生成的回测报告共用顶层 `title`。省略展示文件或名称留空时，显示文件名去掉扩展名后的策略标识，例如 `momentum`。已归档的报告保留回测时的名称。JSON 中的默认值须符合 Python 的参数约束，提交后按实际填写的值保存。命令行的 [回测配置](configs/strategies/) 仍要填写完整参数。
 
 「新建回测」和修改参数页面打开时读取策略，页面可见时每 5 秒检查一次。添加或修改策略文件和展示 JSON 后无需重启网页服务。修改共用基类或导入的依赖后需重启服务。只在策略目录放置可信代码，加载列表时会导入 Python 模块。
 
-三种策略共用调仓、成交、账户和报告流程。改变权重或下单规则时，需相应扩展 [交易逻辑](src/ashare_quant/portfolio.py)。开发环境下执行 `uv run --frozen python -m unittest discover -s tests -v` 可运行无需行情的测试。
+六种策略共用调仓、成交、账户和报告流程。改变权重或下单规则时，需相应扩展 [交易逻辑](src/ashare_quant/portfolio.py)。开发环境下执行 `uv run --frozen python -m unittest discover -s tests -v` 可运行无需行情的测试。
 
 ## 构建发布包
 

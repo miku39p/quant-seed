@@ -127,6 +127,23 @@ class BacktestTests(unittest.TestCase):
                 self.execute({"a": case()}, extra=["--benchmark", "SH000905"])
         self.assertFalse(Path("runs").exists())
 
+    def test_factor_library_strategies_run_in_independent_accounts(self):
+        # Only the initial signal has two members for the cross-sectional ranking.
+        cases = {}
+        for name in ("low_volatility", "multi_factor", "volume_momentum"):
+            config = case(interval=20)
+            signal = config["strategies"][0]
+            signal["name"] = name
+            if name == "volume_momentum":
+                signal["params"]["short_window"] = 1
+            cases[name] = config
+        root = self.execute(cases)
+        for name in cases:
+            with self.subTest(name=name):
+                folder = root / "cases" / name
+                self.assertFalse(pd.read_csv(folder / "fills.csv").empty)
+                self.assertEqual(pd.read_csv(folder / "contributions.csv").strategy.tolist(), [name])
+
     def test_future_expression_is_rejected(self):
         from unittest.mock import patch
         from ashare_quant import strategies
