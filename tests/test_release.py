@@ -33,6 +33,7 @@ class ReleaseTests(unittest.TestCase):
             for name in ("configs", "bundle", "package"):
                 (root / name).mkdir()
             runtime = {"trading": {"slippage_bps": 7}, "cleanup": {"auto_clean": True, "days": 30}}
+            runtime["market"] = {"auto_update": True, "update_time": "20:30", "retry_count": 2}
             (root / "configs/runtime.json").write_text(json.dumps(runtime))
             with patch.object(build_release, "ROOT", root):
                 build_release.write_release_config(root / "bundle", root / "package")
@@ -42,6 +43,8 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual(shipped["cleanup"]["days"], 30)
             self.assertEqual(shipped["resources"]["max_concurrent_jobs"], 1)
             self.assertEqual(shipped["resources"]["job_timeout_minutes"], 30)
+            self.assertEqual(shipped["market"], dict(auto_update=False, update_time="20:30", timezone="Asia/Shanghai",
+                                                     retry_count=2, retry_interval_minutes=60))
             expected = provenance.project_info()
             with patch.object(provenance, "PACKAGE", root / "package"):
                 self.assertEqual(provenance.project_info(), expected)
@@ -51,6 +54,7 @@ class ReleaseTests(unittest.TestCase):
         bundle = Path(os.environ["RELEASE_DIR"])
         self.assertTrue((bundle / "config.schema.json").is_file())
         self.assertFalse(json.loads((bundle / "configs/runtime.json").read_text())["cleanup"]["auto_clean"])
+        self.assertFalse(json.loads((bundle / "configs/runtime.json").read_text())["market"]["auto_update"])
         self.assertTrue((bundle / "configs/strategies/compare.json").is_file())
         requirements = (bundle / "requirements.txt").read_text()
         self.assertNotIn("refs/qlib", requirements)

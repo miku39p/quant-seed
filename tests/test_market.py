@@ -10,6 +10,7 @@ import threading
 import unittest
 from contextlib import chdir
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from ashare_quant.cli import parse_args
@@ -48,7 +49,7 @@ def metadata(blob):
     return dict(tag_name=NEW, draft=False, prerelease=False, assets=[asset])
 
 
-class MarketTests(unittest.TestCase):
+class MarketFixture(unittest.TestCase):
     def setUp(self):
         self.enterContext(chdir(self.enterContext(tempfile.TemporaryDirectory())))
         jobs.initialize()
@@ -61,6 +62,8 @@ class MarketTests(unittest.TestCase):
             io.BytesIO(json.dumps(self.doc).encode() if url == github.LATEST else self.blob)))
         self.stop = threading.Event()
 
+
+class MarketTests(MarketFixture):
     def job(self, action="update", reserve=0):
         with manager.lock("ready.lock"):
             manager.submit({"action": action})
@@ -221,9 +224,10 @@ class MarketTests(unittest.TestCase):
         self.assertEqual(snapshot.current(), self.old)
 
 
-class ScheduleTests(unittest.TestCase):
+class ScheduleTests(MarketFixture):
     def setUp(self):
-        MarketTests.setUp(self)
+        super().setUp()
+        self.enterContext(patch.object(manager.shutil, "disk_usage", return_value=SimpleNamespace(free=4 * 1024**3)))
         manager.STATE.mkdir(parents=True, exist_ok=True)
         manager.save(manager.SCHEDULE, dict(auto_update=True))
 
@@ -361,12 +365,13 @@ class ScheduleTests(unittest.TestCase):
         self.fetch.assert_not_called()
 
     def test_manual_install_today_skips_schedule(self):
-        with manager.lock("ready.lock"):
+        with manager.lock("ready.lock"), patch.object(manager, "clock", return_value=self.at("2026-12-18T11:00")):
             manager.submit({"action": "update"})
             manager.process(0, self.stop)
         self.assertEqual(manager.read(manager.STATUS)["trigger"], "manual")
         plan, _ = self.tick("2026-12-18T22:00")
         self.assertTrue(plan["done"])
+        self.assertEqual(plan["last_auto"]["state"], "skipped")
         self.assertEqual(self.fetch.call_count, 2)
 
     def test_manual_check_keeps_last_auto_result(self):
@@ -398,17 +403,92 @@ class ScheduleTests(unittest.TestCase):
         disk = manager.status()["disk"]
         self.assertEqual((disk["basis"], disk["estimated"], disk["archive_bytes"]), ("local", False, 100 * 1024**2))
         manager.save(manager.STATUS, dict(latest=dict(version=NEW, size=200 * 1024**2)))
-        disk = manager.status()["disk"]
+        required = (500 + 1024) * 1024**2
+        with patch.object(manager.shutil, "disk_usage", return_value=SimpleNamespace(free=required)):
+            disk = manager.status()["disk"]
         self.assertEqual((disk["basis"], disk["archive_bytes"]), ("latest", 200 * 1024**2))
         self.assertEqual(disk["required_bytes"], 200 * 1024**2 * 5 // 2 + disk["reserve_bytes"])
         self.assertTrue(disk["enough"])
         self.assertIsNone(disk["warning"])
-        with patch.object(manager.shutil, "disk_usage", return_value=shutil_usage(1024)):
+        with patch.object(manager.shutil, "disk_usage", return_value=SimpleNamespace(free=required - 1)):
             disk = manager.status()["disk"]
         self.assertFalse(disk["enough"])
         self.assertIn("磁盘空间不足", disk["warning"])
 
+    def test_pinned_server_pauses_external_worker_without_consuming_retry(self):
+        with manager.local_worker(self.old, 0):
+            self.assertFalse(manager.status(self.old)["schedule"]["enabled"])
+            plan, task = self.tick("2026-12-18T22:00")
+            self.assertEqual((plan, task), (dict(auto_update=True), {}))
+            self.fetch.assert_not_called()
+            self.assertTrue(self.old.is_dir())
+        plan, _ = self.tick("2026-12-18T22:01")
+        self.assertEqual(plan["last_auto"]["attempt"], 1)
+        self.assertEqual(snapshot.current().name, NEW)
 
-def shutil_usage(free):
-    import shutil
-    return shutil._ntuple_diskusage(free, 0, free)
+    def test_pin_during_download_prevents_retirement(self):
+        fetch = self.fetch.side_effect
+
+        def pin_before_install(url):
+            if url != github.LATEST:
+                self.enterContext(manager.local_worker(self.old, 0))
+            return fetch(url)
+
+        self.fetch.side_effect = pin_before_install
+        plan, task = self.tick("2026-12-18T22:00")
+        self.assertTrue(plan["done"])
+        self.assertEqual(task["stage"], "新快照已启用，旧行情清理未完成")
+        self.assertTrue(self.old.is_dir())
+        self.assertTrue(manager.status()["pending_cleanup"])
+
+    def test_switch_and_schedule_share_submission_lock(self):
+        with manager.lock("submit.lock"):
+            plan, task = self.tick("2026-12-18T22:00")
+        self.assertEqual((plan, task), (dict(auto_update=True), {}))
+        self.fetch.assert_not_called()
+        manager.set_schedule(dict(action="schedule", enabled=False))
+        self.tick("2026-12-18T22:01")
+        self.fetch.assert_not_called()
+
+    def test_disable_during_download_survives_completion(self):
+        self.doc["tag_name"] = OLD
+
+        def disable(url):
+            result = manager.set_schedule(dict(action="schedule", enabled=False))
+            self.assertFalse(result["schedule"]["enabled"])
+            return io.BytesIO(json.dumps(self.doc).encode())
+
+        self.fetch.side_effect = disable
+        plan, task = self.tick("2026-12-18T22:00")
+        self.assertEqual(task["stage"], "当前行情已是最新")
+        self.assertFalse(plan["auto_update"])
+        self.assertEqual(plan["last_auto"]["attempt"], 1)
+        self.tick("2026-12-18T23:00")
+        self.fetch.assert_called_once()
+
+    def test_next_run_respects_end_of_retry_window(self):
+        Path("configs").mkdir()
+        Path("configs/runtime.json").write_text('{"market":{"update_time":"18:00"}}')
+        self.doc["tag_name"] = OLD
+        self.tick("2026-12-18T18:00")
+        for hour, expected in (("18:30", "2026-12-18T19:00"), ("19:30", "2026-12-18T19:30"),
+                               ("20:00", "2026-12-19T18:00"), ("21:00", "2026-12-19T18:00")):
+            with self.subTest(hour=hour), patch.object(manager, "clock", return_value=self.at("2026-12-18T" + hour)):
+                self.assertEqual(manager.schedule()["next_run"], manager.iso(self.at(expected)))
+        self.tick("2026-12-18T21:00")
+        self.fetch.assert_called_once()
+
+    def test_schedule_failure_logged_once_and_manual_check_still_runs(self):
+        with patch.object(self.stop, "wait", side_effect=[False, False, False, True]), \
+                patch.object(manager, "schedule_tick") as tick, \
+                self.assertLogs(level="ERROR") as logs:
+            def fail(*_):
+                if tick.call_count == 2:
+                    manager.submit({"action": "check"})
+                raise ValueError("bad plan")
+
+            tick.side_effect = fail
+            manager.worker(0, self.stop)
+        self.assertEqual(len(logs.output), 1)
+        self.assertIn("行情自动更新调度异常", logs.output[0])
+        self.assertEqual(manager.read(manager.STATUS)["state"], "success")

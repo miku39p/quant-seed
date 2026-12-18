@@ -1,31 +1,28 @@
 """One durable update request shared by the local Web server and the updater."""
 
 import json
+import logging
 import math
 import os
-import re
 import shutil
 import tempfile
 import threading
 from contextlib import contextmanager
 from dataclasses import asdict
-from datetime import datetime, time, timedelta, timezone
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
-from ..config import runtime_section
 from ..web import jobs
 from ..web.resources import load_resources
 from . import snapshot
-from .providers import PROVIDERS
-from .providers import github
+from .providers import PROVIDERS, github
+from .schedule import load_settings, next_run
 
 STATE = Path("state/market")
 REQUEST = STATE / "request.json"
 STATUS = STATE / "status.json"
 SCHEDULE = STATE / "schedule.json"
-DEFAULTS = dict(auto_update=False, update_time="22:00", timezone="Asia/Shanghai",
-                retry_count=1, retry_interval_minutes=60)
 FALLBACK_ARCHIVE = 600 * 1024**2
 INSTALLED = {"新快照已启用", "新快照已启用，旧行情清理未完成"}
 PROVIDER = PROVIDERS["github"]
@@ -87,10 +84,12 @@ def status(pinned=None, reserve_mb=None):
             if snapshot.dated(entry.name) and not entry.is_symlink() and (entry / "calendars/day.txt").is_file():
                 versions.append(entry.name)
     local = snapshot.describe(current)
+    task = read(STATUS)
+    reserve = (load_resources().min_free_disk_mb if reserve_mb is None else reserve_mb) * 1024**2
     return dict(local=local, versions=versions, free=usage.free, pinned=pinned is not None,
                 pending_cleanup=pinned is None and (any(obsolete(current)) or any(retired())),
-                online=online() if pinned is None else False, task=read(STATUS),
-                schedule=schedule(pinned), disk=disk_estimate(usage.free, read(STATUS), local, reserve_mb),
+                online=online() if pinned is None else False, task=task,
+                schedule=schedule(pinned), disk=disk_estimate(usage.free, task, reserve),
                 sources=[dict(id=p.key, name=p.name, mode=p.mode, active=p is PROVIDER)
                          for p in PROVIDERS.values()])
 
@@ -124,37 +123,16 @@ def submit(body, pinned=None):
         return task
 
 
-def market_settings():
-    """Runtime defaults, overridden by the switch saved from the Web page."""
-    values = DEFAULTS | runtime_section("market")
-    if values.keys() - DEFAULTS.keys():
-        raise ValueError("market 包含未知设置")
-    if type(values["auto_update"]) is not bool:
-        raise ValueError("market.auto_update 必须是布尔值")
-    if not isinstance(values["update_time"], str) or not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", values["update_time"]):
-        raise ValueError("market.update_time 必须是 HH:MM 格式")
-    try:
-        tz = ZoneInfo(values["timezone"])
-    except (TypeError, ValueError, ZoneInfoNotFoundError):
-        raise ValueError("market.timezone 无效") from None
-    for name, low, high in (("retry_count", 0, 12), ("retry_interval_minutes", 1, 720)):
-        if type(values[name]) is not int or not low <= values[name] <= high:
-            raise ValueError(f"market.{name} 必须是 {low} 到 {high} 之间的整数")
-    saved = read(SCHEDULE)
-    enabled = saved.get("auto_update") if type(saved.get("auto_update")) is bool else values["auto_update"]
-    return dict(values, tz=tz, enabled=enabled), saved
-
-
-def window(settings, moment):
-    """Today's plan: the scheduled instant, the retry slots and the end of the catch-up window."""
-    local = moment.astimezone(settings["tz"])
-    hour, minute = map(int, settings["update_time"].split(":"))
-    start = datetime.combine(local.date(), time(hour, minute), settings["tz"])
-    step = timedelta(minutes=settings["retry_interval_minutes"])
-    slots = [start + step * i for i in range(settings["retry_count"] + 1)]
-    # Attempts missed while stopped are caught up only until one interval after the last slot.
-    tomorrow = datetime.combine(local.date() + timedelta(days=1), time(), settings["tz"])
-    return local, start, slots, min(slots[-1] + step, tomorrow)
+def daily_plan(moment):
+    settings = load_settings()
+    local = moment.astimezone(ZoneInfo(settings["timezone"]))
+    plan = read(SCHEDULE)
+    today = local.date().isoformat()
+    if plan.get("day") != today:
+        plan = {k: v for k, v in plan.items() if k in ("auto_update", "last_auto")} | dict(day=today)
+    if type(plan.get("auto_update")) is bool:
+        settings["auto_update"] = plan["auto_update"]
+    return settings, plan, local
 
 
 def iso(moment):
@@ -162,26 +140,12 @@ def iso(moment):
 
 
 def schedule(pinned=None):
-    settings, saved = market_settings()
-    local, start, slots, end = window(settings, clock())
-    today = local.date().isoformat()
-    same = saved.get("day") == today
-    attempts = saved.get("attempts", 0) if same else 0
-    done = bool(saved.get("done")) if same else False
-    enabled = settings["enabled"] and pinned is None
-    upcoming = None
-    if enabled and not done and attempts < len(slots):
-        if attempts == 0:
-            upcoming = start if local < end else None
-        else:
-            upcoming = max(datetime.fromisoformat(saved["next_attempt"]), slots[attempts])
-            upcoming = upcoming if upcoming < end else None
-    if enabled and upcoming is None:
-        upcoming = start + timedelta(days=1)
+    settings, plan, local = daily_plan(clock())
+    enabled = settings["auto_update"] and pinned is None
     return dict(enabled=enabled, time=settings["update_time"], timezone=settings["timezone"],
                 retry_count=settings["retry_count"], retry_interval_minutes=settings["retry_interval_minutes"],
-                next_run=iso(upcoming) if upcoming else None, last_run=saved.get("last_auto"),
-                done_today=done)
+                next_run=iso(next_run(settings, plan, local)) if enabled else None,
+                last_run=plan.get("last_auto"), done_today=bool(plan.get("done")))
 
 
 def set_schedule(body, pinned=None):
@@ -189,14 +153,13 @@ def set_schedule(body, pinned=None):
         raise ValueError("当前以 --data 固定行情目录，请使用默认数据目录更新")
     if set(body) != {"action", "enabled"} or type(body["enabled"]) is not bool:
         raise ValueError("自动更新开关只接受 enabled 为 true 或 false")
-    market_settings()
+    load_settings()
     with lock("submit.lock", wait=True):
         save(SCHEDULE, read(SCHEDULE) | dict(auto_update=body["enabled"]))
     return status()
 
 
-def disk_estimate(free, task, local, reserve_mb=None):
-    reserve = (load_resources().min_free_disk_mb if reserve_mb is None else reserve_mb) * 1024**2
+def disk_estimate(free, task, reserve):
     latest = task.get("latest") or {}
     pointer = snapshot.ROOT / "current.json"
     source = read(pointer) if pointer.is_file() and not pointer.is_symlink() else {}
@@ -219,68 +182,60 @@ def record_auto(plan, state, stage, attempt):
     save(SCHEDULE, plan)
 
 
+@lock("submit.lock", wait=True)
 def finish_auto(task):
-    settings, plan = market_settings()
-    attempt = task.get("attempt", 1)
-    if task["state"] == "success" and task["stage"] in INSTALLED:
+    # The switch may have changed during the download. Always merge into the latest plan.
+    plan = read(SCHEDULE)
+    if task["stage"] in INSTALLED or task["stage"].startswith("磁盘空间不足"):
         plan["done"] = True
-    elif attempt > settings["retry_count"] or task["stage"].startswith("磁盘空间不足"):
-        plan["done"] = True
-    else:
-        plan["next_attempt"] = iso(datetime.fromisoformat(task.get("auto_time") or now())
-                                   + timedelta(minutes=settings["retry_interval_minutes"]))
-    record_auto(plan, task["state"], task["stage"], attempt)
+    record_auto(plan, task["state"], task["stage"], task["attempt"])
 
 
-def schedule_tick(reserve, stop, moment=None):
-    """Start one scheduled update when due. Runs only inside the updater loop."""
+def queue_auto(reserve, moment):
+    """Called under the submission and pin locks. Only the download runs outside them."""
     if REQUEST.exists():
-        return
-    settings, plan = market_settings()
-    if not settings["enabled"]:
-        return
-    moment = moment or clock()
-    local, start, slots, end = window(settings, moment)
-    today = local.date().isoformat()
-    if plan.get("day") != today:
-        plan = {k: v for k, v in plan.items() if k in ("auto_update", "last_auto")} | dict(day=today, attempts=0)
-    attempts = plan.get("attempts", 0)
-    if local < start or local >= end or plan.get("done") or attempts >= len(slots):
-        return
-    if attempts and moment < max(datetime.fromisoformat(plan["next_attempt"]), slots[attempts]):
-        return
-    attempt = attempts + 1
-    plan.update(attempts=attempt, next_attempt=iso(moment + timedelta(minutes=settings["retry_interval_minutes"])))
+        return False
+    settings, plan, local = daily_plan(moment)
+    if not settings["auto_update"] or next_run(settings, plan, local) > local:
+        return False
+    attempt = plan.get("attempts", 0) + 1
+    retry = moment.astimezone(timezone.utc) + timedelta(minutes=settings["retry_interval_minutes"])
+    plan.update(attempts=attempt, next_attempt=iso(retry))
+    plan["done"] = next_run(settings, plan, local).date() != local.date()
     pointer = snapshot.ROOT / "current.json"
     installed = read(pointer).get("installed") if pointer.is_file() else None
-    if installed and datetime.fromisoformat(installed).astimezone(settings["tz"]).date() == local.date():
+    if installed and datetime.fromisoformat(installed).astimezone(local.tzinfo).date() == local.date():
         plan["done"] = True
         record_auto(plan, "skipped", "今天已更新过行情，跳过定时更新", attempt)
-        return
+        return False
     if jobs.has_pending():
-        plan["done"] = attempt >= len(slots)
-        record_auto(plan, "deferred", "有回测排队或运行，已推迟定时更新" + ("，稍后重试" if not plan["done"] else "，今天不再重试"), attempt)
-        return
+        message = "有回测排队或运行，已推迟定时更新" + ("，今天不再重试" if plan["done"] else "，稍后重试")
+        record_auto(plan, "deferred", message, attempt)
+        return False
     current = snapshot.current()
     usage = shutil.disk_usage(current if current.is_dir() else snapshot.ROOT if snapshot.ROOT.is_dir() else ".")
-    disk = disk_estimate(usage.free, read(STATUS), None, reserve // 1024**2)
+    prior = read(STATUS)
+    disk = disk_estimate(usage.free, prior, reserve)
     if not disk["enough"]:
         plan["done"] = True
         record_auto(plan, "skipped", "磁盘空间不足，已跳过定时更新。" + disk["warning"], attempt)
-        return
-    with lock("submit.lock", wait=True):
-        if REQUEST.exists() or jobs.has_pending():
-            plan["done"] = attempt >= len(slots)
-            record_auto(plan, "deferred", "有回测排队或运行，已推迟定时更新" + ("，稍后重试" if not plan["done"] else "，今天不再重试"), attempt)
-            return
-        prior = read(STATUS)
-        save(STATUS, dict(action="update", trigger="auto", attempt=attempt, state="queued", stage="等待更新进程",
-                          progress=0, started=now(), latest=prior.get("latest"), checked=prior.get("checked")))
-        save(REQUEST, dict(action="update", trigger="auto"))
-    task = read(STATUS) | dict(auto_time=iso(moment))
-    save(STATUS, task)
+        return False
+    save(STATUS, dict(action="update", trigger="auto", attempt=attempt, state="queued", stage="等待更新进程",
+                      progress=0, started=now(), latest=prior.get("latest"), checked=prior.get("checked")))
     save(SCHEDULE, plan)
-    process(reserve, stop)
+    save(REQUEST, dict(action="update", trigger="auto"))
+    return True
+
+
+def schedule_tick(reserve, stop, moment=None):
+    # A pinned server or an in-flight submission can defer this poll without consuming a retry.
+    try:
+        with lock("pinned.lock"), lock("submit.lock"):
+            queued = queue_auto(reserve, moment or clock())
+    except jobs.Busy:
+        return
+    if queued:
+        process(reserve, stop)
 
 
 def obsolete(active):
@@ -327,7 +282,7 @@ def retired():
 
 def retire_old():
     # Readers finish before rename, but need not wait for thousands of unlinks.
-    with lock("snapshot.lock", wait=True):
+    with lock("pinned.lock"), lock("snapshot.lock", wait=True):
         for path in list(obsolete(snapshot.current())):
             trash = Path(tempfile.mkdtemp(dir=snapshot.ROOT, prefix=".incoming-"))
             try:
@@ -422,17 +377,11 @@ def process(reserve, stop):
     task["finished"] = now()
     save(STATUS, task)
     REQUEST.unlink(missing_ok=True)
-    try:
-        if task.get("trigger") == "auto":
+    if task.get("trigger") == "auto":
+        try:
             finish_auto(task)
-        elif task.get("action") == "update" and task["state"] == "success" and task["stage"] in INSTALLED:
-            settings, plan = market_settings()
-            today = clock().astimezone(settings["tz"]).date().isoformat()
-            if plan.get("day") != today or not plan.get("done"):
-                plan = {k: v for k, v in plan.items() if k != "next_attempt"} | dict(day=today, done=True)
-                save(SCHEDULE, plan)
-    except (OSError, ValueError):
-        pass
+        except (OSError, ValueError):
+            logging.exception("保存自动更新结果失败")
 
 
 def worker(reserve_mb, stop):
@@ -447,19 +396,28 @@ def worker(reserve_mb, stop):
             save(STATUS, task)
             REQUEST.unlink(missing_ok=True)
         with lock("ready.lock"):
+            schedule_error = False
             while not stop.wait(0.5):
                 if REQUEST.is_file():
                     process(reserve_mb * 1024**2, stop)
                 else:
                     try:
                         schedule_tick(reserve_mb * 1024**2, stop)
+                        schedule_error = False
                     except Exception:
-                        pass  # A broken schedule must not stop manual updates.
+                        if not schedule_error:
+                            logging.exception("行情自动更新调度异常")
+                        schedule_error = True
 
 
 @contextmanager
 def local_worker(pinned, reserve_mb):
-    if pinned is not None or os.environ.get("QUANT_SEED_EXTERNAL_UPDATER") == "1" or online():
+    if pinned is not None:
+        # The external updater must also respect --data, even if a download is already in progress.
+        with lock("pinned.lock", shared=True, wait=True):
+            yield
+        return
+    if os.environ.get("QUANT_SEED_EXTERNAL_UPDATER") == "1" or online():
         yield
         return
     stop = threading.Event()
@@ -474,7 +432,6 @@ def local_worker(pinned, reserve_mb):
 
 if __name__ == "__main__":
     import signal
-    from ..web.resources import load_resources
 
     shutdown = threading.Event()
     signal.signal(signal.SIGTERM, lambda *_: shutdown.set())

@@ -29,6 +29,7 @@ flowchart TD
 | [providers/base.py](../src/ashare_quant/data/providers/base.py) | 定义来源标识、显示名称、更新方式、版本描述及进度回调 |
 | [providers/github.py](../src/ashare_quant/data/providers/github.py) | 读取发布信息，流式下载、校验摘要和受限解压 |
 | [manager.py](../src/ashare_quant/data/manager.py) | 接收单个手动请求，协调锁、进度、切换及中断恢复，并在同一循环中执行定时更新 |
+| [schedule.py](../src/ashare_quant/data/schedule.py) | 校验定时配置，为网页和更新进程计算下一次执行时间 |
 | [snapshot.py](../src/ashare_quant/data/snapshot.py) | 解析默认和历史版本，统计占用，校验候选目录 |
 | [market.js](../src/ashare_quant/web/static/market.js) | 展示版本、剩余磁盘、预计更新空间、上次检查、当前阶段、失败原因和自动更新开关 |
 | `state/market/` | 当前请求、最近一次任务状态、自动更新开关与计划记录 `schedule.json`、文件锁，不保存令牌 |
@@ -51,8 +52,9 @@ flowchart TD
 
 v0.6.4 在更新进程的循环里加入定时更新，本地 `quant-seed serve` 的后台线程和独立的 `quant-seed-update.service` 都适用，不需要 cron 或 systemd timer。
 
-- **配置**。`configs/runtime.json` 的 `market` 段给出默认值：`auto_update` 为 `false`，`update_time` 为 `"22:00"`，`timezone` 为 `"Asia/Shanghai"`，`retry_count` 为 `1`，`retry_interval_minutes` 为 `60`。网页「数据管理」里的「每日自动更新」开关写入 `state/market/schedule.json`，不改配置文件，因此只读部署也能保存。`schedule.json` 中保存过开关时以它为准，否则用配置文件的默认值。
-- **时间窗口**。每天到 `update_time` 后执行第一次更新，做法与「立即更新」相同。若结果是「新快照已启用」或「新快照已启用，旧行情清理未完成」，当天结束。若上游尚未发布（「当前行情已是最新」）、失败或因回测推迟，则在 60 分钟后重试一次，共两次，即默认 22:00 和 23:00。重试不早于计划的重试时刻。
+- **配置**。`configs/runtime.json` 的 `market` 段给出默认值：`auto_update` 为 `false`，`update_time` 为 `"22:00"`，`timezone` 为 `"Asia/Shanghai"`，`retry_count` 为 `1`，`retry_interval_minutes` 为 `60`。网页「数据管理」里的「每日自动更新」开关写入 `state/market/schedule.json`，不改配置文件，因此只读部署也能保存。`schedule.json` 中保存过开关时以它为准，否则用配置文件的默认值。构建发布包时保留时区、时间和重试配置，自动更新默认关闭。
+- **关闭与固定目录**。关闭开关不会中断已入队的更新，后续尝试暂停。工作台用 `serve --data` 固定目录期间，独立进程暂停定时更新，已开始的下载也会保留旧快照。退出固定目录模式后，原开关设置继续生效。
+- **时间窗口**。每天到 `update_time` 后执行第一次更新，做法与「立即更新」相同。若结果是「新快照已启用」或「新快照已启用，旧行情清理未完成」，当天结束。若上游尚未发布（「当前行情已是最新」）、失败或因回测推迟，则按配置重试，默认在 60 分钟后重试一次，即 22:00 和 23:00。重试不早于计划的重试时刻。
 - **补做与错过**。在 22:00 之后、最后一次重试时刻再加一个间隔之前（默认 24:00 之前）打开开关或重启服务，会补做尚未执行的尝试；超过这个时间或在 22:00 之前打开，等到下一天的 22:00，不会在白天立即更新。23:00 之后才补做第一次时，重试会落到窗口之外，当天只执行一次。
 - **不打断回测**。有排队、运行或取消中的回测，或已有手动行情任务时不启动定时更新。回测导致的推迟算一次尝试，仍按间隔重试。定时更新写入与手动更新相同的请求文件，因此更新期间新回测同样暂缓入队。
 - **避免重复**。当天已经安装过新快照（包括白天手动更新）时，定时更新跳过并记录「今天已更新过行情，跳过定时更新」。

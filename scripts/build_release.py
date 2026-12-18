@@ -46,17 +46,19 @@ def build_env(release):
 
 
 def write_release_config(bundle, package):
-    """Ship effective trading settings without enabling local cleanup on another machine."""
+    """Ship runtime settings with automatic cleanup and market downloads disabled."""
     from contextlib import chdir
 
     from ashare_quant.cleanup import load_retention
     from ashare_quant.config import trading_options
+    from ashare_quant.data.schedule import load_settings
     from ashare_quant.provenance import project_info
     from ashare_quant.web.resources import load_resources
 
     with chdir(ROOT):
         settings = {"trading": trading_options({}), "cleanup": {**vars(load_retention()), "auto_clean": False}}
         settings["resources"] = vars(load_resources())
+        settings["market"] = dict(load_settings(), auto_update=False)
         metadata = project_info()
     (bundle / "configs").mkdir(exist_ok=True)
     (bundle / "configs/runtime.json").write_text(json.dumps(settings, indent=2) + "\n")
