@@ -15,7 +15,7 @@
 
 使用 Python 3.11 和 Qlib 对[本地日频数据](https://github.com/chenditc/investment_data/releases/tag/2026-12-14)进行单策略、组合和多方案回测。开发环境以 editable 模式加载 `refs/qlib` 子模块。发布环境安装从该子模块指定提交编译的 wheel。
 
-## v0.7.2 网页工作台
+## v0.8.0 网页工作台
 
 在 Linux 上完成下方开发环境准备后，运行 `uv run --locked quant-seed serve`，打开 [本机工作台](http://127.0.0.1:8765)。手机或电脑可通过受 Cloudflare Access 保护的现有 Tunnel 访问。外部域名需要显式配置，详见[网页使用与远程部署](docs/web.md)。
 
@@ -30,6 +30,12 @@
 在「新建回测」勾选「批量测试参数」，为一个方案的各策略填写候选值，跨任意日期区间运行。每批只生成一条历史记录。在「参数排行与热力图」查看分段表现、对比参数并复跑明细。详见[批量测试参数](docs/web.md#批量测试参数)。
 
 打开[因子研究](docs/web.md#因子研究)可检验各持有期的 IC、Rank IC 与分组收益，比较多个信号的截面相关性，或查看策略库。命令行执行 `quant-seed factor --list` 可查看可用因子和策略。
+
+打开[每日选股](docs/web.md#每日选股与信号生成)，按收盘行情试算下一交易日的仓位。传入持仓时会生成先卖后买的调仓清单。命令行可以复用已有方案。
+
+```bash
+uv run --locked quant-seed signals --config configs/strategies/compare_universes.json --case mom20_csi500 --cash 100000
+```
 
 在「数据管理」按股票池和日期检查行情覆盖、历史成分及复权因子。在「每日账户」点「核对本次回测」，可对照本地行情核对选股、委托限制与分红送转推算，无需重跑。检查范围和限制见[数据管理](docs/web.md#数据管理)。
 

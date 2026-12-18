@@ -56,6 +56,33 @@ def round_fee(fee):
     return float(Decimal(str(fee)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
 
 
+def slipped_price(cents, slippage, min_ticks, buy, lo, hi, factor=1.0):
+    """Apply symmetric tick rounding and clip to the execution day's bounds."""
+    ticks = int((cents * slippage).to_integral_value(rounding=ROUND_HALF_UP))
+    if slippage:
+        ticks = max(ticks, min_ticks)
+    if buy:
+        return min((cents + ticks) * factor / 100, hi)
+    return max((cents - ticks) * factor / 100, lo)
+
+
+def trade_fee(value, rate, minimum):
+    return round_fee(max(Decimal(str(value)) * Decimal(str(rate)), Decimal(str(minimum))))
+
+
+def affordable_shares(rule, price, cash, rate, minimum):
+    # A rounded fee can save up to half a cent. Test the actual bill at the upper bound.
+    budget = min((cash + 0.005) / (1 + rate), cash - round_fee(minimum))
+    cents = round(price * 100)
+    shares = rule.round_buy(max(0, budget) / price)
+    while shares:
+        value = shares * cents / 100
+        if value + trade_fee(value, rate, minimum) <= cash + 1e-9:
+            break
+        shares = rule.round_buy(shares - 1)
+    return shares
+
+
 def corporate_action(shares, ratio, reference):
     """Convert a holding at a share-count change into whole shares plus cash in lieu.
 

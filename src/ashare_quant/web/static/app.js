@@ -1305,6 +1305,7 @@ async function navigate(){
     dispose=()=>clearInterval(timer);
   }
   if(route==='factor')return factorPage(current);
+  if(route==='signals')return signalsPage(current);
   if(route==='new'&&!id)return buildForm();
   if(route==='retry'){
     const p=await api('jobs/'+encodeURIComponent(id)+'/options');

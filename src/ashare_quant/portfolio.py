@@ -9,7 +9,7 @@ from qlib.strategy.base import BaseStrategy
 from .exchange import ACTION_THRESHOLD, corporate_action, infer_action, rule_for
 
 
-def rank_portfolio(case, sample, signal_date, trade_date):
+def rank_portfolio(case, sample, signal_date, trade_date, *, scores_out=None):
     """Rank each signal on its own columns, retaining the source of every weight."""
     weights = defaultdict(list)
     contributions = []
@@ -18,7 +18,8 @@ def rank_portfolio(case, sample, signal_date, trade_date):
         frame = sample[list(fields.values())].copy()
         frame.columns = list(fields)
         try:
-            picks = signal.model.rank_targets(frame, signal.args)
+            options = {} if scores_out is None else {"scores_out": scores_out}
+            picks = signal.model.rank_targets(frame, signal.args, **options)
         except ValueError as exc:
             raise ValueError(f"{signal_date.date()} strategies[{i}] {signal.name}  {exc}") from exc
         share = case.exposure * signal.weight / signal.args.count

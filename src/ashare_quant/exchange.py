@@ -1,7 +1,7 @@
 """Daily opening auction approximation for the pinned Qlib Exchange."""
 
 from dataclasses import replace
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal
 from math import isclose
 
 import numpy as np
@@ -9,7 +9,8 @@ from qlib.backtest.decision import Order
 from qlib.backtest.exchange import Exchange
 
 from .rules import (ACTION_THRESHOLD, RULESET, TICK_CNY, corporate_action, infer_action,
-                    opening_bounds, price_bounds, round_fee, rule_for, whole_shares)
+                    affordable_shares, opening_bounds, price_bounds, round_fee, rule_for, slipped_price,
+                    trade_fee, whole_shares)
 
 PREVIOUS_AMOUNT = "Ref($amount, 1)"
 PREVIOUS = "Ref($close, 1)"
@@ -84,13 +85,8 @@ class OpenExchange(Exchange):
             return np.nan
         factor = float(self.get_factor(stock_id, start_time, end_time))
         cents = round(opening / factor * 100)
-        # Round the magnitude symmetrically. A half-tick costs one tick on either side.
-        ticks = int((cents * self.slippage).to_integral_value(rounding=ROUND_HALF_UP))
-        if self.slippage:
-            ticks = max(ticks, self.min_slippage_ticks)
-        if direction == Order.BUY:
-            return min((cents + ticks) * factor / 100, hi)
-        return max((cents - ticks) * factor / 100, lo)
+        return slipped_price(cents, self.slippage, self.min_slippage_ticks,
+                             direction == Order.BUY, lo, hi, factor)
 
     def round_amount_by_trade_unit(self, deal_amount, factor=None, stock_id=None,
                                    start_time=None, end_time=None):
@@ -103,22 +99,10 @@ class OpenExchange(Exchange):
         return self._active_rule.round_sell(deal_amount, self._active_holding)
 
     def _fee(self, value, rate):
-        proportional = Decimal(str(value)) * Decimal(str(rate))
-        return round_fee(max(proportional, Decimal(str(self.min_cost))))
+        return trade_fee(value, rate, self.min_cost)
 
     def _get_buy_amount_by_cash_limit(self, trade_price, cash, cost_ratio):
-        # Rounding can reduce the fee by up to half a cent. Start at the upper
-        # bound, then test the actual bill, including the minimum commission.
-        budget = min((cash + 0.005) / (1 + cost_ratio), cash - round_fee(self.min_cost))
-        rule = self._active_rule
-        cents = round(trade_price * 100)
-        shares = rule.round_buy(max(0, budget) / trade_price)
-        while shares:
-            value = shares * cents / 100
-            if value + self._fee(value, cost_ratio) <= cash + 1e-9:
-                break
-            shares = rule.round_buy(shares - 1)
-        return float(shares)
+        return float(affordable_shares(self._active_rule, trade_price, cash, cost_ratio, self.min_cost))
 
     def _calc_trade_info_by_order(self, order, position, dealt_order_amount):
         """Clip before Qlib tests the fee on the entire request. Preserve the original order."""

@@ -15,7 +15,7 @@ class EqualWeightStrategy:
         return {}
 
     @classmethod
-    def rank_targets(cls, sample, args):
+    def rank_targets(cls, sample, args, *, scores_out=None):
         import numpy as np
 
         valid = sample.loc[np.isfinite(sample.close) & (sample.close > 0)]
@@ -23,5 +23,7 @@ class EqualWeightStrategy:
         ranked = valid.assign(score=scores).loc[np.isfinite(scores)]
         if len(ranked) < args.count:
             raise ValueError(f"有效成分仅 {len(ranked)} 只，不足以选出 {args.count} 只")
+        if scores_out is not None:
+            scores_out.append(ranked["score"].astype(float))
         # 先按代码排序，让并列的排序结果可复现。
         return ranked.sort_index().nlargest(args.count, "score")

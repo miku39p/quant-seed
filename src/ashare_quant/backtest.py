@@ -52,14 +52,10 @@ def prepare_period(args):
     return Period(days, previous, first - 1, prices.astype(float).pct_change().iloc[1:])
 
 
-def make_plan(case, period):
-    """Load signal-day samples in bounded batches, retaining historical membership."""
-    trade_dates = period.days[::case.interval]
-    signals = period.days.insert(0, period.previous)[:-1:case.interval]
-    if max(s.history for s in case.signals) > period.history:
-        raise ValueError(f"{period.previous.date()} 之前没有足够的历史交易日预热")
+def load_signal_samples(case, signals, extra_fields=()):
+    """Load only the historical constituents and signal days requested."""
     # The factor converts the adjusted signal close into a share count.
-    fields = ["$close", "$factor"]
+    fields = ["$close", "$factor", *extra_fields]
     for signal in case.signals:
         fields.extend(signal.model.fields(signal.args).values())
     fields = list(dict.fromkeys(fields))
@@ -75,6 +71,16 @@ def make_plan(case, period):
         chunks.append(data.loc[data.index.get_level_values("datetime").isin(signals)])
     samples = pd.concat(chunks)
     samples = samples.loc[~samples.index.duplicated()].swaplevel().sort_index()
+    return members, samples
+
+
+def make_plan(case, period):
+    """Load signal-day samples in bounded batches, retaining historical membership."""
+    trade_dates = period.days[::case.interval]
+    signals = period.days.insert(0, period.previous)[:-1:case.interval]
+    if max(s.history for s in case.signals) > period.history:
+        raise ValueError(f"{period.previous.date()} 之前没有足够的历史交易日预热")
+    members, samples = load_signal_samples(case, signals)
     plan, contributions, coverage = {}, [], []
     for signal_date, trade_date in zip(signals, trade_dates, strict=True):
         if signal_date not in samples.index:

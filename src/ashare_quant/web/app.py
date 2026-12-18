@@ -146,6 +146,53 @@ def create_app(args):
                 threshold=payload.get("threshold", DEFAULT_CORR_THRESHOLD),
             )
 
+    @manager.lock("snapshot.lock", shared=True, wait=True)
+    def signals_catalog(request):
+        from ..signals import MAX_SIGNAL_STRATEGIES, resolve_dates
+        data = active()
+        date_info = {"calendar_first": None, "calendar_last": None, "signal_date": None,
+                     "execution_date": None, "execution_date_estimated": False}
+        if (data / "calendars/day.txt").is_file():
+            resolved = resolve_dates(data)
+            date_info = {k: resolved[k] for k in date_info}
+        return JSONResponse(dict(
+            **catalog(),
+            universes=UNIVERSES,
+            snapshot=data.resolve().name,
+            **date_info,
+            default_cash=100_000,
+            default_topk=10,
+            default_universe="csi300",
+            max_strategies=MAX_SIGNAL_STRATEGIES,
+            trading=trading_options({}),
+        ))
+
+    def run_signals_api(body):
+        from ..signals import generate_signals
+        if not isinstance(body, dict):
+            raise ValueError("请求体必须是 JSON 对象")
+        allowed = {"universe", "signal_date", "topk", "cash", "exposure",
+                   "strategy", "params", "strategies", "positions", "snapshot"}
+        unknown = set(body) - allowed
+        if unknown:
+            raise ValueError(f"请求包含未支持的参数：{', '.join(sorted(unknown))}")
+        if any(body[key] is None for key in body.keys() - {"signal_date", "positions"}):
+            raise ValueError("请填写有效的信号参数")
+        with manager.lock("snapshot.lock", shared=True, wait=True), jobs.engine_lock():
+            data = active(dict(body))
+            return generate_signals(
+                data,
+                universe=body.get("universe", "csi300"),
+                requested_date=body.get("signal_date"),
+                topk=body.get("topk", 10),
+                cash=body.get("cash", 100_000),
+                exposure=body.get("exposure", 1.0),
+                strategy=body.get("strategy"),
+                params=body.get("params"),
+                strategy_specs=body.get("strategies"),
+                positions=body.get("positions"),
+            )
+
     def check_account(request):
         from ..cleanup import archive_lock
         with jobs.engine_lock(), archive_lock():
@@ -180,6 +227,8 @@ def create_app(args):
             return JSONResponse(await run_in_threadpool(run_factor, body))
         if request.url.path == "/api/factor/corr":
             return JSONResponse(await run_in_threadpool(run_corr, body))
+        if request.url.path == "/api/signals/generate":
+            return JSONResponse(await run_in_threadpool(run_signals_api, body))
         if "key" in request.path_params:
             if not isinstance(body, dict) or set(body) != {"cases"} or not isinstance(body["cases"], list):
                 raise ValueError("请确认要删除的方案")
@@ -236,7 +285,7 @@ def create_app(args):
         name = request.path_params.get("name", "index.html")
         if name == "report.js":
             return FileResponse(STATIC.parents[1] / name)
-        if name not in ("index.html", "app.js", "benchmark.js", "batch.js", "market.js", "quality.js", "attribution.js", "factor.js", "style.css"):
+        if name not in ("index.html", "app.js", "benchmark.js", "batch.js", "market.js", "quality.js", "attribution.js", "factor.js", "signals.js", "style.css"):
             raise FileNotFoundError
         return FileResponse(STATIC / name)
 
@@ -262,6 +311,8 @@ def create_app(args):
         Route("/api/factor/catalog", factor_meta),
         Route("/api/factor/run", submit, methods=["POST"]),
         Route("/api/factor/corr", submit, methods=["POST"]),
+        Route("/api/signals/catalog", signals_catalog),
+        Route("/api/signals/generate", submit, methods=["POST"]),
         Route("/api/models", lambda r: JSONResponse(catalog())),
         Route("/api/runs", lambda r: JSONResponse(results.history())),
         Route("/api/runs/reindex", lambda r: JSONResponse(results.history(force=True)), methods=["POST"]),

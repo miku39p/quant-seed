@@ -199,3 +199,21 @@ quant-seed factor --strategy double_ma --param fast=5 --param slow=20 --start 20
 quant-seed factor --corr momentum,low_volatility,ma_deviation,volume_ratio --start 2025-01-01 --end 2025-12-31
 quant-seed factor --corr momentum,strategy:multi_factor --start 2025-01-01 --end 2025-12-31 --json
 ```
+
+## 每日选股与信号生成
+
+在「每日选股」选择股票池、策略和信号日，输入可用现金和目标仓位。页面按信号日收盘及此前的行情和当日历史成分，试算下一交易日的一次调仓。结果可以复制，系统不会提交订单。
+
+- 默认使用本地快照的最新交易日。非交易日回退到上一交易日。请求日期已到下一交易日且快照尚未更新时，系统要求先更新行情。缺少未来日历时，执行日按下一个工作日估算，可能遇到节假日。
+- 最多组合 8 个策略，每个策略独立选出 1 至 500 只股票。策略权重合计须为 100%。股票重合时合并目标权重。组合按目标权重降序排列，同权按代码升序。候补的加权标准分只用于展示和候补排序，不参与选股。
+- 在「现有持仓」中每行填写代码和实际股数，如 `SH600519 100`。现金只填可用余额。重复代码合计股数。缺价持仓保留原股数，预算只包含可估值持仓和现金，需人工核对。入选股票缺少有效复权因子时停止试算。
+- 按已有持仓与理论目标的差额，应用回测的板块整手、零股卖出、滑点、费用和成交额限制。先卖后买，现金不足会缩减买单。预计市值按信号日未复权收盘价计，包含未卖出的余股。预计市值、剩余现金、滑点和费用之和等于预算。
+- 估算假设下一交易日开盘价等于信号日收盘价，持股和复权因子不变。实际开盘价、除权、停牌、涨跌停和卖单未成交都会影响结果。涨跌停提示仅描述信号日。
+
+```bash
+quant-seed signals --strategy momentum --param lookback=20 --topk 10 --cash 100000
+quant-seed signals --strategy momentum:0.6 --strategy reversal:0.4 --exposure 0.95 --positions 'SH600519:100,SZ000001:500' --export-csv orders.csv
+quant-seed signals --config configs/strategies/compare_universes.json --case mom20_csi500 --json signals.json
+```
+
+`--config` 默认读取首个方案，保留方案股票池、仓位和每个策略的选股数。显式传入 `--universe`、`--exposure`、`--topk` 可分别覆盖它们。调仓间隔仅供参考，单次试算不判断是否到了计划调仓日。用 `--date YYYY-MM-DD` 指定历史日期，`--json -` 将完整结果写到标准输出。CSV 在有持仓时导出调仓清单，空仓时导出目标仓位。
