@@ -628,3 +628,28 @@ class WebTests(unittest.TestCase):
         self.assertEqual(self.request(f"/api/runs/{RUN}/mix60_40/delete", {"cases": list(cfg["cases"])})[0], 404)
         self.assertEqual(results.load(RUN)[1], cfg)
         self.assertTrue((folder / "metrics.json").exists())
+
+    def test_market_schedule_toggle(self):
+        from ashare_quant.data import manager
+
+        toggle = dict(action="schedule", enabled=True)
+        self.assertEqual(self.request("/api/market", toggle)[0], 400)
+        self.assertFalse(manager.SCHEDULE.exists())
+        self.app = create_app(parse_args(["serve"]))
+        self.assertEqual(self.request("/api/market", toggle, origin="https://other.test")[0], 403)
+        for bad in (dict(action="schedule"), dict(action="schedule", enabled="yes"), toggle | {"time": "21:00"}):
+            self.assertEqual(self.request("/api/market", bad)[0], 400)
+        # The switch works even while the updater is offline and never queues a task.
+        status, body = self.request("/api/market", toggle)
+        self.assertEqual(status, 200)
+        info = json.loads(body)
+        self.assertTrue(info["schedule"]["enabled"])
+        self.assertIsNotNone(info["schedule"]["next_run"])
+        self.assertIn("required_bytes", info["disk"])
+        self.assertIs(manager.read(manager.SCHEDULE)["auto_update"], True)
+        self.assertFalse(manager.REQUEST.exists())
+        status, body = self.request("/api/market", dict(action="schedule", enabled=False))
+        self.assertEqual(status, 200)
+        self.assertFalse(json.loads(body)["schedule"]["enabled"])
+        self.assertIs(manager.read(manager.SCHEDULE)["auto_update"], False)
+        self.assertIs(json.loads(self.request("/api/market")[1])["schedule"]["enabled"], False)

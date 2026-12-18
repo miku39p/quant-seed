@@ -529,6 +529,12 @@ a.runDates{min-height:32px;color:var(--green)}
 #market progress{width:100%;height:10px;accent-color:var(--green)}
 #market [role=status]{font-weight:600}
 #market details{margin-top:6px;font-size:13px}
+.marketDisk{margin:8px 0 0;font-size:13px;color:var(--quiet)}
+.marketWarn{margin:8px 0 0;padding:8px 12px;border-radius:10px;background:#fbe9e4;color:var(--up);font-weight:600;font-size:13px}
+.marketSchedule{margin-top:14px;padding-top:10px;border-top:1px solid var(--line)}
+.marketSchedule label{font-weight:600;cursor:pointer}
+.marketSchedule p{margin:4px 0 0;font-size:13px;color:var(--quiet)}
+.marketSchedule p.error{color:var(--up)}
 @media(min-width:760px){
   #market{display:grid;grid-template-columns:1fr 1fr;gap:4px 24px}
   #market>.row:first-child{grid-column:1/-1}

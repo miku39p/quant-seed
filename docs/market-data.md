@@ -1,6 +1,6 @@
 # 行情来源与本地快照
 
-v0.6.1 将本地数据、行情来源和检查结果集中到「数据管理」。v0.6.2 接入 GitHub 全量日线包。现在可以手动检查和更新，后文的增量 API、盘中行情、定时更新和历史版本恢复属于后续设计。
+v0.6.1 将本地数据、行情来源和检查结果集中到「数据管理」。v0.6.2 接入 GitHub 全量日线包。现在可以手动检查和更新，也可以在网页打开每日自动更新。后文的增量 API、盘中行情和历史版本恢复属于后续设计。
 
 ## 数据流
 
@@ -28,14 +28,14 @@ flowchart TD
 | --- | --- |
 | [providers/base.py](../src/ashare_quant/data/providers/base.py) | 定义来源标识、显示名称、更新方式、版本描述及进度回调 |
 | [providers/github.py](../src/ashare_quant/data/providers/github.py) | 读取发布信息，流式下载、校验摘要和受限解压 |
-| [manager.py](../src/ashare_quant/data/manager.py) | 接收单个手动请求，协调锁、进度、切换及中断恢复 |
+| [manager.py](../src/ashare_quant/data/manager.py) | 接收单个手动请求，协调锁、进度、切换及中断恢复，并在同一循环中执行定时更新 |
 | [snapshot.py](../src/ashare_quant/data/snapshot.py) | 解析默认和历史版本，统计占用，校验候选目录 |
-| [market.js](../src/ashare_quant/web/static/market.js) | 展示版本、剩余磁盘、上次检查、当前阶段和失败原因 |
-| `state/market/` | 当前请求、最近一次任务状态、文件锁，不保存令牌 |
+| [market.js](../src/ashare_quant/web/static/market.js) | 展示版本、剩余磁盘、预计更新空间、上次检查、当前阶段、失败原因和自动更新开关 |
+| `state/market/` | 当前请求、最近一次任务状态、自动更新开关与计划记录 `schedule.json`、文件锁，不保存令牌 |
 | `data/qlib/<日期>/` | 每份快照包含 `calendars/`、`instruments/`、`features/`。程序下载的版本另有 `source.json` |
 | `data/qlib/current.json` | 当前版本、来源、压缩包字节数与 SHA-256、安装时间和交易日数。初始无此文件时兼容 `2026-12-14` |
 
-`GET /api/market` 只读本机状态。向同一路径提交 `{"action":"check"}` 、`{"action":"update"}` 或 `{"action":"cleanup"}`（仅重试清理），服务接受后返回 202，页面在任务期间轮询。只接受已注册的服务端来源，不接收下载 URL、目录、命令或凭证。任务完成前重复提交会返回 409。工作台要求同源请求和专用请求头，远程访问仍需 [Cloudflare Access](web.md)。
+`GET /api/market` 只读本机状态。向同一路径提交 `{"action":"check"}` 、`{"action":"update"}` 或 `{"action":"cleanup"}`（仅重试清理），服务接受后返回 202，页面在任务期间轮询。提交 `{"action":"schedule","enabled":true}` 或 `false` 开关每日自动更新，保存后返回 200 和最新状态；用 `--data` 固定目录时返回 400。只接受已注册的服务端来源，不接收下载 URL、目录、命令或凭证。任务完成前重复提交会返回 409。工作台要求同源请求和专用请求头，远程访问仍需 [Cloudflare Access](web.md)。
 
 ## 检查与更新
 
@@ -46,6 +46,18 @@ flowchart TD
 5. 校验通过后在同一文件系统内重命名快照目录，原子替换指针。下载失败、空间不足或校验失败时保留旧数据。服务重启时清理未发布的临时目录，标记中断。点「重试更新」从头下载。若中断发生在目录发布后、指针切换前，重试时核对来源与摘要记录并重新校验目录。同名未知目录不会被覆盖。
 6. 成功切换后，等正在读取的基准、报告和快照信息读取完毕，再移走并删除更早的受管快照。清理范围限于项目下载且来源与日期匹配的版本，以及初始导入的 `2026-12-14`。跳过符号链接、未知来源目录及含额外顶层文件的目录。若清理失败，新版本仍有效，可在「数据管理」点「清理旧快照」重新校验当前版本并重试，无需重复下载。
 7. 网页任务在入队时固定绝对路径，归档记录快照名。若填写表单期间切换了版本，提交时提示刷新。旧回测的归档结果及报告仍可查看。核对和切换基准需要原快照，清理后需另行恢复，不能用新版替代。复用参数、重试回测属于新任务，使用当前版本。命令行 `backtest --data <目录>` 可指定版本。用 `serve --data <目录>` 固定工作台后禁用网页更新，历史核对也只使用这个目录。
+
+## 每日自动更新与空间提示
+
+v0.6.4 在更新进程的循环里加入定时更新，本地 `quant-seed serve` 的后台线程和独立的 `quant-seed-update.service` 都适用，不需要 cron 或 systemd timer。
+
+- **配置**。`configs/runtime.json` 的 `market` 段给出默认值：`auto_update` 为 `false`，`update_time` 为 `"22:00"`，`timezone` 为 `"Asia/Shanghai"`，`retry_count` 为 `1`，`retry_interval_minutes` 为 `60`。网页「数据管理」里的「每日自动更新」开关写入 `state/market/schedule.json`，不改配置文件，因此只读部署也能保存。`schedule.json` 中保存过开关时以它为准，否则用配置文件的默认值。
+- **时间窗口**。每天到 `update_time` 后执行第一次更新，做法与「立即更新」相同。若结果是「新快照已启用」或「新快照已启用，旧行情清理未完成」，当天结束。若上游尚未发布（「当前行情已是最新」）、失败或因回测推迟，则在 60 分钟后重试一次，共两次，即默认 22:00 和 23:00。重试不早于计划的重试时刻。
+- **补做与错过**。在 22:00 之后、最后一次重试时刻再加一个间隔之前（默认 24:00 之前）打开开关或重启服务，会补做尚未执行的尝试；超过这个时间或在 22:00 之前打开，等到下一天的 22:00，不会在白天立即更新。23:00 之后才补做第一次时，重试会落到窗口之外，当天只执行一次。
+- **不打断回测**。有排队、运行或取消中的回测，或已有手动行情任务时不启动定时更新。回测导致的推迟算一次尝试，仍按间隔重试。定时更新写入与手动更新相同的请求文件，因此更新期间新回测同样暂缓入队。
+- **避免重复**。当天已经安装过新快照（包括白天手动更新）时，定时更新跳过并记录「今天已更新过行情，跳过定时更新」。
+- **空间不足**。开始前按下载所用的同一公式估算：压缩包大小的 2.5 倍加 `resources.min_free_disk_mb`。压缩包大小优先取最近一次检查得到的远端大小，其次取当前快照 `current.json` 记录的大小，都没有时按 600 MiB 估算并标注为估算。空间不足时不下载，记录「磁盘空间不足，已跳过定时更新」，当天不再重试。页面始终显示预计所需空间，不足时给出红色提示。
+- **状态区分**。任务状态带 `trigger`，取值为 `auto` 或 `manual`。`GET /api/market` 另返回 `schedule`（`enabled`、`time`、`timezone`、`retry_count`、`retry_interval_minutes`、`next_run`、`last_run`）和 `disk`（`free_bytes`、`required_bytes`、`reserve_bytes`、`archive_bytes`、`estimated`、`enough`、`warning`）。`last_run` 保存最近一次自动更新的时间、结果和说明，之后的手动检查或更新不会覆盖它。
 
 ## 独立运行更新进程
 
@@ -62,7 +74,7 @@ systemctl enable --now quant-seed-update.service
 systemctl restart quant-seed.service
 ```
 
-请在没有运行中任务时重启。附加配置设置 `QUANT_SEED_EXTERNAL_UPDATER=1`。独立进程不监听网络端口，按需访问 GitHub，仅可写入项目内的行情目录、更新状态目录和运行锁。服务随机器启动，下载仍需手动触发。页面显示离线时用 `systemctl status quant-seed-update.service` 查看状态。
+请在没有运行中任务时重启。附加配置设置 `QUANT_SEED_EXTERNAL_UPDATER=1`。独立进程不监听网络端口，按需访问 GitHub，仅可写入项目内的行情目录、更新状态目录和运行锁。服务随机器启动，下载可手动触发，也可打开每日自动更新。页面显示离线时用 `systemctl status quant-seed-update.service` 查看状态。
 
 ## 后续接入行情 API
 
@@ -74,4 +86,4 @@ systemctl restart quant-seed.service
 
 ## 版本计划
 
-v0.6.3 增加快照差异检查、历史修订提示与指定历史版本的重新下载与恢复。v0.6.4 加入可关闭的定时更新和空间告警。v0.6.5 接入首个增量日线 API，先验证和全量数据的对齐情况。
+v0.6.3 增加快照差异检查、历史修订提示与指定历史版本的重新下载与恢复。v0.6.4 已加入可在网页开关的每日自动更新（默认 22:00，间隔 1 小时重试 1 次）和空间估算与告警。v0.6.5 接入首个增量日线 API，先验证和全量数据的对齐情况。

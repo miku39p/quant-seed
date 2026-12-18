@@ -20,5 +20,12 @@
     "auto_clean": false,
     "days": 7,
     "keep_latest": 5
+  },
+  "market": {
+    "auto_update": false,
+    "update_time": "22:00",
+    "timezone": "Asia/Shanghai",
+    "retry_count": 1,
+    "retry_interval_minutes": 60
   }
 }

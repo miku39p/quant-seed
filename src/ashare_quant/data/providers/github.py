@@ -69,8 +69,13 @@ def space(path, required):
         raise ValueError(f"磁盘空间不足，当前步骤至少需要 {(required+MIB-1)//MIB} MiB（含预留空间）")
 
 
+def required_space(size, reserve):
+    """Archive, extracted snapshot and headroom, plus the configured reserve."""
+    return size + reserve + size * 3 // 2
+
+
 def download(release, target, progress, reserve):
-    space(target.parent, release.size + reserve + release.size * 3 // 2)
+    space(target.parent, required_space(release.size, reserve))
     url = f"https://github.com/{REPO}/releases/download/{release.version}/{ARCHIVE}"
     received, digest = 0, hashlib.sha256()
     with fetch(url) as response, target.open("xb") as stream:
