@@ -70,6 +70,13 @@ th:first-child,td:first-child{text-align:left;padding-left:0}
 #tabs{gap:3px;background:#eff4f3;padding:3px;border-radius:9px}
 #tabs button{background:transparent;min-height:33px;border:0;border-radius:6px;padding:4px 12px}
 #tabs button[aria-pressed=true]{background:white;box-shadow:0 1px 4px #16363522}
+#homePeriod{margin:14px 0 2px;max-width:460px}
+div#homePeriod{display:flex;gap:6px}
+#homePeriod button{flex:1;min-width:0;padding:6px 0;font-weight:500;min-height:40px}
+#homePeriod button[aria-pressed=true]{background:var(--green);color:white;border-color:var(--green);font-weight:650}
+select#homePeriod{background:#eff6f2;color:var(--green);text-overflow:ellipsis}
+#homePeriod~#fallback{min-height:320px;display:grid;place-items:center}
+.heroName{color:#c2e1d5}
 #graph{display:block;touch-action:pan-y;width:100%;cursor:crosshair;overflow:visible}
 #timeline{height:25px;padding:0;accent-color:var(--green);cursor:pointer}
 #stamp{font-weight:600;font-size:14px}
@@ -314,4 +321,42 @@ input[type=search]{-webkit-appearance:none;appearance:none}
  #leaders{grid-template-columns:minmax(0,1fr);gap:20px}
  .pnlMetrics b{font-size:16px}
  .stockRow{gap:8px}
+}
+
+.cashField{margin:14px 0 18px;max-width:340px}
+.periodHeader{border-top:1px solid var(--line);padding-top:10px;margin-bottom:8px}
+.periodRow+.periodRow{border-top:1px solid var(--line);margin-top:14px;padding-top:6px}
+.periodRow .row{font-size:14px;color:var(--green)}
+.periodDates,.windows{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.periodDates input{appearance:none;max-width:100%;padding:6px}
+.periodDates input::-webkit-date-and-time-value{text-align:left}
+#form [aria-invalid=true]{border-color:#b63d29;background:#fff8f5}
+.periodError,#submitError:not(:empty){margin-top:10px;border-radius:9px;background:#fff2ec;padding:8px 12px}
+.periodError{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:2px 10px}
+.periodError p{margin:0}
+.periodError button{padding-inline:0;min-height:36px}
+.fieldError{flex-basis:100%}
+[data-edit=addPeriod]{margin-top:6px}
+#periodPreview:not(:empty){padding:10px 12px;background:#eaf4ef;color:#20594d;border-radius:9px}
+.windowInfo .tools{margin-top:9px}
+.windowInfo button{padding-left:0}
+.windows{align-items:start;margin-top:14px}
+.windowCard{padding:0;overflow:hidden;margin:0;--inset:18px}
+.windowCard .runHeader{padding-block:13px}
+.windowCard .runHeader>b{font-size:15px;font-weight:500}
+.windowCard .runHeader>small{display:block;margin-top:3px}
+.windowCard h2{font-size:16px;color:var(--green)}
+.windowResult,.windowFailed{padding:9px var(--inset) 16px;border-top:1px solid var(--line)}
+.windowResult>.row a{font-size:17px;font-weight:650}
+.windowStats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 15px;color:var(--ink);margin-top:5px}
+.windowStats strong{font-size:17px;display:block}
+.windowStats small{font-weight:400}
+@media(max-width:760px){
+ .windows{grid-template-columns:minmax(0,1fr)}
+ .cashField{max-width:none}
+ .windowCard{--inset:15px}
+}
+@media(max-width:365px){
+ .periodDates{grid-template-columns:minmax(0,1fr)}
+ .windowStats small{font-size:12px}
 }

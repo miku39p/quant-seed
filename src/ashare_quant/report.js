@@ -17,7 +17,9 @@ function mountChart(data) {
     $('legend').append(label);
     return {...line, nav:line.nav.map(v => v - 1), box, value, color};
   });
-  let mode = 'nav', left = 52, right, bottom, x, y;
+  const activeTab = $('tabs').querySelector('button[aria-pressed="true"]');
+  let mode = activeTab.dataset.mode, left = 52, right, bottom, x, y;
+  svg.setAttribute('aria-label',activeTab.textContent+'曲线');
   range.max = last;
   range.value = last;
   // -1 表示首次交易前，真实交易日仍从 0 编号，和每日账户一一对应。

@@ -5,7 +5,6 @@ import math
 import re
 import sqlite3
 from contextlib import asynccontextmanager
-from datetime import date
 from pathlib import Path
 
 from starlette.applications import Starlette
@@ -15,6 +14,7 @@ from starlette.responses import FileResponse, HTMLResponse, JSONResponse, PlainT
 from starlette.routing import Route
 
 from ..config import TRADING_DEFAULTS, UNIVERSES, _unique, parse_config, trading_options
+from ..periods import PeriodError, resolve_periods
 from . import jobs, results
 from .models import catalog
 from .resources import load_resources
@@ -31,20 +31,16 @@ def inputs(data):
 
 
 def validate(body, data):
-    if not isinstance(body, dict) or set(body) - {"name"} != {"start", "end", "cash", "config", "trading"}:
+    fields = {"cash", "config", "trading"}
+    if not isinstance(body, dict) or set(body) - {"name"} not in (fields | {"start", "end"}, fields | {"periods"}):
         raise ValueError("请填写策略、时间、资金和交易设置")
     name = body.get("name", "")
     if not isinstance(name, str) or len(name) > 80 or any(ord(c) < 32 for c in name):
         raise ValueError("回测名称须为单行文本，最多 80 个字符")
-    start, end = (date.fromisoformat(body[k]) for k in ("start", "end"))
-    if start > end or str(start) != body["start"] or str(end) != body["end"]:
-        raise ValueError("回测日期无效")
-    calendar = data / "calendars/day.txt"
-    if not calendar.is_file():
-        raise ValueError("本地行情未就绪")
-    days = calendar.read_text().split()
-    if not days or str(start) < days[0] or str(end) > days[-1] or not any(str(start) <= d <= str(end) for d in days):
-        raise ValueError("请在数据范围内选择含交易日的区间")
+    if "periods" in body:
+        resolve_periods(data, body["periods"])
+    else:
+        resolve_periods(data, [dict(start=body["start"], end=body["end"])])
     cash = body["cash"]
     if type(cash) not in (int, float) or not math.isfinite(cash) or cash <= 0:
         raise ValueError("初始资金必须为有限正数")
@@ -181,6 +177,8 @@ def create_app(args):
             response = JSONResponse({"error": "任务数据库忙，请稍后重试"}, 503)
         except jobs.Busy as exc:
             response = JSONResponse({"error": str(exc)}, 409)
+        except PeriodError as exc:
+            response = JSONResponse({"error": str(exc), "period": exc.index}, 400)
         except (ValueError, TypeError, OverflowError, RecursionError) as exc:
             response = JSONResponse({"error": str(exc)[:400]}, 400)
         response.headers["Cache-Control"] = "private, no-store"

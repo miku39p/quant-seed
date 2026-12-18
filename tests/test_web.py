@@ -120,6 +120,63 @@ class WebTests(unittest.TestCase):
         source.write_text(Path("new_signal.py").read_text())
         self.assertEqual(catalog()["warnings"], [])
 
+    def test_period_validation_queue_and_retry(self):
+        Path("calendars/day.txt").write_text("2025-01-02\n2025-01-03\n2025-01-06\n2025-01-07\n")
+        first = dict(start="2025-01-02", end="2025-01-03")
+        second = dict(start="2025-01-04", end="2025-01-07")
+        args = {k: v for k, v in self.payload.items() if k not in ("start", "end")}
+        for invalid in ([], None, "a", [None], [{}], [dict(start=12, end="2025-01-07")],
+                        [first, first | {"end": "2025-01-05"}], [first | {"x": 1}],
+                        [first, dict(start="2025-01-04", end="2025-01-05")],
+                        [first | {"start": "20250102"}], [first | {"end": "2024-01-01"}],
+                        [first | {"end": "2025-02-01"}]):
+            with self.subTest(invalid=invalid):
+                self.assertEqual(self.request("/api/jobs", args | {"periods": invalid})[0], 400)
+        self.assertEqual(self.request("/api/jobs", self.payload | {"periods": [first]})[0], 400)
+        self.assertFalse(jobs.recent())
+        payload = args | {"periods": [second, first]}
+        status, body = self.request("/api/jobs", payload)
+        self.assertEqual(status, 202)
+        key = json.loads(body)["id"]
+        self.assertEqual(json.loads(self.request("/api/jobs", payload)[1])["id"], key)
+        self.assertEqual(len(jobs.recent()), 1)
+        self.assertEqual(jobs.retry_options(key)["periods"], [second, first])
+        with patch.object(jobs, "run_experiment") as run:
+            jobs.worker(key)
+        self.assertEqual(run.call_args.args[0].periods, [second, first])
+        self.assertEqual(json.loads(run.call_args.kwargs["raw"]), self.payload["config"])
+
+    def test_period_errors_identify_row_and_correction(self):
+        Path("calendars/day.txt").write_text("2024-06-14\n2025-11-03\n2026-08-18\n2026-12-14\n")
+        first = dict(start="2024-06-14", end="2025-11-01")
+        second = dict(start="2026-08-18", end="2026-12-14")
+        args = {k: v for k, v in self.payload.items() if k not in ("start", "end")}
+        for item, reason in [
+            (dict(start="2025-11-01", end="2024-06-14"), "开始日期不能晚于结束日期"),
+            (second | {"end": "2026-12-18"}, "2026-12-14"),
+            (dict(start="2025-11-01", end="2025-11-02"), "没有交易日"),
+            (first, "与第 1 段"),
+        ]:
+            with self.subTest(item=item):
+                status, body = self.request("/api/jobs", args | {"periods": [first, item]})
+                self.assertEqual(status, 400)
+                self.assertEqual(json.loads(body)["period"], 2)
+                self.assertIn(reason, json.loads(body)["error"])
+        self.assertFalse(jobs.recent())
+        self.assertEqual(self.request("/api/jobs", args | {"periods": [first, second]})[0], 202)
+
+    def test_period_cancel_keeps_finished_accounts(self):
+        root = Path("runs") / RUN
+        root.mkdir(parents=True)
+        parts = [{"status": "success"}, {"status": "pending"}]
+        write_json(root / "manifest.json", dict(status="running", cases={"a": dict(status="pending", periods=parts)}))
+        success, error = jobs.reconcile(RUN, "已取消")
+        self.assertFalse(success)
+        self.assertIn("第 2 段", error)
+        state = results.read(root, "manifest.json")["cases"]["a"]
+        self.assertEqual(state["status"], "failed")
+        self.assertEqual(state["periods"], [{"status": "success"}, {"status": "failed", "error": "已取消"}])
+
     def test_reject_invalid_input(self):
         for change in (dict(data="/tmp"), dict(trading={"cmd": "no"}), dict(start="2024-01-01"),
                        dict(cash=False), dict(cash=0), dict(config={}), dict(trading={"max_participation": 2})):

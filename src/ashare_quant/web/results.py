@@ -12,7 +12,8 @@ from pathlib import Path
 from ..config import TRADING_DEFAULTS
 from ..cleanup import archive_lock, finished_run_start
 from ..cli import write_json
-from ..report_view import execution_label, render_case, render_comparison
+from ..periods import period_rows, save_period_summary
+from ..report_view import execution_label, render_case, render_comparison, render_periods
 from ..stock_pnl import analyze
 from .jobs import Busy, database
 
@@ -43,6 +44,11 @@ def load(run_id):
     if (config["run_id"] != run_id or config["cases"].keys() != manifest["cases"].keys()
             or not all(CASE.fullmatch(k) for k in config["cases"])):
         raise FileNotFoundError
+    if "periods" in config:
+        periods = config["periods"]
+        if not isinstance(periods, list) or len(periods) < 2 or any(
+                len(c["periods"]) != len(periods) for c in manifest["cases"].values()):
+            raise ValueError("多区间回测记录不完整")
     return root, config, manifest
 
 
@@ -50,6 +56,22 @@ def folder(root, key):
     if not CASE.fullmatch(key):
         raise FileNotFoundError
     return child(child(root, "cases"), key)
+
+
+def account(root, manifest, token):
+    # The separator cannot occur in user-supplied case names.
+    key, _, suffix = token.partition("~")
+    state = manifest["cases"].get(key, {})
+    if "periods" in state:
+        if not re.fullmatch(r"[1-9][0-9]{0,8}", suffix) or int(suffix) > len(state["periods"]):
+            raise FileNotFoundError
+        state = state["periods"][int(suffix) - 1]
+    elif token != key:
+        raise FileNotFoundError
+    if state.get("status") != "success":
+        raise FileNotFoundError
+    out = folder(root, key)
+    return key, child(out, f"p{suffix}") if suffix else out
 
 
 _index_lock = threading.Lock()
@@ -61,17 +83,21 @@ def _summary(run_id):
     cases = []
     for key, state in manifest["cases"].items():
         metrics = {}
-        if state["status"] == "success":
+        if "periods" not in config and state["status"] == "success":
             metrics = read(folder(root, key), "metrics.json")
         cases.append(dict(key=key, status=state["status"], error=state.get("error"),
                           metrics=metrics, config=config["cases"][key]))
+    if "periods" in config:
+        by_key = {c["key"]: c for c in cases}
+        for row in period_rows(root, config, manifest):
+            by_key[row["case"]].setdefault("periods", []).append(row)
     notes = read(root, "notes.json") if (root / "notes.json").is_file() else {}
     marker = root / ".keep"
     return dict(id=run_id, status=manifest["status"], cases=cases,
                 name=notes.get("name", ""), note=notes.get("note", ""),
                 favorite=marker.exists() or marker.is_symlink(),
-                options={k: config.get(k) for k in OPTIONS},
-                comparison=manifest["status"] == "success" and len(cases) > 1)
+                options={k: config.get(k) for k in (*OPTIONS, "periods")},
+                comparison=("periods" in config or (manifest["status"] == "success" and len(cases) > 1)))
 
 
 def _stamp(path):
@@ -181,12 +207,14 @@ def delete_case(run_id, key, expected_keys):
                 original["cases"].pop(key)
                 write_json(stage / "input.json", original)
             files = ["config.json", "manifest.json", "input.json", "comparison.csv",
-                     "equity.csv", "monthly.csv", "comparison.html"]
+                     "equity.csv", "monthly.csv", "comparison.html", "periods.csv"]
             for name in files:
                 path = root / name
                 if path.is_symlink() or (path.exists() and not path.is_file()):
                     raise ValueError("归档文件路径无效")
-            if len(config["cases"]) > 1 and manifest["status"] == "success":
+            if "periods" in config:
+                save_period_summary(root, stage, config, manifest, root.name)
+            elif len(config["cases"]) > 1 and manifest["status"] == "success":
                 _filter_comparison(root, stage, key, config)
             # Stage all writes first. Keep the originals until the replacement
             # metadata and remaining summary have both been validated.
@@ -234,10 +262,12 @@ def _filter_comparison(root, stage, key, config):
 def report(run_id, key, *, link_cases=True):
     root, config, manifest = load(run_id)
     if key:
-        if manifest["cases"].get(key, {}).get("status") != "success":
-            raise FileNotFoundError
-        out = folder(root, key)
-        return render_case(out, key, config, read(out, "metrics.json"))
+        name, out = account(root, manifest, key)
+        return render_case(out, name, config, read(out, "metrics.json"))
+    if "periods" in config:
+        records = list(period_rows(root, config, manifest))
+        title = read(root, "notes.json").get("name") if (root / "notes.json").exists() else ""
+        return render_periods(title or run_id, config, records, link_cases=link_cases, web=True)
     if manifest["status"] != "success" or len(config["cases"]) < 2:
         raise FileNotFoundError
     items = {}
@@ -249,10 +279,10 @@ def report(run_id, key, *, link_cases=True):
 
 def artifact(run_id, key, name):
     root, _, manifest = load(run_id)
-    if (manifest["cases"].get(key, {}).get("status") != "success"
-            or name not in ("equity.csv", "positions.csv", "fills.csv", "orders.csv")):
+    if name not in ("equity.csv", "positions.csv", "fills.csv", "orders.csv"):
         raise FileNotFoundError
-    return child(folder(root, key), name)
+    _, out = account(root, manifest, key)
+    return child(out, name)
 
 
 def stock_pnl(run_id, key, instrument=None):

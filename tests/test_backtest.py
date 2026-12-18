@@ -68,6 +68,74 @@ class BacktestTests(unittest.TestCase):
         self.assertEqual(json.loads((root / "manifest.json").read_text())["status"], "success")
         return root
 
+    def test_independent_periods_match_standalone_and_keep_case_identity(self):
+        from ashare_quant.web import jobs
+        jobs.initialize()
+        config = {"version": 1, "cases": {"a": case(), "b": case("csi500")}}
+        raw = json.dumps(config).encode()
+        argv = ["backtest", "--config", "test.json", "--data", ".", "--cash", "100000"]
+        args = parse_args([*argv, "--period", "2025-01-09", "2025-01-11",
+                           "--period", "2025-01-12", "2025-01-15", "--export-html"])
+        updates = []
+        root = run_experiment(args, raw=raw, progress=lambda _, stage, value: updates.append((stage, value)))
+        self.assertTrue(any("第 2/2 段" in stage for stage, _ in updates))
+        self.assertEqual([p for _, p in updates], sorted(p for _, p in updates))
+        self.assertEqual(updates[-1][1], 99)
+        self.assertEqual((root / "input.json").read_bytes(), raw)
+        self.assertFalse((root / "equity.csv").exists())
+        summary = pd.read_csv(root / "periods.csv")
+        self.assertEqual(list(summary["period"]), [1, 1, 2, 2])
+        self.assertEqual(list(summary["case"]), ["a", "b"] * 2)
+        self.assertEqual(list(summary["initial_cash"]), [100000] * 4)
+        self.assertEqual(summary.actual_start.iloc[-1], "2025-01-13")
+        self.assertEqual(summary.trading_days.tolist(), [2, 2, 3, 3])
+        history, = results.history()
+        self.assertEqual(history["status"], "success")
+        self.assertEqual(history["options"]["periods"][0]["end"], "2025-01-11")
+        self.assertIn("net_return", history["cases"][0]["periods"][1])
+        self.assertIn('href="cases/a/p2/report.html"', (root / "comparison.html").read_text())
+        self.assertIn('href="cases/a~2/report.html"', results.report(root.name, None))
+        self.assertNotIn('href="cases/', results.report(root.name, None, link_cases=False))
+        self.assertIn("个股盈亏", results.report(root.name, "a~2"))
+        self.assertEqual(results.series(root.name, "a~2", daily=True)["dates"][0], "2025-01-13")
+        self.assertEqual(results.records(root.name, "a~2", "orders", "2025-01-13", 1)["rows"][0]["side"], "BUY")
+        self.assertAlmostEqual(results.stock_pnl(root.name, "a~2")["total"],
+                               summary.final_account.iloc[2] - 100000)
+        for key in ("a", "a~0", "a~01", "a~3", "a~..", "a~1~1", "../a~1"):
+            with self.subTest(key=key), self.assertRaises(FileNotFoundError):
+                results.series(root.name, key)
+        solo = run_experiment(parse_args([*argv, "--start", "2025-01-12", "--end", "2025-01-15"]), raw=raw)
+        for key in ("a", "b"):
+            for name in ("equity", "positions", "orders", "actions", "targets"):
+                pd.testing.assert_frame_equal(pd.read_csv(root / "cases" / key / "p2" / f"{name}.csv"),
+                                              pd.read_csv(solo / "cases" / key / f"{name}.csv"),
+                                              rtol=1e-12, atol=1e-12)
+        results.delete_case(root.name, "a", ["a", "b"])
+        self.assertFalse((root / "cases/a").exists())
+        self.assertEqual(pd.read_csv(root / "periods.csv")["case"].tolist(), ["b", "b"])
+        self.assertNotIn("cases/a/", (root / "comparison.html").read_text())
+        self.assertIn("cases/b~2/", results.report(root.name, None))
+        self.assertEqual(len(results.series(root.name, "b~1")["nav"]), 2)
+
+    def test_failed_period_preserves_other_accounts(self):
+        from ashare_quant.web import jobs
+        jobs.initialize()
+        args = parse_args(["backtest", "--config", "test.json", "--data", ".",
+                           "--period", "2025-01-06", "2025-01-07",
+                           "--period", "2025-01-09", "2025-01-10",
+                           "--period", "2025-01-13", "2025-01-15"])
+        raw = json.dumps({"version": 1, "cases": {"a": case(), "b": case(windows=(4,))}}).encode()
+        with self.assertRaisesRegex(ValueError, "实验未完成"):
+            run_experiment(args, raw=raw)
+        summary, = results.history()
+        self.assertEqual(summary["status"], "incomplete")
+        self.assertEqual([w["status"] for w in summary["cases"][1]["periods"]], ["failed", "failed", "success"])
+        self.assertEqual(len(results.series(summary["id"], "b~3")["nav"]), 3)
+        self.assertEqual(len(results.series(summary["id"], "a~2")["nav"]), 2)
+        self.assertIn("预热", results.report(summary["id"], None))
+        with self.assertRaises(FileNotFoundError):
+            results.series(summary["id"], "b~2")
+
     def test_run_name_reaches_history_and_can_be_edited(self):
         from ashare_quant.web import jobs
         jobs.initialize()

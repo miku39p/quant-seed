@@ -15,7 +15,7 @@
 
 使用 Python 3.11 和 Qlib 对[本地日频数据](https://github.com/chenditc/investment_data/releases/tag/2026-12-14)进行单策略、组合和多方案回测。开发环境以 editable 模式加载 `refs/qlib` 子模块。发布环境安装从该子模块指定提交编译的 wheel。
 
-## v0.5.1 网页工作台
+## v0.5.2 网页工作台
 
 在 Linux 上完成下方开发环境准备后，运行 `uv run --locked quant-seed serve`，打开 [本机工作台](http://127.0.0.1:8765)。手机或电脑可通过受 Cloudflare Access 保护的现有 Tunnel 访问。外部域名需要显式配置，详见[网页使用与远程部署](docs/web.md)。
 
@@ -65,11 +65,26 @@ uv run quant-seed backtest --config configs/strategies/compare.json --start 2025
 
 每次运行输出到 `runs/<运行编号>/`，原始配置为 `input.json`，实际生效的参数和版本为 `config.json`，执行状态为 `manifest.json`。
 
+## 多时间段回测
+
+在「新建回测 → 回测区间」点「＋ 添加区间」，也可以先选一个跨年的范围，再点「按自然年拆分」。一次提交只生成一条历史记录。点「查看区间汇总」比较每段各方案的净收益、沪深 300 收益、超额收益和最大回撤。点方案名可查看该段的持仓、成交和个股盈亏。详见[多时间段回测说明](docs/web.md#多时间段回测)。
+
+命令行可重复传入 `--period`，与 `--start`、`--end` 互斥。下面的命令依次运行 2 个区间 × 3 个方案，每个账户从 100 万元现金、零持仓开始，调仓周期重新计时。
+
+```bash
+uv run --locked quant-seed backtest --config configs/strategies/compare.json \
+  --period 2024-01-01 2024-12-31 \
+  --period 2025-01-01 2025-12-31 \
+  --cash 1000000 --export-html
+```
+
+多区间结果汇总到运行目录下的 `periods.csv`，每行对应一个区间的一个方案。账户明细按输入顺序存入 `cases/<方案键>/p1/`、`p2/` 等子目录。加上 `--export-html` 后，从 `comparison.html` 可进入各段的账户报告。部分账户失败时仍保留成功结果和失败原因。
+
 ## 查看回测报告
 
 默认只保存 CSV 和 JSON。在网页中点击「查看对比报告」或进入账户查看报告，可以按需打开和下载 HTML，无需重新回测。导出的页面内含图表数据，交互曲线需要浏览器启用 JavaScript。
 
-命令行回测加 `--export-html` 可在运行目录中同时保存以下离线页面。
+单区间回测的报告结构如下。命令行加 `--export-html` 后会同时保存离线页面。
 
 - 单个账户打开 `cases/<方案键>/report.html`。切换累计收益和回撤，拖动时间轴查看指定交易日，再往下查看月度热力图、个股盈亏排名、分年收益、期末持仓与最近交易记录。
 - 多个方案全部成功后，打开运行目录下的 `comparison.html`。勾选曲线、查看分项指标、切换热力图的方案。点击方案名可查看独立账户，跳转时需保留 `cases/` 的相对位置。

@@ -324,3 +324,35 @@ def render_comparison(title, items, *, link_cases=True):
 <section><h2>方案参数</h2>{"".join(details)}
 <p>历史模拟按前收定量、次日开盘成交。不同股票池、目标仓位和调仓周期均可能影响结果。</p></section>"""
     return page(title, f"{len(items)} 个独立账户", body)
+
+
+def render_periods(title, config, records, *, link_cases=True, web=False):
+    """Independent accounts have no shared NAV or compound return across windows."""
+    sections = []
+    by_period = [[] for _ in config["periods"]]
+    for row in records:
+        by_period[row["period"] - 1].append(row)
+    for index, period in enumerate(config["periods"], 1):
+        body = []
+        for row in by_period[index - 1]:
+            key = row["case"]
+            label = escape(key)
+            if row["status"] != "success":
+                reason = escape(row["error"] or "尚未完成")
+                body.append(f'<tr><td>{label}</td><td colspan="5">{reason}</td></tr>')
+                continue
+            if link_cases:
+                path = f"cases/{key}~{index}" if web else f"cases/{key}/p{index}"
+                label = f'<a href="{path}/report.html">{label} ↗</a>'
+            cells = [("方案", label), ("净收益", signed(row["net_return"])),
+                     ("沪深 300", signed(row["benchmark_return"])), ("超额（百分点）", signed(row["excess_return"], True)),
+                     ("最大回撤", number(row["max_drawdown"], ".2%")), ("夏普", number(row["sharpe_ratio"]))]
+            body.append("<tr>" + "".join(f'<td data-label="{k}">{v}</td>' for k, v in cells) + "</tr>")
+        sections.append(f"""<section><h2>第 {index} 段 · {escape(period['start'])} 至 {escape(period['end'])}</h2>
+<p>实际交易日 {escape(period['actual_start'])} 至 {escape(period['actual_end'])} · {period['trading_days']} 天</p>
+<div class="scroll"><table class="records"><thead><tr><th>方案</th><th>净收益</th><th>沪深 300</th>
+<th>超额（百分点）</th><th>最大回撤</th><th>夏普</th></tr></thead><tbody>{''.join(body)}</tbody></table></div></section>""")
+    body = f"""<section class="hero"><h1>{escape(title)} · 多区间回测</h1>
+<p>{len(config["periods"])} 个区间 · {len(config["cases"])} 个方案 · 每户初始资金 {config['cash']:,.2f} 元</p>
+<p>每段独立空仓开始，调仓周期从该段首个交易日起算。各段收益不拼接，跨年连续持仓的分年收益可能不同。</p></section>"""
+    return page(title, "多区间回测", body + "".join(sections))

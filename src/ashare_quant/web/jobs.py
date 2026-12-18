@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
+from ..periods import case_status
 from .resources import Resources, available_mb, free_disk_mb, worker_memory
 from ..cli import parse_args, run_experiment, write_json
 
@@ -135,10 +136,18 @@ def reconcile(run_id, reason):
     if manifest["status"] == "running":
         manifest["status"] = "incomplete"
         for case in cases.values():
-            if case.get("status") in ("pending", "running"):
-                case.update(status="failed", error=reason)
+            for part in case.get("periods", [case]):
+                if part.get("status") in ("pending", "running"):
+                    part.update(status="failed", error=reason)
+            if "periods" in case:
+                case["status"] = case_status(case["periods"])
         write_json(path, manifest)
-    errors = [f"{k} · {v['error']}" for k, v in cases.items() if v.get("error")]
+    errors = []
+    for key, case in cases.items():
+        for index, part in enumerate(case.get("periods", [case]), 1):
+            if part.get("error"):
+                label = f"第 {index} 段 · {key}" if "periods" in case else key
+                errors.append(f"{label} · {part['error']}")
     return False, " / ".join(errors)[:600] or manifest.get("error")
 
 
@@ -301,8 +310,12 @@ def worker(key):
             pass
 
     try:
-        argv = ["backtest", "--config", "web.json", "--data", payload["data"], "--start", payload["start"],
-                "--end", payload["end"], "--cash", str(payload["cash"])]
+        argv = ["backtest", "--config", "web.json", "--data", payload["data"], "--cash", str(payload["cash"])]
+        if "periods" in payload:
+            for item in payload["periods"]:
+                argv.extend(["--period", item["start"], item["end"]])
+        else:
+            argv.extend(["--start", payload["start"], "--end", payload["end"]])
         for field, value in payload["trading"].items():
             argv.extend(["--" + field.replace("_", "-"), str(value)])
         run_experiment(parse_args(argv), progress=progress, raw=json.dumps(payload["config"]).encode(),

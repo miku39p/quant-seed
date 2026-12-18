@@ -1,4 +1,4 @@
-"""Run one strategy configuration over an explicit date range."""
+"""Run one strategy configuration over one or more independent date ranges."""
 
 import argparse
 import json
@@ -12,6 +12,7 @@ from pathlib import Path
 
 from .cleanup import auto_clean, clean_runs, load_retention
 from .config import parse_config, trading_options
+from .periods import case_status, resolve_periods, save_period_summary
 from .provenance import project_info, snapshot_info
 
 DEFAULT_DATA = Path("data/qlib/2026-12-14")
@@ -37,8 +38,10 @@ def parse_args(argv=None):
     clean.add_argument("--days", type=int, help="覆盖本次清理的保留天数，至少 1 天")
     run = commands.add_parser("backtest", help="按策略 JSON 运行历史回测", allow_abbrev=False)
     run.add_argument("--config", type=Path, required=True, help="策略配置文件")
-    run.add_argument("--start", type=iso_date, required=True, help="开始日期 YYYY-MM-DD")
-    run.add_argument("--end", type=iso_date, required=True, help="结束日期 YYYY-MM-DD")
+    run.add_argument("--start", type=iso_date, help="开始日期 YYYY-MM-DD")
+    run.add_argument("--end", type=iso_date, help="结束日期 YYYY-MM-DD")
+    run.add_argument("--period", dest="periods", nargs=2, action="append", type=iso_date,
+                     metavar=("START", "END"), help="独立区间，重复传入多次。与 --start / --end 互斥")
     run.add_argument("--data", type=Path, default=DEFAULT_DATA, help="Qlib 数据快照目录")
     run.add_argument("--cash", type=float, default=1_000_000, help="每个方案的初始资金（默认 100 万元）")
     run.add_argument("--export-html", action="store_true", help="同时保存离线 HTML 报告")
@@ -63,6 +66,17 @@ def parse_args(argv=None):
         vars(args).update(trading_options(vars(args)))
     except (ValueError, OSError) as exc:
         run.error(str(exc))
+    if args.periods:
+        if args.start or args.end:
+            run.error("--period 与 --start / --end 不能混用")
+        if any(a > b for a, b in args.periods):
+            run.error("区间开始日期不能晚于结束日期")
+        args.start = min(a for a, b in args.periods)
+        args.end = max(b for a, b in args.periods)
+        args.periods = ([dict(start=str(a), end=str(b)) for a, b in args.periods]
+                        if len(args.periods) > 1 else None)
+    if not args.start or not args.end:
+        run.error("请填写 --start 和 --end，或使用 --period")
     if args.start > args.end:
         run.error("开始日期不能晚于结束日期")
     if not math.isfinite(args.cash) or args.cash <= 0:
@@ -104,7 +118,9 @@ def run_experiment(args, *, progress=None, raw=None, run_id=None, name=None):
     from .metrics import ANNUAL_DAYS, RISK_FREE_RATE
     from .report import save_comparison, save_report
 
-    period = prepare_period(args)
+    multi = bool(args.periods)
+    periods = resolve_periods(args.data, args.periods) if multi else [None]
+    period = None if multi else prepare_period(args)
     provenance = project_info()
     provenance.setdefault("quant_seed", version("quant-seed"))
     if args.hash_snapshot:
@@ -115,60 +131,102 @@ def run_experiment(args, *, progress=None, raw=None, run_id=None, name=None):
         progress(run_id, "准备账户", 0)
     root = Path("runs") / run_id
     root.mkdir(parents=True)
+    if multi:
+        for key in cases:
+            (root / "cases" / key).mkdir(parents=True)
     if name:
         write_json(root / "notes.json", {"name": name, "note": ""})
     (root / "input.json").write_bytes(raw)
     config = dict(
         **doc, **vars(args), ruleset=RULESET, tick_cny=TICK_CNY,
         run_id=run_id, snapshot=args.data.resolve().name,
-        data_path=args.data.resolve(), actual_start=period.days[0].date(),
-        actual_end=period.days[-1].date(), benchmark=BENCHMARK, deal_price="open",
+        data_path=args.data.resolve(), benchmark=BENCHMARK, deal_price="open",
         **provenance, pyqlib=version("pyqlib"), pandas=version("pandas"), **qlib_revision(),
         input_hash_format="pandas-u64-sha256-v1", annualization_days=ANNUAL_DAYS,
         risk_free_rate=RISK_FREE_RATE,
     )
+    if multi:
+        config.update(periods=periods, actual_start=min(p["actual_start"] for p in periods),
+                      actual_end=max(p["actual_end"] for p in periods))
+    else:
+        config.pop("periods")
+        config.update(actual_start=period.days[0].date(), actual_end=period.days[-1].date())
     write_json(root / "config.json", config)
-    manifest = {"status": "running", "cases": {key: {"status": "pending"} for key in cases}}
+    states = {key: {"status": "pending"} for key in cases}
+    if multi:
+        for state in states.values():
+            state["periods"] = [{"status": "pending"} for _ in periods]
+    manifest = {"status": "running", "cases": states}
     status_file = root / "manifest.json"
     write_json(status_file, manifest)
     results = {}
-    for index, (key, case) in enumerate(cases.items()):
-        out = root / "cases" / key
-        out.mkdir(parents=True)
-        print(f"运行 {key} · {case.universe}", flush=True)
-        try:
-            def step(day, total):
-                stage = f"模拟第 {day}/{total} 日" if day else "准备行情"
-                progress(run_id, f"{key} · {stage}", int(99 * (index + day / total) / len(cases)))
-
+    total_accounts = len(periods) * len(cases)
+    for n, window in enumerate(periods, 1):
+        label = f"第 {n}/{len(periods)} 段 · " if multi else ""
+        current = args
+        if multi:
+            current = argparse.Namespace(**vars(args))
+            current.start, current.end = date.fromisoformat(window["start"]), date.fromisoformat(window["end"])
             if progress:
-                step(0, len(period.days))
-            inputs_hash, *result = simulate(args, case, period, step if progress else None)
-            if progress:
-                progress(run_id, f"{key} · 生成报告", int(99 * (index + 1) / len(cases)))
-            results[key] = save_report(out, key, case, args.cash, config, *result)
-            manifest["cases"][key] = {"status": "success", "inputs_sha256": inputs_hash}
-            print(f"结果已保存到 {out.resolve()}")
-        except Exception as exc:
-            # 一个方案失败时继续其他独立账户，禁止对未完成的实验出汇总报告。
-            manifest["cases"][key] = {"status": "failed", "error": str(exc)}
-            print(f"方案 {key} 失败，{exc}", file=sys.stderr)
-        write_json(status_file, manifest)
+                progress(run_id, label + "读取行情", int(99 * (n - 1) / len(periods)))
+            try:
+                period = prepare_period(current)
+            except Exception as exc:
+                for state in states.values():
+                    state["periods"][n - 1].update(status="failed", error=str(exc))
+                    state["status"] = case_status(state["periods"])
+                write_json(status_file, manifest)
+                print(f"{label}准备行情失败，{exc}", file=sys.stderr)
+                continue
+        for index, (key, case) in enumerate(cases.items()):
+            out = root / "cases" / key
+            state = states[key]
+            part = state
+            if multi:
+                out = out / f"p{n}"
+                part = state["periods"][n - 1]
+            out.mkdir(parents=True)
+            account = (n - 1) * len(cases) + index
+            print(f"{label}运行 {key} · {case.universe}", flush=True)
+            try:
+                def step(day, total):
+                    stage = f"模拟第 {day}/{total} 日" if day else "准备行情"
+                    progress(run_id, f"{label}{key} · {stage}", int(99 * (account + day / total) / total_accounts))
 
-    if len(results) < len(cases):
-        manifest["status"] = "incomplete"
-        write_json(status_file, manifest)
-        raise ValueError(f"实验未完成，详见 {status_file.resolve()}")
-    if len(results) > 1:
-        try:
-            save_comparison(root, args.config.stem, cases, results, args.export_html)
-        except Exception as exc:
-            manifest.update(status="incomplete", error=str(exc))
+                if progress:
+                    step(0, len(period.days))
+                inputs_hash, *result = simulate(current, case, period, step if progress else None)
+                if progress:
+                    progress(run_id, f"{label}{key} · 生成报告", int(99 * (account + 1) / total_accounts))
+                report = save_report(out, key, case, args.cash, config, *result)
+                if not multi:
+                    results[key] = report
+                part.update(status="success", inputs_sha256=inputs_hash)
+                print(f"结果已保存到 {out.resolve()}")
+            except Exception as exc:
+                part.update(status="failed", error=str(exc))
+                print(f"{label}方案 {key} 失败，{exc}", file=sys.stderr)
+            finally:
+                # Release daily snapshots and quotes before starting another account.
+                result = report = None
+            if multi:
+                state["status"] = case_status(state["periods"])
             write_json(status_file, manifest)
-            raise
-        print(f"对比结果已保存到 {root.resolve()}")
-    manifest["status"] = "success"
+
+    complete = all(state["status"] == "success" for state in states.values())
+    try:
+        if multi:
+            save_period_summary(root, root, config, manifest, name or args.config.stem)
+        elif complete and len(results) > 1:
+            save_comparison(root, args.config.stem, cases, results, args.export_html)
+    except Exception as exc:
+        manifest.update(status="incomplete", error=str(exc))
+        write_json(status_file, manifest)
+        raise
+    manifest["status"] = "success" if complete else "incomplete"
     write_json(status_file, manifest)
+    if not complete:
+        raise ValueError(f"实验未完成，详见 {status_file.resolve()}")
     return root
 
 
