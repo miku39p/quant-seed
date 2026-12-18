@@ -67,10 +67,25 @@ function defaultRunName(configs){
   return pool+' · '+(title.length>8?title.slice(0,7)+'…':title);
 }
 const runTitle=r=>r.name||defaultRunName(r.cases.map(c=>c.config));
+const isMulti=r=>r.options.periods?.length>1;
+function periodPicks(c,id){
+  const rows=c.periods.map(w=>{
+    const key=id+'~'+w.period, ready=w.status==='success';
+    return `<label class="periodPick">
+      <input type="checkbox" data-pick="${key}" aria-label="对比 ${esc(c.key)} 第 ${w.period} 段"
+        ${ready?'':'disabled'} ${selected.has(key)?'checked':''}>
+      <span>第 ${w.period} 段<small>${esc(w.actual_start||w.start)} 至 ${esc(w.actual_end||w.end)}</small></span>
+      ${ready?colored(w.net_return):pill(w.status)}</label>`;
+  });
+  const more=rows.length>3?`<details ${c.periods.slice(3).some(w=>selected.has(id+'~'+w.period))?'open':''}>
+    <summary>其余 ${rows.length-3} 个区间</summary>${rows.slice(3).join('')}</details>`:'';
+  return `<div class="periodPicks"><div class="row"><small>勾选区间对比</small><small>累计净收益</small></div>
+    ${rows.slice(0,3).join('')}${more}</div>`;
+}
 function card(r){
   const windows=r.options.periods;
   const multiple=!r.batch&&(r.cases.length>1||!!windows);
-  const dates=`<span>${windows?windows.length+' 个独立区间':'回测区间'}</span>
+  const dates=`<span>${isMulti(r)?windows.length+' 个独立区间':'回测区间'}</span>
     <time>${esc(r.options.actual_start)}</time> 至 <time>${esc(r.options.actual_end)}</time>`;
   const body=r.cases.map(c=>{
     const id=r.id+'/'+c.key, p=c.config.portfolio;
@@ -90,6 +105,7 @@ function card(r){
         success?`<a class="caseLink" href="#case/${id}">${title}
         <div class="caseReturn"><small>累计净收益</small>${colored(c.metrics.net_return)}</div><span aria-hidden="true">›</span></a>`:
         `<div class="row">${title}${pill(c.status)}</div>${c.error?`<p class="error">${esc(c.error)}</p>`:''}`}
+      ${route==='history'&&c.periods&&!r.batch?periodPicks(c,id):''}
       <div class="caseTools">${r.batch?'':windows?`<a href="#periods/${r.id}">查看区间汇总 →</a>`:pick}
         ${!multiple?`<button class="subtle" data-copy="${r.id}">复用参数</button>
         <button class="subtle star" aria-pressed="${r.favorite}" data-favorite="${r.id}">${r.favorite?'★ 已收藏':'☆ 收藏'}</button>`:''}
@@ -105,7 +121,7 @@ function card(r){
         </svg>
       </button></div>
     ${windows?`<a class="runDates" href="#${r.batch?'batch':'periods'}/${r.id}">${dates} ›</a>`:`<div class="runDates">${dates}</div>`}
-    <div class="runMeta"><small>基准 ${esc(benchmarkName(activeBenchmark(r)))}</small><small>创建于 ${created(r.id)}${multiple?` · ${r.cases.length} 个方案`:''}</small>${pill(r.status)}</div></div>
+    <div class="runMeta"><small>基准 ${esc(benchmarkName(activeBenchmark(r)))}</small><small>创建于 ${created(r.id)}${multiple&&r.cases.length>1?` · ${r.cases.length} 个方案`:''}</small>${pill(r.status)}</div></div>
     ${r.note?`<p class="note">${esc(r.note)}</p>`:''}
     ${body}
     ${multiple?`<div class="tools runTools"><button class="subtle" data-copy="${r.id}">复用全部参数</button>
@@ -132,7 +148,7 @@ document.addEventListener('pointerdown',e=>{
   suppressed=null;
   const row=e.target.closest('.swipe');
   closeSwipe(row);
-  if(!row?.querySelector('.removeCase')||!e.isPrimary||e.button!==0||e.target.closest('button,input,label'))return;
+  if(!row?.querySelector('.removeCase')||!e.isPrimary||e.button!==0||e.target.closest('button,input,label,summary'))return;
   drag={row,x:e.clientX,y:e.clientY,id:e.pointerId,open:row.classList.contains('revealed')};
 });
 page.addEventListener('pointermove',e=>{
@@ -248,6 +264,74 @@ $('clearPicks').onclick=()=>{
 };
 function historyCards(list=runs){
   return list.length?`<div class="deck">${list.map(card).join('')}</div>`:'<div class="empty">没有匹配的回测</div>';
+}
+// Keep the list filters when returning from a result or comparison.
+const historyFilter={query:'',favorite:false,multi:null};
+function matchesHistory(r,q){
+  if(!q)return true;
+  const code=activeBenchmark(r);
+  const fields=[runTitle(r),r.note,benchmarkName(code),code,range(r)];
+  for(const w of r.options.periods??[])fields.push(w.start,w.end,w.actual_start,w.actual_end);
+  for(const c of r.cases){
+    const pool=c.config.portfolio.universe;
+    fields.push(c.key,pool,opts.universes[pool]);
+    for(const s of c.config.strategies)fields.push(s.name,opts.models[s.name]?.title);
+  }
+  return fields.join(' ').toLowerCase().includes(q);
+}
+function historyPage(id){
+  const single=route==='run';
+  const filter=single?{query:'',favorite:false}:historyFilter;
+  if(!single){
+    if(id==='multi'||id==='normal')filter.multi=id==='multi';
+    else if(filter.multi===null)filter.multi=runs.length>0&&runs.every(isMulti);
+  }
+  page.innerHTML=`<h1>历史回测</h1>
+    ${single?'<a href="#history">查看全部回测 →</a>':`<div id="historyTabs" role="group" aria-label="回测类型">
+      <button id="normalRuns" aria-controls="list">普通回测 <span></span></button>
+      <button id="multiRuns" aria-controls="list">多区间回测 <span></span></button>
+    </div>`}
+    <div class="tools filters"><input class="search" type="search" id="search" placeholder="搜索名称、备注、方案、基准或日期" aria-label="筛选回测">
+    <label class="check"><input type="checkbox" id="favorites">只看收藏</label>
+    <button class="subtle" id="reindex" title="重新读取本地回测记录">刷新记录</button></div>
+    <div id="list"></div>`;
+  const search=$('search'), favorites=$('favorites');
+  search.value=filter.query;
+  favorites.checked=filter.favorite;
+  function render(){
+    filter.query=search.value;
+    filter.favorite=favorites.checked;
+    const q=filter.query.trim().toLowerCase();
+    const matched=runs.filter(r=>(!single||r.id===id)&&(!filter.favorite||r.favorite)&&matchesHistory(r,q));
+    if(single){
+      $('list').innerHTML=historyCards(matched);
+      return;
+    }
+    const list=matched.filter(r=>isMulti(r)===filter.multi);
+    const multiCount=filter.multi?list.length:matched.length-list.length;
+    $('normalRuns').setAttribute('aria-pressed',String(!filter.multi));
+    $('multiRuns').setAttribute('aria-pressed',String(filter.multi));
+    $('normalRuns').querySelector('span').textContent=matched.length-multiCount;
+    $('multiRuns').querySelector('span').textContent=multiCount;
+    const empty=q||filter.favorite?'没有匹配的回测':filter.multi?'暂无多区间回测':'暂无普通回测';
+    $('list').innerHTML=list.length?historyCards(list):`<div class="empty">${empty}</div>`;
+  }
+  if(!single)$('historyTabs').onclick=e=>{
+    const button=e.target.closest('button');
+    if(!button)return;
+    filter.multi=button.id==='multiRuns';
+    window.history.replaceState(null,'',filter.multi?'#history/multi':'#history/normal');
+    notice();
+    render();
+  };
+  $('reindex').onclick=async()=>{
+    const updated=await api('runs/reindex',{});
+    if(!search.isConnected)return;
+    setRuns(updated);
+    render();
+  };
+  favorites.onchange=search.oninput=render;
+  render();
 }
 function periodLink(r,index){
   const ready=r.cases.filter(c=>c.periods[index].status==='success');
@@ -1201,7 +1285,7 @@ async function navigate(){
   const [name,id,key,group]=location.hash.slice(1).split('/');
   route=name||'home';
   $('pickBar').hidden=true;
-  const tab=['compare','run','periods'].includes(route)?'history':route;
+  const tab=['compare','run','periods','batch'].includes(route)?'history':route;
   for(const a of document.querySelectorAll('nav a'))a.classList.toggle('active',a.hash==='#'+tab);
   page.innerHTML='正在加载…';
   if(['data','new','retry','split'].includes(route)){
@@ -1265,25 +1349,7 @@ async function navigate(){
     page.innerHTML='<h1>任务队列</h1><p>最多同时运行一个回测。页面关闭后，服务器继续执行。</p><div id="queue"></div>';
     return poll(true);
   }
-  if(route==='history'||route==='run'){
-    const list=()=>route==='run'?runs.filter(r=>r.id===id):runs;
-    page.innerHTML=`<h1>历史回测</h1>
-    <p class="historyHint">点方案看明细，勾选 2 至 ${opts.max_cases} 个对比，左滑删除。</p>
-    <div class="tools filters"><input class="search" type="search" id="search" placeholder="搜索名称、备注、方案、基准或日期" aria-label="筛选回测">
-    <label class="check"><input type="checkbox" id="favorites">只看收藏</label>
-    <button class="subtle" id="reindex" title="重新读取本地回测记录">刷新记录</button></div>
-    <div id="list">${historyCards(list())}</div>`;
-    $('reindex').onclick=async()=>{
-      await api('runs/reindex',{});await navigate();
-    };
-    $('favorites').onchange=$('search').oninput=()=>{
-      const q=$('search').value.trim().toLowerCase();
-      $('list').innerHTML=historyCards(list().filter(r=>(!$('favorites').checked||r.favorite)&&(runTitle(r)+' '+r.note+' '+benchmarkName(activeBenchmark(r))+' '+activeBenchmark(r)+' '+range(r)+' '+(r.options.periods??[]).map(w=>w.start+' '+w.end+' '+w.actual_start+' '+w.actual_end).join(' ')+' '+r.cases.map(c=>
-        c.key+' '+c.config.portfolio.universe+' '+opts.universes[c.config.portfolio.universe]+' '+
-        c.config.strategies.map(s=>s.name+' '+opts.models[s.name]?.title).join(' ')).join(' ')).toLowerCase().includes(q)));
-    };
-    return;
-  }
+  if(route==='history'||route==='run')return historyPage(id);
   const latest=runs.find(r=>accounts(r).length);
   const list=latest?accounts(latest):[];
   let remembered;
