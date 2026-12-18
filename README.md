@@ -15,9 +15,11 @@
 
 使用 Python 3.11 和 Qlib 对[本地日频数据](https://github.com/chenditc/investment_data/releases/tag/2026-12-14)进行单策略、组合和多方案回测。开发环境以 editable 模式加载 `refs/qlib` 子模块。发布环境安装从该子模块指定提交编译的 wheel。
 
-## v0.5.6 网页工作台
+## v0.6.2 网页工作台
 
 在 Linux 上完成下方开发环境准备后，运行 `uv run --locked quant-seed serve`，打开 [本机工作台](http://127.0.0.1:8765)。手机或电脑可通过受 Cloudflare Access 保护的现有 Tunnel 访问。外部域名需要显式配置，详见[网页使用与远程部署](docs/web.md)。
+
+首次使用时打开「数据管理 → 下载行情」。以后可以先检查远端版本，或点「立即更新」下载并校验。旧快照保留，后续新任务使用新版本。详见[行情来源与本地快照](docs/market-data.md)。
 
 直接新建回测或复用历史参数，填写回测名称或留空自动命名，编辑组合策略和成本，查看进度、取消或重试任务。历史回测支持改名、备注和收藏。勾选方案可对比指标与参数差异，点击方案名可按日查看持仓和交易记录。网页与命令行共用回测引擎，同一工作目录串行执行。关闭网页后，已提交任务继续在服务端运行。
 
@@ -39,7 +41,7 @@ uv sync --locked
 uv run quant-seed backtest --config configs/strategies/momentum.json --start 2023-01-01 --end 2026-12-14
 ```
 
-回测统一使用 `backtest`。必填项是配置文件、开始日期和结束日期。可选的 `--data` 默认为 `data/qlib/2026-12-14`，`--cash` 默认为每个账户 100 万元。股票池、仓位、调仓周期和信号参数写在 JSON 中。
+回测统一使用 `backtest`。必填项是配置文件、开始日期和结束日期。默认跟随 `data/qlib/current.json`，没有指针时使用 `data/qlib/2026-12-14`。可用 `--data` 指定固定目录，`--cash` 默认为每个账户 100 万元。股票池、仓位、调仓周期和信号参数写在 JSON 中。
 
 ```bash
 uv run quant-seed backtest --config configs/strategies/compare.json --start 2025-01-01 --end 2025-12-31 --cash 1000000 --benchmark SH000905 --data data/qlib/2026-12-14
@@ -197,12 +199,14 @@ uv run --locked quant-seed backtest --config configs/strategies/compare.json \
 
 ## 本地数据
 
+当前启用的快照见「数据管理」。以下记录最初导入的版本，便于复跑旧实验。
+
 - Qlib 数据根目录（`provider_uri`）为 `data/qlib/2026-12-14/`，包含 `calendars/`、`instruments/` 和 `features/`。
-- [原始压缩包](https://github.com/chenditc/investment_data/releases/download/2026-12-14/qlib_bin.tar.gz)保存在 `data/raw/investment_data/2026-12-14/qlib_bin.tar.gz`。解压到上述根目录时去掉外层 `qlib_bin/`。
+- [原始压缩包](https://github.com/chenditc/investment_data/releases/download/2026-12-14/qlib_bin.tar.gz)不随项目保存。手动解压到上述根目录时去掉外层 `qlib_bin/`。
 - SHA-256 为 `3c69aa49f12f63ec58045e073d2cf14ed6ee7eb42745e21b10cef03c2db20ac3`，与 GitHub 发布记录一致。
 - 日历覆盖 2000-01-04 至 2026-12-14，共 6,530 个交易日。`all.txt` 收录 6,182 个标的代码，各标的起止日期不同。价格复权口径、历史状态与公司行动覆盖仍待评估。
 
-`data/` 由 Git 忽略。在新环境中使用时需单独下载数据。
+`data/` 和 `state/` 由 Git 忽略。在新环境可从工作台下载最新数据，复现旧实验需要对应的历史快照。
 
 ## 项目文档
 

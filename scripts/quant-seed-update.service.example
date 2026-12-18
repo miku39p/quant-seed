@@ -1,0 +1,32 @@
+[Unit]
+Description=Quant Seed on-demand market data updater
+After=network.target
+RequiresMountsFor=/root/quant
+
+[Service]
+Type=simple
+WorkingDirectory=/root/quant
+ExecStart=/root/quant/.venv/bin/python -I -B -m ashare_quant.data.manager
+Environment=HOME=/tmp OPENBLAS_NUM_THREADS=1
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=60
+UMask=0077
+MemoryMax=320M
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=tmpfs
+BindReadOnlyPaths=/root/quant
+BindPaths=/root/quant/data/qlib /root/quant/state/market /root/quant/state/engine.lock
+InaccessiblePaths=-/etc/cloudflared -/etc/ssh -/etc/systemd/system/cloudflared.service
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

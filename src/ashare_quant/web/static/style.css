@@ -507,3 +507,17 @@ a.runDates{min-height:32px;color:var(--green)}
   #attr-legend b{margin-left:auto}
   #attr-legend label{flex-wrap:wrap}
 }
+
+.marketStats,.marketActions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:14px}
+.marketStats{padding:14px;background:var(--paper);border-radius:12px}
+.marketStats strong{display:block;font-size:clamp(17px,4.5vw,23px);letter-spacing:-.5px;color:var(--green)}
+.marketMeta{margin-top:12px;gap:3px 10px}
+.marketActions button{padding-inline:6px;min-height:44px}
+#market progress{width:100%;height:10px;accent-color:var(--green)}
+#market [role=status]{font-weight:600}
+#market details{margin-top:6px;font-size:13px}
+@media(min-width:760px){
+  #market{display:grid;grid-template-columns:1fr 1fr;gap:4px 24px}
+  #market>.row:first-child{grid-column:1/-1}
+  .marketControls{align-self:center}
+}

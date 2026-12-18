@@ -13,10 +13,10 @@ from pathlib import Path
 from .batch import METRICS, expand_grid
 from .cleanup import auto_clean, clean_runs, load_retention
 from .config import BENCHMARKS, DEFAULT_BENCHMARK, parse_config, trading_options
+from .data import snapshot
 from .periods import case_status, resolve_periods, save_period_summary
 from .provenance import project_info, snapshot_info
 
-DEFAULT_DATA = Path("data/qlib/2026-12-14")
 
 
 def iso_date(value):
@@ -31,7 +31,7 @@ def parse_args(argv=None):
     commands = parser.add_subparsers(dest="command", required=True)
     serve = commands.add_parser("serve", help="本机单用户回测工作台", allow_abbrev=False)
     serve.add_argument("--port", type=int, default=8765)
-    serve.add_argument("--data", type=Path, default=DEFAULT_DATA)
+    serve.add_argument("--data", type=Path)
     serve.add_argument("--public-host", help="Cloudflare Access 保护的 HTTPS 域名，不含协议和路径")
     serve.add_argument("--min-free-mb", type=int, help="启动回测所需的最低可用内存（MiB）")
     clean = commands.add_parser("clean", help="清理过期的历史回测", allow_abbrev=False)
@@ -43,7 +43,7 @@ def parse_args(argv=None):
     run.add_argument("--end", type=iso_date, help="结束日期 YYYY-MM-DD")
     run.add_argument("--period", dest="periods", nargs=2, action="append", type=iso_date,
                      metavar=("START", "END"), help="独立区间，重复传入多次。与 --start / --end 互斥")
-    run.add_argument("--data", type=Path, default=DEFAULT_DATA, help="Qlib 数据快照目录")
+    run.add_argument("--data", type=Path, help="Qlib 数据快照目录")
     run.add_argument("--benchmark", choices=BENCHMARKS, default=DEFAULT_BENCHMARK,
                      help="所有方案和区间共用的业绩基准（默认沪深 300）")
     run.add_argument("--cash", type=float, default=1_000_000, help="每个方案的初始资金（默认 100 万元）")
@@ -66,6 +66,8 @@ def parse_args(argv=None):
             clean.error("--days 必须为正整数")
         return args
     try:
+        if args.data is None:
+            args.data = snapshot.current()
         vars(args).update(trading_options(vars(args)))
     except (ValueError, OSError) as exc:
         run.error(str(exc))

@@ -1,0 +1,2 @@
+[Service]
+Environment=QUANT_SEED_EXTERNAL_UPDATER=1

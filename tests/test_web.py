@@ -147,6 +147,41 @@ class WebTests(unittest.TestCase):
         self.assertEqual(self.request("/static/attribution.js")[0], 200)
         self.assertEqual(self.request("/api/runs/bad/combined/attribution")[0], 404)
 
+    def test_market_controls_and_snapshot_change(self):
+        from ashare_quant.data import manager, snapshot
+
+        self.assertEqual(self.request("/static/market.js")[0], 200)
+        self.assertTrue(json.loads(self.request("/api/market")[1])["pinned"])
+        check = {"action": "check"}
+        self.assertEqual(self.request("/api/market", check)[0], 400)
+        self.app = create_app(parse_args(["serve"]))
+        self.assertEqual(self.request("/api/market", check, origin="https://other.test")[0], 403)
+        self.assertEqual(self.request("/api/market", check | {"url": "https://other.test"})[0], 400)
+        self.assertEqual(self.request("/api/market", check)[0], 409)
+        with manager.lock("ready.lock"):
+            self.assertEqual(self.request("/api/market", check)[0], 202)
+            self.assertEqual(self.request("/api/market", check)[0], 409)
+        original = snapshot.current()
+        original.mkdir(parents=True)
+        Path("calendars").rename(original / "calendars")
+        Path("features").rename(original / "features")
+        body = dict(self.payload, snapshot=original.name)
+        status, data = self.request("/api/jobs", body)
+        self.assertEqual(status, 202)
+        write_json(snapshot.ROOT / "current.json", dict(version="2026-12-17"))
+        self.assertEqual(self.request("/api/jobs", body)[0], 400)
+        self.assertEqual(self.request("/api/quality", body)[0], 400)
+        with patch.object(jobs, "run_experiment") as run:
+            jobs.worker(json.loads(data)["id"])
+        self.assertEqual(run.call_args.args[0].data, original.resolve())
+        root = Path("runs") / RUN
+        root.mkdir(parents=True)
+        config = dict(self.payload["config"], run_id=RUN, snapshot=original.name,
+                      actual_start="2025-01-02", actual_end="2025-01-03")
+        write_json(root / "config.json", config)
+        write_json(root / "manifest.json", dict(status="success", cases={"mix60_40": {"status": "success"}}))
+        self.assertEqual(self.request(f"/api/runs/{RUN}/benchmark?code=SH000300")[0], 200)
+
     def test_quality_checks_are_read_only_and_serialized(self):
         query = dict(universe="csi300", start="2025-01-02", end="2025-01-03")
         self.assertEqual(self.request("/api/quality", query, origin="https://other.test")[0], 403)

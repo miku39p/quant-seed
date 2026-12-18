@@ -667,7 +667,7 @@ function splitYears(){
 
 function buildForm(r){
   if(!opts.last||!Object.keys(opts.models).length){
-    page.innerHTML=`<section id="noModels">请先在服务器上准备本地行情和策略。${esc(opts.warnings?.join(' '))}</section>`;
+    page.innerHTML=`<section id="noModels">请先在 <a href="#data">数据管理</a> 下载行情，并确认服务器上已有策略。${esc(opts.warnings?.join(' '))}</section>`;
     return;
   }
   const o=r?.options??{};
@@ -825,7 +825,7 @@ async function postForm(event){
     const name=fd.get('name').trim()||$('runName').placeholder;
     const periods=readPeriods();
     const dates=periods.length===1?periods[0]:{periods};
-    await enqueue({name,config,...dates,...(batch?{batch}:{}),cash:+fd.get('cash'),trading},form);
+    await enqueue({name,config,snapshot:opts.snapshot,...dates,...(batch?{batch}:{}),cash:+fd.get('cash'),trading},form);
     location.hash='jobs';
   }catch(e){
     if(!form.isConnected)return;
@@ -1168,8 +1168,12 @@ async function navigate(){
   route=name||'home';
   for(const a of document.querySelectorAll('nav a'))a.classList.toggle('active',a.hash==='#'+route);
   page.innerHTML='正在加载…';
+  if(['data','new','retry','split'].includes(route)){
+    const next=await api('options');
+    if(current!==version)return;
+    opts=next;
+  }
   if(route==='new'||route==='retry'||route==='split'){
-    await refreshModels();
     if(current!==version)return;
     const timer=setInterval(()=>{
       if(!document.hidden)refreshModels();

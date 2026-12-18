@@ -81,7 +81,7 @@ function qualityReport(r){
 function bindQualityReport(output,r){
   const dialog=output.querySelector('dialog');
   const body=dialog.querySelector('.qualityBody');
-  const query={start:r.start,end:r.end,universe:r.universe,benchmark:r.benchmark};
+  const query={snapshot:opts.snapshot,start:r.start,end:r.end,universe:r.universe,benchmark:r.benchmark};
   let request=0;
   dialog.querySelector('button').onclick=()=>dialog.close();
   async function show(key,s){
@@ -183,7 +183,8 @@ function auditReport(c,r){
 
 function qualityPage(id){
   if(!opts.last){
-    page.innerHTML='<h1>数据管理</h1><section class="error">本地行情未就绪，请检查交易日历。</section>';
+    page.innerHTML='<h1>数据管理</h1><section id="market"></section>';
+    showMarket();
     return;
   }
   const list=cases(), current=find(id);
@@ -191,7 +192,7 @@ function qualityPage(id){
   const dateInput=(key,label,value)=>`<label>${label}<input name="${key}" type="date" required
     min="${esc(opts.first)}" max="${esc(opts.last)}" value="${esc(value)}"></label>`;
   page.innerHTML=`<h1>数据管理</h1>
-    <p>本地快照 · ${esc(opts.snapshot)}<br>交易日历 · ${esc(opts.first)} 至 ${esc(opts.last)}</p>
+    <section id="market"></section>
     <div id="accountTabs" role="group" aria-label="数据检查">
       <button aria-pressed="${!id}">行情检查</button><button aria-pressed="${!!id}">回测核对</button></div>
     <section id="qualitySettings"><form id="qualityForm" ${id?'hidden':''} novalidate>
@@ -205,6 +206,7 @@ function qualityPage(id){
         </select></label><button class="primary">核对回测</button></div><p id="auditRange"></p>`:'<h3>暂无可核对的账户</h3>'}
         <p>只读核对已有明细。批量测试仅保留汇总，需先复跑所选组合。</p></form>
     </section><div id="qualityOutput" aria-live="polite"></div>`;
+  showMarket();
   const output=$('qualityOutput'), form=$('qualityForm'), audit=$('auditForm');
   const tabs=[...$('accountTabs').querySelectorAll('button')];
   const run=async (view,request,render)=>{
@@ -229,7 +231,7 @@ function qualityPage(id){
   form.onsubmit=e=>{
     e.preventDefault();
     const body=Object.fromEntries(new FormData(form));
-    return run(form,()=>api('quality',body),qualityReport);
+    return run(form,()=>api('quality',{...body,snapshot:opts.snapshot}),qualityReport);
   };
   form.oninput=()=>output.innerHTML='';
   if(list.length){
@@ -248,5 +250,4 @@ function qualityPage(id){
   }
   if(id&&!current)output.innerHTML='<section class="error">找不到指定账户，请重新选择。</section>';
   else if(current)audit.requestSubmit();
-  else form.requestSubmit();
 }

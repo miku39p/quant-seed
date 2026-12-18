@@ -16,6 +16,7 @@ from starlette.routing import Route
 from ..batch import MAX_ACCOUNTS, expand_grid
 from ..config import (BENCHMARKS, DEFAULT_BENCHMARK, TRADING_DEFAULTS, UNIVERSES, _unique,
                       benchmark_code, parse_config, trading_options)
+from ..data import manager, snapshot
 from ..periods import PeriodError, resolve_periods
 from . import jobs, results
 from .models import catalog
@@ -30,7 +31,7 @@ def inputs(data):
     days = calendar.read_text().split() if calendar.is_file() else []
     return dict(max_batch_accounts=MAX_ACCOUNTS, **catalog(), universes=UNIVERSES, trading=trading_options({}),
                 benchmarks=BENCHMARKS, default_benchmark=DEFAULT_BENCHMARK,
-                first=days[0] if days else None, last=days[-1] if days else None, snapshot=data.name)
+                first=days[0] if days else None, last=days[-1] if days else None, snapshot=data.resolve().name)
 
 
 def validate(body, data):
@@ -68,9 +69,20 @@ def create_app(args):
         raise ValueError("--public-host 需要小写域名，不含协议、端口和路径")
     local = {f"127.0.0.1:{args.port}", f"localhost:{args.port}"}
 
+    def active(body=None):
+        data = args.data if args.data is not None else snapshot.current()
+        tag = data.resolve().name
+        if isinstance(body, dict) and body.pop("snapshot", tag) != tag:
+            raise ValueError("行情版本已更新，请刷新后确认区间")
+        return data
+
+    def archived(run_id):
+        _, config, _ = results.load(run_id)
+        return snapshot.for_run(args.data, config)
+
     @asynccontextmanager
     async def lifespan(app):
-        with jobs.engine_lock("server"):
+        with jobs.engine_lock("server"), manager.local_worker(args.data, policy.min_free_disk_mb):
             jobs.initialize()
             scheduler = jobs.Scheduler(policy)
             scheduler.thread.start()
@@ -83,14 +95,14 @@ def create_app(args):
     def check_data(body):
         with jobs.engine_lock():
             from ..quality import scan
-            return scan(args.data, body)
+            return scan(active(body), body)
 
     def check_account(request):
         from ..cleanup import archive_lock
         with jobs.engine_lock(), archive_lock():
             from .audit import audit
             try:
-                return JSONResponse(audit(args.data, **request.path_params))
+                return JSONResponse(audit(archived(request.path_params["run_id"]), **request.path_params))
             except (KeyError, IndexError, ZeroDivisionError) as exc:
                 raise ValueError("回测归档或行情记录不完整，无法核对") from exc
 
@@ -101,6 +113,8 @@ def create_app(args):
                 return JSONResponse({"error": "请求超过 64 KiB"}, 413)
             raw.extend(chunk)
         body = json.loads(raw, object_pairs_hook=_unique)
+        if request.url.path == "/api/market":
+            return JSONResponse(await run_in_threadpool(manager.submit, body, args.data), 202)
         if request.url.path == "/api/quality":
             return JSONResponse(await run_in_threadpool(check_data, body))
         if "key" in request.path_params:
@@ -116,7 +130,7 @@ def create_app(args):
         if "run_id" in request.path_params:
             updated = await run_in_threadpool(results.annotate, request.path_params["run_id"], body)
             return JSONResponse(updated)
-        payload = await run_in_threadpool(validate, body, args.data)
+        payload = await run_in_threadpool(validate, body, active(body))
         key = await run_in_threadpool(jobs.submit, payload, policy.max_queued_jobs,
                                       request.headers.get("idempotency-key"))
         return JSONResponse(dict(id=key), 202)
@@ -139,14 +153,15 @@ def create_app(args):
         query = request.query_params
         curve = int(query["period"]) if "period" in query else None
         _, config, _ = results.load(request.path_params["run_id"])
-        return JSONResponse(results.benchmark_view(args.data, config, query.get("code"), curve))
+        return JSONResponse(results.benchmark_view(snapshot.for_run(args.data, config), config,
+                                                   query.get("code"), curve))
 
     def report(request):
         key = request.path_params.get("key")
         run_id = request.path_params["run_id"]
         try:
             content = results.report(run_id, key, link_cases=request.query_params.get("download") != "1",
-                                     data=args.data, benchmark=request.query_params.get("benchmark"))
+                                     data=archived(run_id), benchmark=request.query_params.get("benchmark"))
         except (KeyError, IndexError, TypeError, OSError):
             raise FileNotFoundError from None
         response = HTMLResponse(content)
@@ -158,12 +173,12 @@ def create_app(args):
         name = request.path_params.get("name", "index.html")
         if name == "report.js":
             return FileResponse(STATIC.parents[1] / name)
-        if name not in ("index.html", "app.js", "benchmark.js", "batch.js", "quality.js", "attribution.js", "style.css"):
+        if name not in ("index.html", "app.js", "benchmark.js", "batch.js", "market.js", "quality.js", "attribution.js", "style.css"):
             raise FileNotFoundError
         return FileResponse(STATIC / name)
 
     def options(request):
-        return JSONResponse(dict(**inputs(args.data), timeout_minutes=policy.job_timeout_minutes))
+        return JSONResponse(dict(**inputs(active()), timeout_minutes=policy.job_timeout_minutes))
 
     def queue(request):
         return JSONResponse(dict(jobs=jobs.recent(), free=jobs.available_mb(), minimum=policy.min_available_memory_mb,
@@ -173,6 +188,8 @@ def create_app(args):
     app = Starlette(lifespan=lifespan, routes=[
         Route("/", asset), Route("/static/{name}", asset),
         Route("/api/options", options),
+        Route("/api/market", lambda r: JSONResponse(manager.status(args.data))),
+        Route("/api/market", submit, methods=["POST"]),
         Route("/api/quality", submit, methods=["POST"]),
         Route("/api/models", lambda r: JSONResponse(catalog())),
         Route("/api/runs", lambda r: JSONResponse(results.history())),
