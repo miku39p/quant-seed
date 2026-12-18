@@ -12,6 +12,7 @@ import pandas as pd
 
 from ashare_quant.cli import parse_args, run_experiment
 from ashare_quant.web import results
+from ashare_quant.web.audit import audit
 
 
 def snapshot(root):
@@ -67,6 +68,52 @@ class BacktestTests(unittest.TestCase):
         self.assertEqual(json.loads((root / "input.json").read_text()), config)
         self.assertEqual(json.loads((root / "manifest.json").read_text())["status"], "success")
         return root
+
+    def test_future_expression_is_rejected(self):
+        from unittest.mock import patch
+        from ashare_quant import strategies
+        with patch.object(strategies.load("momentum"), "fields",
+                          return_value={"previous": "Mean(Ref($close, -1), 2)"}):
+            with self.assertRaisesRegex(ValueError, "实验未完成"):
+                self.execute({"a": case()})
+        root, = Path("runs").iterdir()
+        state = json.loads((root / "manifest.json").read_text())
+        self.assertIn("未来数据", state["cases"]["a"]["error"])
+
+    def test_trade_day_close_cannot_change_open_decision(self):
+        first = self.execute({"a": case()}, "2025-01-09") / "cases/a"
+        self.set_quote("close", 3, 99)
+        second = self.execute({"a": case()}, "2025-01-09") / "cases/a"
+        for name in ("targets.csv", "orders.csv"):
+            self.assertEqual((first / name).read_bytes(), (second / name).read_bytes())
+
+    def test_archive_audit_uses_signal_membership_and_limits(self):
+        self.set_quote("open", 5, 9.81)
+        root = self.execute({"a": case()}, "2025-01-13")
+        checked = audit(Path("."), root.name, "a")
+        self.assertEqual((checked["errors"], checked["limits"], checked["orders"]), (0, 1, 3))
+        folder = root / "cases/a"
+        orders = folder / "orders.csv"
+        orders.write_text(orders.read_text().replace("limit_down", "lot"))
+        picks = folder / "targets.csv"
+        picks.write_text(picks.read_text().replace("2025-01-08", "2025-01-09"))
+        members = Path("instruments/csi300.txt")
+        members.write_text(members.read_text().replace("2025-01-08", "2025-01-07"))
+        checked = audit(Path("."), root.name, "a")
+        self.assertEqual(checked["errors"], 3, checked)
+
+    def test_audit_detects_missing_action_even_if_counts_agree(self):
+        for index in range(4, 8):
+            self.set_quote("factor", index, 1.1)
+        root = self.execute({"a": case()}, "2025-01-13")
+        folder = root / "cases/a"
+        actions = folder / "actions.csv"
+        actions.write_text(actions.read_text().splitlines()[0] + "\n")
+        metrics = folder / "metrics.json"
+        metrics.write_text(json.dumps(json.loads(metrics.read_text()) | dict(corporate_actions=0)))
+        checked = audit(Path("."), root.name, "a")
+        self.assertEqual(checked["errors"], 1)
+        self.assertIn("缺少分红", checked["samples"][0]["message"])
 
     def test_batch_summary_matches_independent_accounts(self):
         from ashare_quant.web import jobs
@@ -332,6 +379,8 @@ class BacktestTests(unittest.TestCase):
         self.set_quote("factor", 3, np.nan)
         folder = self.execute({"a": case(count=2)}, "2025-01-09") / "cases/a"
         first, second = pd.read_csv(folder / "orders.csv").itertuples()
+        checked = audit(Path("."), folder.parents[1].name, "a")
+        self.assertEqual((checked["missing"], checked["errors"]), (1, 0), checked)
         self.assertEqual(first.reason, "invalid_factor")
         # Sized with the signal day's factor, still a whole board lot.
         self.assertGreater(first.requested_shares, 0)
@@ -397,6 +446,8 @@ class BacktestTests(unittest.TestCase):
             self.set_quote("factor", index, ratio)
         folder = self.execute({"a": case()}, "2025-01-13") / "cases/a"
         action, = pd.read_csv(folder / "actions.csv").itertuples()
+        checked = audit(Path("."), folder.parents[1].name, "a")
+        self.assertEqual((checked["errors"], checked["actions"]), (0, 1), checked)
         self.assertEqual(action.kind, "bonus_and_dividend")
         self.assertAlmostEqual(action.bonus_per_10, 3)
         self.assertAlmostEqual(action.dividend_per_share, 0.20, places=4)

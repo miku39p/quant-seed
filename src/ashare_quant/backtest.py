@@ -9,6 +9,7 @@ import qlib
 from qlib.constant import REG_CN
 from qlib.contrib.evaluate import backtest_daily
 from qlib.data import D
+from qlib.data.data import ExpressionD
 
 from .exchange import OpenExchange
 from .portfolio import PortfolioStrategy, rank_portfolio
@@ -59,6 +60,10 @@ def make_plan(case, period):
     for signal in case.signals:
         fields.extend(signal.model.fields(signal.args).values())
     fields = list(dict.fromkeys(fields))
+    for field in fields:
+        _, future = ExpressionD.get_expression_instance(field).get_extended_window_size()
+        if future != 0:
+            raise ValueError(f"信号表达式引用未来数据，禁止回测，{field}")
     members = D.list_instruments(D.instruments(case.universe), signals[0], signals[-1])
     if not members:
         raise ValueError(f"{case.universe} 在 {signals[0].date()} 起的区间内无历史成分")
@@ -85,6 +90,8 @@ def make_plan(case, period):
                              valid_close=int(valid_close.sum()), missing_close=len(missing),
                              missing_codes=" ".join(missing)))
         rows, parts = rank_portfolio(case, sample, signal_date, trade_date)
+        if not signal_date < trade_date or any(row["instrument"] not in members_today for row in rows):
+            raise ValueError("信号日期或入选股票不符合历史成分约束")
         plan[trade_date] = rows
         contributions.extend(parts)
     return plan, contributions, pd.DataFrame(coverage), samples

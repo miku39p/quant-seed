@@ -73,6 +73,20 @@ def create_app(args):
                 scheduler.stop.set()
                 scheduler.thread.join()
 
+    def check_data(body):
+        with jobs.engine_lock():
+            from ..quality import scan
+            return scan(args.data, body)
+
+    def check_account(request):
+        from ..cleanup import archive_lock
+        with jobs.engine_lock(), archive_lock():
+            from .audit import audit
+            try:
+                return JSONResponse(audit(args.data, **request.path_params))
+            except (KeyError, IndexError, ZeroDivisionError) as exc:
+                raise ValueError("回测归档或行情记录不完整，无法核对") from exc
+
     async def submit(request):
         raw = bytearray()
         async for chunk in request.stream():
@@ -80,6 +94,8 @@ def create_app(args):
                 return JSONResponse({"error": "请求超过 64 KiB"}, 413)
             raw.extend(chunk)
         body = json.loads(raw, object_pairs_hook=_unique)
+        if request.url.path == "/api/quality":
+            return JSONResponse(await run_in_threadpool(check_data, body))
         if "key" in request.path_params:
             if not isinstance(body, dict) or set(body) != {"cases"} or not isinstance(body["cases"], list):
                 raise ValueError("请确认要删除的方案")
@@ -128,7 +144,7 @@ def create_app(args):
         name = request.path_params.get("name", "index.html")
         if name == "report.js":
             return FileResponse(STATIC.parents[1] / name)
-        if name not in ("index.html", "app.js", "batch.js", "style.css"):
+        if name not in ("index.html", "app.js", "batch.js", "quality.js", "style.css"):
             raise FileNotFoundError
         return FileResponse(STATIC / name)
 
@@ -143,6 +159,7 @@ def create_app(args):
     app = Starlette(lifespan=lifespan, routes=[
         Route("/", asset), Route("/static/{name}", asset),
         Route("/api/options", options),
+        Route("/api/quality", submit, methods=["POST"]),
         Route("/api/models", lambda r: JSONResponse(catalog())),
         Route("/api/runs", lambda r: JSONResponse(results.history())),
         Route("/api/runs/reindex", lambda r: JSONResponse(results.history(force=True)), methods=["POST"]),
@@ -152,6 +169,7 @@ def create_app(args):
         Route("/api/jobs", queue), Route("/api/jobs", submit, methods=["POST"]),
         Route("/api/jobs/{key}/cancel", cancel, methods=["POST"]),
         Route(prefix + "/delete", submit, methods=["POST"]),
+        Route(prefix + "/audit", check_account),
         Route(prefix + "/series", series),
         Route(prefix + "/stocks", stock_pnl),
         Route(prefix + "/stocks/{instrument}", stock_pnl),

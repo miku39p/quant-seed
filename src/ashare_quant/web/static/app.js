@@ -230,7 +230,7 @@ function caseOptions(b){
 function pickLink(){
   return `<a class="btn" href="#compare" id="picked">对比已选 (${selected.size})</a>`;
 }
-function history(list=runs){
+function historyCards(list=runs){
   return list.length?`<div class="deck">${list.map(card).join('')}</div>`:'<div class="empty">没有匹配的回测</div>';
 }
 function periodSummary(r){
@@ -970,7 +970,7 @@ async function detail(c){
     <button data-view="daily" aria-pressed="true">每日账户</button>
     <button data-view="analysis" aria-pressed="false">个股盈亏</button></div>
     <section id="analysis" hidden></section><section class="daily" id="daily">
-    <div class="row"><h2>每日账户</h2><button class="subtle" data-copy="${c.run.id}">复用本次参数</button></div>
+    <div class="row"><h2>每日账户</h2><a href="#data/${c.id}">核对本次回测</a><button class="subtle" data-copy="${c.run.id}">复用本次参数</button></div>
     ${wholeShares?`<p>分红和送转按复权因子推算，未核对公告，可能影响收益。共推算 ${num(c.metrics.corporate_actions)} 次，含零碎股折现的现金合计 ${money(c.metrics.corporate_action_cash)} 元。</p>`:''}
     <div id="accountDay">正在读取交易日…</div>
     <div id="positions"></div><div id="orders"></div>
@@ -1088,6 +1088,7 @@ async function navigate(){
   const data=await api('runs');
   if(current!==version)return;
   runs=data;
+  if(route==='data')return qualityPage(id&&key?id+'/'+key:null);
   if(route==='new'){
     const src=runs.find(r=>r.id===id);
     if(!src)throw Error('该实验已清理，无法复用');
@@ -1129,13 +1130,13 @@ async function navigate(){
     <div class="tools filters"><input class="search" type="search" id="search" placeholder="搜索名称、备注、方案或日期" aria-label="筛选回测">
     <label class="check"><input type="checkbox" id="favorites">只看收藏</label>
     <button class="subtle" id="reindex" title="重新读取本地回测记录">刷新记录</button></div>
-    <div id="list">${history(list())}</div>`;
+    <div id="list">${historyCards(list())}</div>`;
     $('reindex').onclick=async()=>{
       await api('runs/reindex',{});await navigate();
     };
     $('favorites').onchange=$('search').oninput=()=>{
       const q=$('search').value.trim().toLowerCase();
-      $('list').innerHTML=history(list().filter(r=>(!$('favorites').checked||r.favorite)&&(runTitle(r)+' '+r.note+' '+range(r)+' '+(r.options.periods??[]).map(w=>w.start+' '+w.end+' '+w.actual_start+' '+w.actual_end).join(' ')+' '+r.cases.map(c=>
+      $('list').innerHTML=historyCards(list().filter(r=>(!$('favorites').checked||r.favorite)&&(runTitle(r)+' '+r.note+' '+range(r)+' '+(r.options.periods??[]).map(w=>w.start+' '+w.end+' '+w.actual_start+' '+w.actual_end).join(' ')+' '+r.cases.map(c=>
         c.key+' '+c.config.portfolio.universe+' '+opts.universes[c.config.portfolio.universe]+' '+
         c.config.strategies.map(s=>s.name+' '+opts.models[s.name]?.title).join(' ')).join(' ')).toLowerCase().includes(q)));
     };
@@ -1152,7 +1153,7 @@ async function navigate(){
   page.innerHTML=`<div id="queue">${jobList(false)}</div>`+
     (c?hero(c)+chart(periodPicker(c)):runs[0]?.batch?'':'<section class="empty"><h2>开始第一次回测</h2><p>设置策略和时间区间，即可生成一份报告。</p></section>')+
     `<div class="row title"><h2>最近回测</h2><div class="tools">${pickLink()}<a href="#history">全部 →</a></div></div>`+
-    history(runs.slice(0,2));
+    historyCards(runs.slice(0,2));
   if(c)return homeChart(c,list);
 }
 let lastJobs='',lastQueue,timer,polling;

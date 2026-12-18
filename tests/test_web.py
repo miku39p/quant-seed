@@ -70,6 +70,23 @@ class WebTests(unittest.TestCase):
         self.assertEqual(self.request(f"/api/jobs/{key}/cancel", {})[0], 409)
         self.assertEqual(jobs.recent()[0]["status"], "cancelled")
 
+    def test_quality_checks_are_read_only_and_serialized(self):
+        query = dict(universe="csi300", start="2025-01-02", end="2025-01-03")
+        self.assertEqual(self.request("/api/quality", query, origin="https://other.test")[0], 403)
+        for change in ({"universe": "../all"}, {"data": "/tmp"}, {"start": "2025-01-04"}):
+            self.assertEqual(self.request("/api/quality", query | change)[0], 400)
+        Path("instruments").mkdir()
+        for name in ("csi300", "all"):
+            Path(f"instruments/{name}.txt").write_text("SH600001 2025-01-02 2025-01-03")
+        with jobs.engine_lock():
+            self.assertEqual(self.request("/api/quality", query)[0], 409)
+        status, body = self.request("/api/quality", query)
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["issues"]["close"]["count"], 2)
+        self.assertEqual(self.request("/api/runs/bad/key/audit")[0], 404)
+        self.assertEqual(self.request("/static/quality.js")[0], 200)
+        self.assertEqual(jobs.recent(), [])
+
     def test_recent_queue_keeps_seven_and_all_unfinished_tasks(self):
         keys = [jobs.submit(dict(self.payload, name=str(i))) for i in range(9)]
         self.assertEqual([j["id"] for j in jobs.recent()], keys)
