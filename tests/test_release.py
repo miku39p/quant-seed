@@ -67,7 +67,7 @@ class ReleaseTests(unittest.TestCase):
                     self.assertIn("ashare_quant/_build_info.json", archive.namelist())
                     self.assertIn("ashare_quant/report.css", archive.namelist())
                     self.assertIn("ashare_quant/report.js", archive.namelist())
-                    for asset in ("index.html", "app.js", "batch.js", "quality.js", "style.css"):
+                    for asset in ("index.html", "app.js", "batch.js", "quality.js", "attribution.js", "style.css"):
                         self.assertIn(f"ashare_quant/web/static/{asset}", archive.namelist())
         self.assertEqual(set(packages), {"pyqlib", "quant-seed"})
         version = packages["pyqlib"]["Version"]

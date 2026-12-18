@@ -70,6 +70,16 @@ class WebTests(unittest.TestCase):
         self.assertEqual(self.request(f"/api/jobs/{key}/cancel", {})[0], 409)
         self.assertEqual(jobs.recent()[0]["status"], "cancelled")
 
+    def test_attribution_and_nine_way_comparison(self):
+        run = self.payload["config"]["cases"]["mix60_40"]
+        cases = {f"item{i}": run for i in range(9)}
+        body = self.payload | {"config": {"version": 1, "cases": cases}}
+        self.assertEqual(self.request("/api/jobs", body)[0], 202)
+        cases["extra"] = run
+        self.assertEqual(self.request("/api/jobs", body)[0], 400)
+        self.assertEqual(self.request("/static/attribution.js")[0], 200)
+        self.assertEqual(self.request("/api/runs/bad/combined/attribution")[0], 404)
+
     def test_quality_checks_are_read_only_and_serialized(self):
         query = dict(universe="csi300", start="2025-01-02", end="2025-01-03")
         self.assertEqual(self.request("/api/quality", query, origin="https://other.test")[0], 403)

@@ -9,6 +9,7 @@ import time
 from functools import lru_cache
 from pathlib import Path
 
+from ..attribution import attribute
 from ..config import TRADING_DEFAULTS
 from ..cleanup import archive_lock, finished_run_start
 from ..cli import write_json
@@ -310,6 +311,15 @@ def artifact(run_id, key, name):
         raise FileNotFoundError
     _, out = account(root, manifest, key)
     return child(out, name)
+
+
+def attribution(run_id, key):
+    try:
+        root, config, manifest = load(run_id)
+        name, out = account(root, manifest, key)
+        return attribute(out, config["cases"][name], read(out, "metrics.json"))
+    except (ArithmeticError, KeyError, TypeError, csv.Error) as exc:
+        raise ValueError("策略贡献所需的归档记录不完整或格式异常") from exc
 
 
 def stock_pnl(run_id, key, instrument=None):

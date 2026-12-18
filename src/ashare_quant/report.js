@@ -1,7 +1,8 @@
-function mountChart(data) {
-  const $ = id => document.getElementById(id);
+function mountChart(data, prefix='') {
+  const $ = id => document.getElementById(prefix+id);
+  const amount = data.amount === true;
   const svg = $('graph'), range = $('timeline'), last = data.dates.length - 1;
-  const colors = ['#007c70','#ce6419','#7054b1','#1c72aa','#aa4671','#83601d'];
+  const colors = ['#007c70','#ce6419','#7054b1','#1c72aa','#aa4671','#83601d','#367b38','#ad4b33','#466486'];
   const lines = data.lines.map((line, i) => {
     const label = document.createElement('label');
     const box = document.createElement('input'), value = document.createElement('b');
@@ -15,15 +16,16 @@ function mountChart(data) {
     });
     label.append(box, line.name, value);
     $('legend').append(label);
-    return {...line, nav:line.nav.map(v => v - 1), box, value, color};
+    return {...line, nav:amount?line.nav:line.nav.map(v => v - 1), box, value, color};
   });
-  const activeTab = $('tabs').querySelector('button[aria-pressed="true"]');
-  let mode = activeTab.dataset.mode, left = 52, right, bottom, x, y;
-  svg.setAttribute('aria-label',activeTab.textContent+'曲线');
+  const activeTab = $('tabs')?.querySelector('button[aria-pressed="true"]');
+  let mode = activeTab?.dataset.mode || 'nav', left = 52, right, bottom, x, y;
+  if (activeTab) svg.setAttribute('aria-label',activeTab.textContent+'曲线');
   range.max = last;
   range.value = last;
   // -1 表示首次交易前，真实交易日仍从 0 编号，和每日账户一一对应。
-  const format = v => (v > 0 ? '+' : '') + (100*v).toFixed(2) + '%';
+  const format = v => amount ? v.toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:2}) :
+    (v > 0 ? '+' : '') + (100*v).toFixed(2) + '%';
   function point(i) {
     range.value = i;
     const date = i < 0 ? '期初' : data.dates[i];
@@ -48,8 +50,9 @@ function mountChart(data) {
     for (const line of shown) for (const v of line[mode]) {
       low = Math.min(low, v); high = Math.max(high, v);
     }
-    // Use round percentage ticks with an explicit 0% line.
-    const target = Math.max(high-low, .01)/4;
+    // Keep the origin visible for both percentage and currency scales.
+    const scale = amount && Math.max(Math.abs(low),Math.abs(high))>=10000 ? 10000 : 1;
+    const target = Math.max(high-low, amount ? .04 : .01)/4;
     const unit = 10 ** Math.floor(Math.log10(target));
     const step = [1, 2, 2.5, 5, 10].find(n => n*unit >= target) * unit;
     const firstTick = low===high ? -4 : Math.floor(low/step), lastTick = Math.ceil(high/step);
@@ -60,7 +63,8 @@ function mountChart(data) {
     let html = '<g font-size="11" fill="#516770">';
     for (let tick=firstTick; tick<=lastTick; tick++) {
       const v = tick*step;
-      const label = Number((v*100).toFixed(2))+'%';
+      const label = amount ? Number((v/scale).toPrecision(4))+(scale===10000?'万':'') :
+        Number((v*100).toFixed(2))+'%';
       const stroke = tick ? '#e1eaea' : '#9fbab6';
       html += '<path d="M'+left+' '+y(v)+'H'+right+'" stroke="'+stroke+'"/><text x="'+(left-7)+'" y="'+(y(v)+4)+'" text-anchor="end">'+label+'</text>';
     }
@@ -77,7 +81,7 @@ function mountChart(data) {
       const pts = x(-1)+','+y(0)+' '+line[mode].map((v,i) => x(i).toFixed(2)+','+y(v).toFixed(2)).join(' ');
       html += '<polyline points="'+pts+'" fill="none" stroke="'+line.color+'" stroke-width="2" stroke-linejoin="round"'+(line.benchmark?' stroke-dasharray="5 3"':'')+'/>';
     }
-    svg.innerHTML = html+'<g id="marks"></g>';
+    svg.innerHTML = html+'<g id="'+prefix+'marks"></g>';
     point(+range.value);
   }
   function inspect(e) {
@@ -87,14 +91,14 @@ function mountChart(data) {
   svg.addEventListener('pointerdown',inspect);
   svg.addEventListener('pointermove',e => { if(e.pointerType==='mouse'||e.buttons) inspect(e); });
   range.addEventListener('input',()=>point(+range.value));
-  for (const button of $('tabs').querySelectorAll('button')) button.onclick = () => {
+  for (const button of $('tabs')?.querySelectorAll('button') || []) button.onclick = () => {
     mode = button.dataset.mode;
     for (const tab of $('tabs').querySelectorAll('button')) tab.setAttribute('aria-pressed',tab===button);
     svg.setAttribute('aria-label',button.textContent+'曲线');
     draw();
   };
   $('live').hidden = false;
-  $('tabs').hidden = false;
+  if ($('tabs')) $('tabs').hidden = false;
   draw();
   $('fallback').hidden = true;
   window.addEventListener('resize',draw);
@@ -106,7 +110,9 @@ function mountChart(data) {
     $('picker').onchange = change;
     change();
   }
-  return () => window.removeEventListener('resize',draw);
+  const unmount = () => window.removeEventListener('resize',draw);
+  unmount.redraw = draw;
+  return unmount;
 }
 const source = document.getElementById('series');
 if (source) mountChart(JSON.parse(source.textContent));

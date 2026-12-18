@@ -349,7 +349,8 @@ async function plot(list,daily=false){
     let high=1;
     l.dd=l.nav.map(v=>v/(high=Math.max(high,v))-1);
   }
-  dispose=mountChart({dates,lines});
+  const previous=dispose, unmount=mountChart({dates,lines});
+  dispose=()=>{previous?.();unmount();};
   return data[0];
 }
 function table(head,rows,labels=false){
@@ -360,7 +361,7 @@ function table(head,rows,labels=false){
 function compare(){
   const list=[...selected].map(find).filter(Boolean);
   page.innerHTML=`<div class="row"><h1>方案对比</h1><a href="#history">选择历史方案 →</a></div>
-    <p>从历史回测中勾选 2 至 6 个方案。仅叠加交易日和基准行情一致的曲线。</p>
+    <p>从历史回测中勾选 2 至 9 个方案。仅叠加交易日和基准行情一致的曲线。</p>
     <section>${list.map((c,i)=>`<div class="row"><div>${link(c,(i+1)+' · '+esc(accountName(c)))}
       <p>${accountRange(c)} · ${created(c.run.id)} 创建</p></div>
       <button class="subtle" data-remove="${c.id}">移除</button></div>`).join('')||'<p>还没有选中方案。</p>'}</section>`;
@@ -672,7 +673,7 @@ function edit(b){
       break;
     case 'splitYears':splitYears();break;
     case 'addCase':{
-      if(group.length>=6)throw Error('一次最多 6 个方案');
+      if(group.length>=9)throw Error('一次最多 9 个方案');
       let i=group.length+1;
       while([...document.getElementsByName('key')].some(n=>n.value==='case'+i))i++;
       $('cases').insertAdjacentHTML('beforeend',portfolio('case'+i,initialCase()));
@@ -944,20 +945,30 @@ function showAnalysis(c,data,box){
   };
 }
 function analysisTabs(c){
-  const box=$('analysis'), daily=$('daily');
-  let loaded=false;
-  for(const tab of $('accountTabs').querySelectorAll('button'))tab.onclick=async()=>{
-    const show=tab.dataset.view==='analysis';
-    box.hidden=!show;
-    daily.hidden=show;
-    for(const b of $('accountTabs').querySelectorAll('button'))b.setAttribute('aria-pressed',b===tab);
-    if(!show||loaded)return;
-    loaded=true;
+  const tabs=$('accountTabs').querySelectorAll('button');
+  const panels={daily:$('daily'),analysis:$('analysis'),attribution:$('attribution')};
+  const loaded=new Set(['daily']);
+  let contributionChart;
+  for(const tab of tabs)tab.onclick=async()=>{
+    const view=tab.dataset.view,box=panels[view];
+    for(const panel of Object.values(panels))panel.hidden=panel!==box;
+    for(const b of tabs)b.setAttribute('aria-pressed',b===tab);
+    if(loaded.has(view)){
+      if(view==='attribution')contributionChart?.redraw();
+      return;
+    }
+    loaded.add(view);
     box.textContent='正在核对成交与持仓…';
     try{
-      const data=await api('runs/'+c.id+'/stocks');
-      if(box.isConnected)showAnalysis(c,data,box);
-    }catch(error){loaded=false;box.textContent=error.message;}
+      const data=await api('runs/'+c.id+'/'+(view==='analysis'?'stocks':'attribution'));
+      if(!box.isConnected)return;
+      if(view==='analysis')showAnalysis(c,data,box);
+      else{
+        contributionChart=showAttribution(c,data,box);
+        const previous=dispose;
+        dispose=()=>{previous?.();contributionChart();};
+      }
+    }catch(error){loaded.delete(view);box.textContent=error.message;}
   };
 }
 
@@ -968,7 +979,9 @@ async function detail(c){
     '此历史回测显示取整前的委托数量，按复权因子换算的股数可能有小数。';
   page.innerHTML=hero(c)+chart()+`<div id="accountTabs" role="group" aria-label="账户分析">
     <button data-view="daily" aria-pressed="true">每日账户</button>
-    <button data-view="analysis" aria-pressed="false">个股盈亏</button></div>
+    <button data-view="analysis" aria-pressed="false">个股盈亏</button>
+    ${c.config.strategies.length>1?'<button data-view="attribution" aria-pressed="false">策略贡献</button>':''}</div>
+    <section id="attribution" hidden></section>
     <section id="analysis" hidden></section><section class="daily" id="daily">
     <div class="row"><h2>每日账户</h2><a href="#data/${c.id}">核对本次回测</a><button class="subtle" data-copy="${c.run.id}">复用本次参数</button></div>
     ${wholeShares?`<p>分红和送转按复权因子推算，未核对公告，可能影响收益。共推算 ${num(c.metrics.corporate_actions)} 次，含零碎股折现的现金合计 ${money(c.metrics.corporate_action_cash)} 元。</p>`:''}
@@ -1070,7 +1083,7 @@ async function navigate(){
   route=name||'home';
   for(const a of document.querySelectorAll('nav a'))a.classList.toggle('active',a.hash==='#'+route);
   page.innerHTML='正在加载…';
-  if(route==='new'||route==='retry'){
+  if(route==='new'||route==='retry'||route==='split'){
     await refreshModels();
     if(current!==version)return;
     const timer=setInterval(()=>{
@@ -1089,6 +1102,11 @@ async function navigate(){
   if(current!==version)return;
   runs=data;
   if(route==='data')return qualityPage(id&&key?id+'/'+key:null);
+  if(route==='split'){
+    const c=find(id+'/'+key);
+    if(!c||c.config.strategies.length<2)throw Error('找不到组合方案，请重新选择');
+    return independentForm(c);
+  }
   if(route==='new'){
     const src=runs.find(r=>r.id===id);
     if(!src)throw Error('该实验已清理，无法复用');
@@ -1126,7 +1144,7 @@ async function navigate(){
   if(route==='history'||route==='run'){
     const list=()=>route==='run'?runs.filter(r=>r.id===id):runs;
     page.innerHTML=`<div class="row"><h1>历史回测</h1>${pickLink()}</div>
-    <p class="historyHint">点方案查看每日持仓和交易，勾选 2 至 6 个方案对比。<br>左滑或点「•••」可删除方案。</p>
+    <p class="historyHint">点方案查看每日持仓和交易，勾选 2 至 9 个方案对比。<br>左滑或点「•••」可删除方案。</p>
     <div class="tools filters"><input class="search" type="search" id="search" placeholder="搜索名称、备注、方案或日期" aria-label="筛选回测">
     <label class="check"><input type="checkbox" id="favorites">只看收藏</label>
     <button class="subtle" id="reindex" title="重新读取本地回测记录">刷新记录</button></div>
@@ -1202,7 +1220,7 @@ async function refresh(){
 page.addEventListener('change',e=>{
   const id=e.target.dataset.pick;
   if(!id)return;
-  if(e.target.checked&&selected.size>=6){e.target.checked=false;notice('最多同时比较 6 个方案');return;}
+  if(e.target.checked&&selected.size>=9){e.target.checked=false;notice('最多同时比较 9 个方案');return;}
   if(e.target.checked)selected.add(id);else selected.delete(id);
   $('picked').textContent=`对比已选 (${selected.size})`;
 });

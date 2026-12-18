@@ -448,3 +448,36 @@ input[type=search]{-webkit-appearance:none;appearance:none}
   nav a{font-size:12px}
   #qualitySettings .fields{grid-template-columns:minmax(0,1fr)}
 }
+
+/* Strategy attribution */
+#attribution{margin-top:10px}
+#attribution .tools{margin-top:12px}
+.signalPnl{border-bottom:1px solid var(--line)}
+.signalPnl summary{display:flex;gap:10px;align-items:center;justify-content:space-between;padding:14px 0}
+.signalPnl summary::-webkit-details-marker{display:none}
+.signalPnl summary:after{content:'›';font-size:20px;color:var(--green)}
+.signalPnl details[open]>summary:after,.signalPnl[open]>summary:after{transform:rotate(90deg)}
+.signalPnl summary>*:nth-child(2){margin-left:auto;text-align:right}
+.signalPnl small{display:block;font-weight:400}
+.signalPnl[open]{padding-bottom:12px}
+.signalPnl input{max-width:180px;margin:0}
+.signalRows details{border-top:1px solid var(--line);font-size:14px}
+.signalRows summary{padding:9px 0}
+.signalRows .pnlMetrics{background:var(--paper);padding:12px;margin:0 0 10px;border-radius:10px}
+.signalRows .pnlMetrics b{font-size:14px}
+.moreSignal{width:100%}
+#attr-legend{display:flex;flex-wrap:wrap;gap:0 20px;margin:10px 0}
+#attr-legend label{display:flex;align-items:center;gap:7px;min-height:36px;font-size:14px;cursor:pointer}
+#attr-graph{display:block;touch-action:pan-y;width:100%;overflow:visible}
+#attr-timeline{height:25px;padding:0;accent-color:var(--green)}
+.soloRow{display:grid;grid-template-columns:1.4fr 1fr 1fr;gap:6px;align-items:center;text-align:right;padding:10px 0;border-bottom:1px solid var(--line);font-size:14px}
+.soloRow>*:first-child{text-align:left}
+.soloRow+a{display:inline-block;margin-top:12px}
+@media(max-width:560px){
+  #accountTabs button{padding:6px 2px;font-size:14px}
+  .signalPnl summary{font-size:14px;gap:6px}
+  .signalPnl small{font-size:12px}
+  #attr-legend{display:grid;grid-template-columns:minmax(0,1fr)}
+  #attr-legend b{margin-left:auto}
+  #attr-legend label{flex-wrap:wrap}
+}

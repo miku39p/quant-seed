@@ -47,8 +47,8 @@ def validate(body, data):
     if not isinstance(costs, dict) or costs.keys() - TRADING_DEFAULTS.keys() or None in costs.values():
         raise ValueError("交易设置无效")
     config, cases = parse_config(json.dumps(body["config"], allow_nan=False))
-    if len(cases) > 6 or any(len(c.signals) > 8 for c in cases.values()):
-        raise ValueError("网页每次最多 6 个方案，每个方案最多 8 个策略")
+    if len(cases) > 9 or any(len(c.signals) > 8 for c in cases.values()):
+        raise ValueError("网页每次最多 9 个方案，每个方案最多 8 个策略")
     if "batch" in body:
         expand_grid(config, cases, body["batch"], periods)
     return dict(body, name=name.strip(), config=config, trading=trading_options(costs), data=str(data.resolve()))
@@ -144,7 +144,7 @@ def create_app(args):
         name = request.path_params.get("name", "index.html")
         if name == "report.js":
             return FileResponse(STATIC.parents[1] / name)
-        if name not in ("index.html", "app.js", "batch.js", "quality.js", "style.css"):
+        if name not in ("index.html", "app.js", "batch.js", "quality.js", "attribution.js", "style.css"):
             raise FileNotFoundError
         return FileResponse(STATIC / name)
 
@@ -171,6 +171,7 @@ def create_app(args):
         Route(prefix + "/delete", submit, methods=["POST"]),
         Route(prefix + "/audit", check_account),
         Route(prefix + "/series", series),
+        Route(prefix + "/attribution", lambda r: JSONResponse(results.attribution(**r.path_params))),
         Route(prefix + "/stocks", stock_pnl),
         Route(prefix + "/stocks/{instrument}", stock_pnl),
         Route(prefix + "/{name}", records),

@@ -216,6 +216,25 @@ class BacktestTests(unittest.TestCase):
         self.assertIn("cases/b~2/", results.report(root.name, None))
         self.assertEqual(len(results.series(root.name, "b~1")["nav"]), 2)
 
+    def test_multi_period_strategy_attribution_and_matched_accounts(self):
+        mixed = case(windows=(1, 2))
+        cases = {"combined": mixed, "solo_1": case(windows=(1,)), "solo_2": case(windows=(2,))}
+        args = parse_args(["backtest", "--config", "test.json", "--data", ".", "--cash", "100000",
+                           "--period", "2025-01-09", "2025-01-11", "--period", "2025-01-12", "2025-01-15"])
+        root = run_experiment(args, raw=json.dumps({"version": 1, "cases": cases}).encode())
+        for period in (1, 2):
+            name = "combined~" + str(period)
+            data = results.attribution(root.name, name)
+            self.assertEqual(data["dates"], results.series(root.name, name)["dates"])
+            self.assertAlmostEqual(data["total"], results.stock_pnl(root.name, name)["total"])
+        with self.assertRaises(FileNotFoundError):
+            results.attribution(root.name, "combined")
+        file = root / "cases/combined/p2/contributions.csv"
+        file.unlink()
+        file.symlink_to("../p1/contributions.csv")
+        with self.assertRaises(FileNotFoundError):
+            results.attribution(root.name, "combined~2")
+
     def test_failed_period_preserves_other_accounts(self):
         from ashare_quant.web import jobs
         jobs.initialize()
@@ -284,6 +303,12 @@ class BacktestTests(unittest.TestCase):
         monthly = pd.read_csv(root / "monthly.csv").set_index("case")
         self.assertEqual(set(monthly.index), {"mixed", "other"})
         self.assertAlmostEqual(monthly.loc["mixed", "net_return"], daily.nav.iloc[-1] - 1)
+        attribution = results.attribution(root.name, "mixed")
+        self.assertEqual(attribution["dates"], daily.datetime.tolist())
+        self.assertEqual(attribution["held_days"], attribution["shared_days"])
+        first, second = attribution["strategies"]
+        np.testing.assert_allclose(np.add(first["curve"], second["curve"]), daily.account - 100000, atol=.01)
+        self.assertAlmostEqual(first["total"], second["total"], delta=.05)
         comparison = pd.read_csv(root / "comparison.csv").set_index("case")
         metrics = json.loads((folder / "metrics.json").read_text())
         for field in ("annualized_return", "max_drawdown", "average_daily_turnover", "monthly_win_rate"):
