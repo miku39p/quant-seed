@@ -58,6 +58,9 @@ def parse_args(argv=None):
     costs.add_argument("--max-participation", type=float, help="前一交易日成交额占比上限，默认 0（关闭）")
     factor = commands.add_parser("factor", help="单因子截面检验与持有期衰减分析", allow_abbrev=False)
     factor.add_argument("--list", action="store_true", help="列出可用的内置因子与策略信号")
+    factor.add_argument("--corr", metavar="ITEMS",
+                        help="多因子相关性：逗号分隔的内置因子或 strategy:策略名，例如 momentum,low_volatility,strategy:double_ma")
+    factor.add_argument("--threshold", type=float, default=0.7, help="高相关提醒阈值，默认 0.7")
     factor.add_argument("--factor", dest="factor_key", help="内置因子名称（与 --strategy 二选一）")
     factor.add_argument("--strategy", dest="strategy_key", help="已有策略名称（与 --factor 二选一）")
     factor.add_argument("--universe", choices=UNIVERSES, default="csi300", help="股票池（默认 csi300）")
@@ -83,7 +86,10 @@ def parse_args(argv=None):
     if args.command == "factor":
         if args.list:
             return args
-        if bool(args.factor_key) == bool(args.strategy_key):
+        if args.corr is not None:
+            if args.factor_key or args.strategy_key or args.list:
+                factor.error("--corr 不能与 --factor、--strategy 或 --list 同时使用")
+        elif bool(args.factor_key) == bool(args.strategy_key):
             factor.error("请指定 --factor 或 --strategy（二选一），或使用 --list 查看清单")
         if not args.start or not args.end:
             factor.error("请填写 --start 和 --end")
@@ -323,12 +329,52 @@ def print_factor_catalog():
         print(f"  {key:<16} {item['title']}（{defaults}）— {item.get('description') or '策略打分'}")
 
 
+def run_corr_cli(args):
+    from .research.factor import evaluate_correlation
+
+    items = [part for part in args.corr.split(",") if part.strip()]
+    result = evaluate_correlation(args.data, items=items, universe=args.universe, start=args.start,
+                                  end=args.end, threshold=args.threshold)
+    if args.json_out == "-":
+        print(json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False))
+        return result
+    if args.json_out:
+        out_path = Path(args.json_out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        write_json(out_path, result)
+    labels = [item["label"] for item in result["items"]]
+    width = max(12, *(len(x) + 2 for x in labels))
+    print(f"多因子相关性 · {result['universe_title']} ({result['universe']}) | "
+          f"区间: {result['actual_start']} 至 {result['actual_end']} | 快照: {result['snapshot']}")
+    for n, item in enumerate(result["items"], 1):
+        params_text = ", ".join(f"{k}={v}" for k, v in item["params"].items()) or "无"
+        kind = "内置因子" if item["source"] == "builtin" else "策略信号"
+        print(f"  {n}. {item['label']}（{kind}: {item['key']}，参数: {params_text}，有效率 {item['valid_ratio'] * 100:.2f}%）")
+    for title, key in (("Rank 相关（Spearman，逐日截面平均）", "rank_corr"), ("Pearson 相关（逐日截面平均）", "pearson_corr")):
+        print(f"\n{title}:")
+        print(" " * width + "".join(f"{n:>8d}" for n in range(1, len(labels) + 1)))
+        for n, row in enumerate(result[key], 1):
+            cells = "".join(f"{'—':>8}" if v is None else f"{v:>8.2f}" for v in row)
+            print(f"{str(n) + '. ' + labels[n - 1]:<{width}}{cells}")
+    print(f"\n高相关提醒（|Rank 相关| >= {result['threshold']:.2f}）:")
+    if result["high_correlation"]:
+        for item in result["high_correlation"]:
+            print(f"  - {item['message']}")
+    else:
+        print("  未发现高相关组合。")
+    if args.json_out:
+        print(f"\nJSON 结果已写入 {Path(args.json_out).resolve()}")
+    return result
+
+
 def run_factor_cli(args):
     from .research import evaluate_factor
 
     if args.list:
         print_factor_catalog()
         return None
+    if args.corr is not None:
+        return run_corr_cli(args)
     source = "builtin" if args.factor_key else "strategy"
     key = args.factor_key or args.strategy_key
     result = evaluate_factor(

@@ -280,6 +280,55 @@ class WebTests(unittest.TestCase):
         self.assertAlmostEqual(res["results"]["1"]["rank_ic_mean"], 1.0, places=5)
         self.assertEqual(jobs.recent(), [])
 
+    def test_factor_correlation_api_and_strategy_library(self):
+        status, body = self.request("/api/factor/catalog")
+        cat = json.loads(body)
+        for name in ("low_volatility", "volume_momentum", "multi_factor"):
+            self.assertIn(name, cat["strategies"])
+        status, body = self.request("/api/models")
+        models = json.loads(body)["models"]
+        self.assertEqual(len(models), 6)
+        for model in models.values():
+            for field in ("style", "logic", "risk"):
+                self.assertTrue(model[field])
+
+        from datetime import date, timedelta
+        import numpy as np
+        d = date(2025, 1, 2)
+        days = []
+        while len(days) < 15:
+            if d.weekday() < 5:
+                days.append(d.isoformat())
+            d += timedelta(days=1)
+        Path("calendars/day.txt").write_text("\n".join(days))
+        Path("instruments").mkdir(exist_ok=True)
+        codes = [f"SH60000{i}" for i in range(1, 6)]
+        Path("instruments/csi300.txt").write_text("\n".join(f"{c}\t{days[0]}\t{days[-1]}" for c in codes) + "\n")
+        for k, code in enumerate(codes, 1):
+            folder = Path("features") / code.lower()
+            folder.mkdir(parents=True, exist_ok=True)
+            t = np.arange(len(days), dtype=np.float64)
+            close = 10.0 * ((1.0 + 0.005 * k) ** t)
+            for field, arr in (("open", close * 0.999), ("close", close)):
+                np.asarray([0.0, *arr], dtype="<f4").tofile(folder / f"{field}.day.bin")
+
+        query = dict(items=[{"key": "momentum", "params": {"lookback": 2}}, {"key": "reversal", "params": {"lookback": 2}},
+                            {"source": "strategy", "key": "momentum", "params": {"lookback": 2}}],
+                     universe="csi300", start=days[4], end=days[10])
+        self.assertEqual(self.request("/api/factor/corr", query, origin="https://other.test")[0], 403)
+        for bad in ({"items": ["momentum"]}, {"items": ["unknown", "momentum"]}, {"items": "momentum"},
+                    {"extra": 1}, {"threshold": 0}, {"universe": "../all"}):
+            self.assertEqual(self.request("/api/factor/corr", query | bad)[0], 400, bad)
+        with jobs.engine_lock():
+            self.assertEqual(self.request("/api/factor/corr", query)[0], 409)
+        status, body = self.request("/api/factor/corr", query)
+        self.assertEqual(status, 200)
+        res = json.loads(body)
+        self.assertAlmostEqual(res["rank_corr"][0][1], -1.0, places=5)
+        self.assertAlmostEqual(res["rank_corr"][0][2], 1.0, places=5)
+        self.assertEqual(len(res["high_correlation"]), 3)
+        self.assertEqual(jobs.recent(), [])
+
     def test_recent_queue_keeps_seven_and_all_unfinished_tasks(self):
         keys = [jobs.submit(dict(self.payload, name=str(i))) for i in range(9)]
         self.assertEqual([j["id"] for j in jobs.recent()], keys)

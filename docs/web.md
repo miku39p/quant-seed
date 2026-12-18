@@ -172,3 +172,26 @@ uv run --locked quant-seed serve --public-host quant.example.com
 quant-seed factor --factor momentum --universe csi300 --start 2025-01-01 --end 2025-12-31
 quant-seed factor --strategy double_ma --param fast=5 --param slow=20 --start 2025-01-01 --end 2025-12-31 --json
 ```
+
+## 多因子相关性与策略库
+
+「因子研究」顶部可切换「单因子检验」「多因子相关性」「策略库说明」。
+
+**多因子相关性**　勾选 2 至 10 个内置因子或策略信号，选择股票池、区间和高相关阈值（默认 0.7）。每个交易日只在当日历史成分股中，对两项都有效的股票计算截面 Spearman（Rank）相关和 Pearson 相关，再对有效交易日取平均。结果以热力图矩阵展示，可在 Rank 相关和 Pearson 相关之间切换，并列出每对组合的重叠交易日和日均重叠股数。`|Rank 相关|` 达到阈值的组合会显示提醒：同向高度相关提示同质因子叠加风险，反向高度相关提示同时使用可能相互抵消。相关性项目使用各自的默认参数。
+
+**策略库说明**　列出全部策略的名称、适用风格、简介、核心逻辑、参数默认值和风险提示。「新建回测」选择策略和「因子研究」选择策略信号时，也会显示风格、逻辑和风险提示。
+
+新增策略：
+
+| 策略 | 打分方式 |
+| --- | --- |
+| `low_volatility` 低波动 | 回看期内日收益率标准差取相反数，窗口内收益不齐全的股票不参与 |
+| `volume_momentum` 量价动量 | 回看期涨幅；上涨时乘以近 `short_window` 日均量与回看期均量之比，缩量上涨得分降低 |
+| `multi_factor` 多因子均衡 | 回看期动量、低波动、均线偏离在当日股票池内转成排名百分位后等权平均 |
+
+命令行示例：
+
+```bash
+quant-seed factor --corr momentum,low_volatility,ma_deviation,volume_ratio --start 2025-01-01 --end 2025-12-31
+quant-seed factor --corr momentum,strategy:multi_factor --start 2025-01-01 --end 2025-12-31 --json
+```

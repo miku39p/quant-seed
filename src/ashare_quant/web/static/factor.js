@@ -228,6 +228,12 @@ async function factorPage() {
 
   page.innerHTML = `<h1>因子研究</h1>
     <p>先检验因子本身的截面预测力与持有期衰减，再决定是否进入交易回测。</p>
+    <div id="factorModeTabs" role="group" aria-label="研究方式">
+      <button type="button" data-mode="single" aria-pressed="true">单因子检验</button>
+      <button type="button" data-mode="corr" aria-pressed="false">多因子相关性</button>
+      <button type="button" data-mode="library" aria-pressed="false">策略库说明</button>
+    </div>
+    <div id="factorSingle">
     <div id="factorSourceTabs" role="group" aria-label="因子来源">
       <button type="button" data-source="builtin" aria-pressed="true">内置因子</button>
       <button type="button" data-source="strategy" aria-pressed="false">已有策略信号</button>
@@ -254,7 +260,26 @@ async function factorPage() {
         </div>
       </form>
     </section>
-    <div id="factorOutput" aria-live="polite"></div>`;
+    <div id="factorOutput" aria-live="polite"></div>
+    </div>
+    <div id="factorCorr" hidden>
+      <section id="corrSettings"><form id="corrForm" novalidate>
+        <p>勾选 2 至 10 个内置因子或策略信号，按每日历史成分计算截面相关性并逐日平均。</p>
+        <div class="corrChoices"><h3>内置因子</h3><div class="corrGrid">
+          ${Object.entries(cat.builtin).map(([k, v]) => corrChoice('builtin', k, v)).join('')}</div>
+          <h3>策略信号</h3><div class="corrGrid">
+          ${Object.entries(cat.strategies).map(([k, v]) => corrChoice('strategy', k, v)).join('')}</div></div>
+        <div class="fields">
+          <label>股票池<select name="universe">${choices(cat.universes, cat.default_universe)}</select></label>
+          <label>开始日期<input name="start" type="date" required min="${esc(opts.first)}" max="${esc(opts.last)}" value="${esc(startDay)}"></label>
+          <label>结束日期<input name="end" type="date" required min="${esc(opts.first)}" max="${esc(opts.last)}" value="${esc(endDay)}"></label>
+          <label>高相关阈值<input name="threshold" type="number" min="0.1" max="1" step="0.05" value="0.7" required></label>
+        </div>
+        <div class="row list"><small id="corrCount">已选 0 项</small><button class="primary" type="submit">计算相关性</button></div>
+      </form></section>
+      <div id="corrOutput" aria-live="polite"></div>
+    </div>
+    <div id="factorLibrary" hidden>${strategyLibrary(cat.strategies)}</div>`;
 
   let source = 'builtin';
   const form = $('factorForm');
@@ -287,7 +312,9 @@ async function factorPage() {
       const step = spec.type === 'integer' ? ' step="1"' : ' step="any"';
       return `<label>${esc(spec.title || k)}<input type="number" data-param="${esc(k)}" value="${esc(val)}"${min}${max}${step} required></label>`;
     }).join('');
-    const parts = [item.description, item.direction, item.expression ? `公式：${item.expression}` : ''].filter(Boolean);
+    const parts = [item.style ? `风格：${item.style}` : '', item.description, item.logic,
+      item.direction, item.expression ? `公式：${item.expression}` : '',
+      item.risk ? `风险提示：${item.risk}` : ''].filter(Boolean);
     hintBox.textContent = parts.join(' · ');
   }
 
@@ -314,6 +341,14 @@ async function factorPage() {
       row.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(); } };
     });
   }
+
+  const modeTabs = [...$('factorModeTabs').querySelectorAll('button')];
+  const panels = {single: $('factorSingle'), corr: $('factorCorr'), library: $('factorLibrary')};
+  modeTabs.forEach(tab => tab.onclick = () => {
+    modeTabs.forEach(t => t.setAttribute('aria-pressed', String(t === tab)));
+    for (const [mode, panel] of Object.entries(panels)) panel.hidden = mode !== tab.dataset.mode;
+  });
+  bindCorrelation(cat, modeTabs);
 
   form.onsubmit = async e => {
     e.preventDefault();
@@ -347,4 +382,90 @@ async function factorPage() {
       controls.forEach(c => { c.disabled = false; });
     }
   };
+}
+
+function corrChoice(source, key, item) {
+  return `<label class="corrChoice"><input type="checkbox" data-source="${source}" data-key="${esc(key)}">
+    <span>${esc(item.title)}<small>${esc(key)}</small></span></label>`;
+}
+
+function strategyLibrary(strategies) {
+  const cards = Object.entries(strategies).map(([key, item]) => {
+    const params = Object.entries(item.parameters || {}).map(([k, spec]) =>
+      `${esc(spec.title || k)}${spec.default != null ? '：默认 ' + esc(spec.default) : ''}`).join('；') || '无可调参数';
+    return `<article class="strategyCard"><div class="row"><h3>${esc(item.title)} <small>${esc(key)}</small></h3>
+      ${item.style ? `<span class="pill">${esc(item.style)}</span>` : ''}</div>
+      ${item.description ? `<p>${esc(item.description)}</p>` : ''}
+      ${item.logic ? `<p><strong>核心逻辑：</strong>${esc(item.logic)}</p>` : ''}
+      <p><strong>参数：</strong>${params}</p>
+      ${item.risk ? `<p class="strategyRisk"><strong>风险提示：</strong>${esc(item.risk)}</p>` : ''}</article>`;
+  });
+  return cards.length ? `<div class="strategyLibrary">${cards.join('')}</div>` : '<section class="empty">暂无可用策略。</section>';
+}
+
+function corrColor(v) {
+  if (v == null || !Number.isFinite(v)) return '';
+  const a = Math.min(1, Math.abs(v)) * 0.55;
+  return v >= 0 ? `background:rgba(182,61,41,${a.toFixed(3)});color:${a > 0.38 ? '#fff' : 'inherit'}`
+    : `background:rgba(8,118,88,${a.toFixed(3)});color:${a > 0.38 ? '#fff' : 'inherit'}`;
+}
+
+function renderCorrelation(result, kind) {
+  const labels = result.items.map(x => x.label);
+  const matrix = kind === 'rank' ? result.rank_corr : result.pearson_corr;
+  const banner = result.high_correlation.length
+    ? `<div class="corrWarning" role="status"><strong>发现 ${result.high_correlation.length} 组高相关（|Rank 相关| ≥ ${result.threshold}）</strong>
+        <ul>${result.high_correlation.map(h => `<li>${esc(h.message)}</li>`).join('')}</ul></div>`
+    : `<div class="corrOk" role="status">未发现 |Rank 相关| ≥ ${result.threshold} 的高相关组合。</div>`;
+  return `<section>
+    <div class="row"><h2>相关性矩阵</h2><div id="corrKind" role="group" aria-label="相关系数类型">
+      <button type="button" data-kind="rank" aria-pressed="${kind === 'rank'}">Rank 相关</button>
+      <button type="button" data-kind="pearson" aria-pressed="${kind === 'pearson'}">Pearson 相关</button></div></div>
+    <p>${esc(result.universe_title)} · ${esc(result.actual_start)} 至 ${esc(result.actual_end)} · ${result.trading_days} 个交易日 · 快照 ${esc(result.snapshot)}</p>
+    ${banner}
+    <div class="tableWrap"><table class="corrTable"><thead><tr><th></th>
+      ${labels.map((l, i) => `<th>${i + 1}. ${esc(l)}</th>`).join('')}</tr></thead><tbody>
+      ${matrix.map((row, i) => `<tr><th>${i + 1}. ${esc(labels[i])}</th>${row.map((v, j) =>
+        `<td style="${i === j ? '' : corrColor(v)}">${v == null ? '—' : v.toFixed(2)}</td>`).join('')}</tr>`).join('')}
+    </tbody></table></div>
+    <div class="tableWrap"><table class="factorTable compact"><thead><tr><th>组合</th><th>Rank 相关</th><th>Pearson 相关</th><th>重叠交易日</th><th>日均重叠股数</th></tr></thead><tbody>
+      ${result.pairs.map(p => `<tr><td>${esc(labels[p.i])} × ${esc(labels[p.j])}</td>
+        <td>${factorFmt(p.rank_corr_mean, 2, true)}</td><td>${factorFmt(p.pearson_corr_mean, 2, true)}</td>
+        <td>${p.overlap_days}</td><td>${p.avg_overlap_stocks ?? '—'}</td></tr>`).join('')}
+    </tbody></table></div>
+    <div class="list factorMeta">${result.items.map((x, i) => `<p>${i + 1}. ${esc(x.label)}（${x.source === 'builtin' ? '内置因子' : '策略信号'} ${esc(x.key)}，有效率 ${factorPct(x.valid_ratio, false)}）</p>`).join('')}
+      <p>每个交易日在当日历史成分股中，对两项都有效的股票计算截面相关系数，再对有效交易日取平均。红色表示正相关，绿色表示负相关，颜色越深相关越强。</p></div>
+  </section>`;
+}
+
+function bindCorrelation(cat, modeTabs) {
+  const form = $('corrForm'), output = $('corrOutput');
+  const boxes = [...form.querySelectorAll('input[type=checkbox]')];
+  const update = () => { $('corrCount').textContent = `已选 ${boxes.filter(b => b.checked).length} 项`; output.innerHTML = ''; };
+  boxes.forEach(b => b.onchange = update);
+  function show(result, kind) {
+    output.innerHTML = renderCorrelation(result, kind);
+    output.querySelectorAll('#corrKind button').forEach(btn => btn.onclick = () => show(result, btn.dataset.kind));
+  }
+  form.onsubmit = async e => {
+    e.preventDefault();
+    const items = boxes.filter(b => b.checked).map(b => ({ source: b.dataset.source, key: b.dataset.key }));
+    if (items.length < 2) { output.innerHTML = '<section class="error" role="alert">请至少勾选 2 个因子或策略。</section>'; return; }
+    const fd = new FormData(form);
+    const controls = [...form.elements, ...modeTabs];
+    controls.forEach(c => { c.disabled = true; });
+    output.innerHTML = '<section class="empty">正在计算截面相关性，请稍候…</section>';
+    try {
+      const result = await api('factor/corr', {
+        items, universe: fd.get('universe'), start: fd.get('start'), end: fd.get('end'),
+        threshold: Number(fd.get('threshold')), snapshot: opts.snapshot,
+      });
+      if (output.isConnected) show(result, 'rank');
+    } catch (err) {
+      output.innerHTML = `<section class="error" role="alert">${esc(err.message)}</section>`;
+    } finally {
+      controls.forEach(c => { c.disabled = false; });
+    }
+  };
+  form.oninput = () => { output.innerHTML = ''; };
 }

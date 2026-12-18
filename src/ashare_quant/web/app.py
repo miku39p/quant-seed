@@ -126,6 +126,26 @@ def create_app(args):
                 params=payload.get("params"),
             )
 
+    @manager.lock("snapshot.lock", shared=True, wait=True)
+    def run_corr(body):
+        if not isinstance(body, dict):
+            raise ValueError("请求格式无效")
+        unknown = set(body) - {"items", "universe", "start", "end", "threshold", "snapshot"}
+        if unknown:
+            raise ValueError(f"包含不支持的字段：{', '.join(sorted(unknown))}")
+        payload = dict(body)
+        data = active(payload)
+        with jobs.engine_lock():
+            from ..research.factor import DEFAULT_CORR_THRESHOLD, evaluate_correlation
+            return evaluate_correlation(
+                data,
+                items=payload.get("items"),
+                universe=payload.get("universe", "csi300"),
+                start=payload.get("start"),
+                end=payload.get("end"),
+                threshold=payload.get("threshold", DEFAULT_CORR_THRESHOLD),
+            )
+
     def check_account(request):
         from ..cleanup import archive_lock
         with jobs.engine_lock(), archive_lock():
@@ -156,6 +176,8 @@ def create_app(args):
             return JSONResponse(await run_in_threadpool(check_data, body))
         if request.url.path == "/api/factor/run":
             return JSONResponse(await run_in_threadpool(run_factor, body))
+        if request.url.path == "/api/factor/corr":
+            return JSONResponse(await run_in_threadpool(run_corr, body))
         if "key" in request.path_params:
             if not isinstance(body, dict) or set(body) != {"cases"} or not isinstance(body["cases"], list):
                 raise ValueError("请确认要删除的方案")
@@ -237,6 +259,7 @@ def create_app(args):
         Route("/api/quality", submit, methods=["POST"]),
         Route("/api/factor/catalog", factor_meta),
         Route("/api/factor/run", submit, methods=["POST"]),
+        Route("/api/factor/corr", submit, methods=["POST"]),
         Route("/api/models", lambda r: JSONResponse(catalog())),
         Route("/api/runs", lambda r: JSONResponse(results.history())),
         Route("/api/runs/reindex", lambda r: JSONResponse(results.history(force=True)), methods=["POST"]),

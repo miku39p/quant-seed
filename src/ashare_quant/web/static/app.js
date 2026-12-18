@@ -623,17 +623,23 @@ function readParams(signal){
     return [key,type==='boolean'?el.value==='true':type==='string'?el.value:Number(el.value)];
   }));
 }
+function strategyMeta(name){
+  const m=opts.models[name];
+  if(!m)return '';
+  return [m.style?'<span class="pill">'+esc(m.style)+'</span> ':'',esc(m.description||''),
+    m.logic?'<br>'+esc(m.logic):'',m.risk?'<br>风险提示：'+esc(m.risk):''].join('');
+}
 function signal(s){
   return `<div class="signal"><div class="row"><select aria-label="策略类型" name="model" data-missing="${esc(s.name)}" required>
     ${modelOptions(s.name)}</select>
     ${button('deleteSignal','移除')}</div>
-    <p class="strategyHint">${esc(opts.models[s.name]?.description)}</p><div class="fields">
+    <p class="strategyHint">${strategyMeta(s.name)}</p><div class="fields">
     ${input('weight','权重（0 至 1）',s.weight,ratio)}${input('count','持股数',s.count)}
     <div class="params">${params(s.name,s.params)}</div></div></div>`;
 }
 function updateSignal(select,values){
   const el=select.closest('.signal'), name=select.value;
-  el.querySelector('.strategyHint').textContent=opts.models[name]?.description||'';
+  el.querySelector('.strategyHint').innerHTML=strategyMeta(name);
   el.querySelector('.params').innerHTML=params(name,values);
 }
 let catalogRequest=0;

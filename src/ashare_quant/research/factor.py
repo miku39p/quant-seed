@@ -256,6 +256,7 @@ def factor_catalog():
                 "key": name,
                 "title": meta.get("title", name),
                 "description": meta.get("description", ""),
+                **{k: meta[k] for k in ("style", "logic", "risk") if k in meta},
                 "parameters": meta.get("parameters", {}),
             }
         except Exception:
@@ -714,4 +715,164 @@ def evaluate_factor(
             "factor_missing_days": int(total_constituent_days - factor_valid_days),
         },
         "results": horizon_results,
+    }
+
+
+MIN_CORR_ITEMS = 2
+MAX_CORR_ITEMS = 10
+DEFAULT_CORR_THRESHOLD = 0.7
+
+
+def _parse_corr_item(item):
+    if isinstance(item, str):
+        text = item.strip()
+        if text.startswith("strategy:"):
+            return {"source": "strategy", "key": text[len("strategy:"):].strip(), "params": None}
+        return {"source": "builtin", "key": text, "params": None}
+    if isinstance(item, dict):
+        unknown = set(item) - {"source", "key", "params"}
+        if unknown:
+            raise ValueError(f"相关性项目包含不支持的字段：{', '.join(sorted(unknown))}")
+        return {"source": item.get("source", "builtin"), "key": item.get("key"), "params": item.get("params")}
+    raise ValueError("相关性项目格式无效")
+
+
+def _item_scores(data, days, codes, universe, left, right, item, names):
+    source, key, params = item["source"], item["key"], item["params"]
+    if source == "builtin":
+        if key not in BUILTIN_FACTORS:
+            raise ValueError(f"未知内置因子：{key}")
+        resolved = _validate_params(BUILTIN_FACTORS[key]["parameters"], params)
+        scores, meta = _compute_builtin_matrix(data, days, codes, left, right, key, resolved)
+    elif source == "strategy":
+        if key not in strategies.available():
+            raise ValueError(f"未知策略：{key}")
+        scores, meta = _compute_strategy_matrix(data, days, codes, universe, left, right, key, params)
+    else:
+        raise ValueError("因子来源必须为 builtin 或 strategy")
+    label = meta["title"] if meta["title"] not in names else f"{meta['title']}（{key}）"
+    names.add(meta["title"])
+    return scores, {**meta, "label": label}
+
+
+def evaluate_correlation(data, *, items, universe="csi300", start, end, threshold=DEFAULT_CORR_THRESHOLD):
+    """Average daily cross-sectional correlations between several factor or strategy scores."""
+    data = Path(data)
+    if not isinstance(items, (list, tuple)):
+        raise ValueError("请提供因子或策略列表")
+    parsed = [_parse_corr_item(item) for item in items]
+    if len(parsed) < MIN_CORR_ITEMS:
+        raise ValueError(f"相关性分析至少需要 {MIN_CORR_ITEMS} 个因子或策略")
+    if len(parsed) > MAX_CORR_ITEMS:
+        raise ValueError(f"相关性分析一次最多 {MAX_CORR_ITEMS} 个因子或策略")
+    if universe not in UNIVERSES:
+        raise ValueError(f"不支持的股票池：{universe}")
+    if isinstance(threshold, bool) or not isinstance(threshold, (int, float)) or not 0 < threshold <= 1:
+        raise ValueError("高相关阈值必须大于 0 且不超过 1")
+    threshold = float(threshold)
+
+    start_s = _parse_iso_date(start, "开始日期")
+    end_s = _parse_iso_date(end, "结束日期")
+    if start_s > end_s:
+        raise ValueError("开始日期不能晚于结束日期")
+    days = calendar(data)
+    if start_s < days[0] or end_s > days[-1]:
+        raise ValueError(f"检验区间超出本地日历（{days[0]} 至 {days[-1]}）")
+    left, right = bisect_left(days, start_s), bisect_right(days, end_s)
+    if left >= right:
+        raise ValueError("所选区间内无交易日")
+    spans = membership(data, universe, days)
+    codes = sorted(code for code, intervals in spans.items()
+                   if any(a < right and b > left for a, b in intervals))
+    if not codes:
+        raise ValueError(f"{UNIVERSES[universe]} 在所选区间内无历史成分股")
+    member_mask = _member_matrix(spans, codes, left, right)
+    total = int(member_mask.sum())
+    if total == 0:
+        raise ValueError(f"{UNIVERSES[universe]} 在所选区间内无有效成分记录")
+
+    names, matrices, metas = set(), [], []
+    for item in parsed:
+        scores, meta = _item_scores(data, days, codes, universe, left, right, item, names)
+        matrices.append(np.where(member_mask, scores, np.nan))
+        metas.append({k: meta[k] for k in ("source", "key", "label", "title", "params")})
+
+    n = len(matrices)
+    rank_sum = np.zeros((n, n))
+    pear_sum = np.zeros((n, n))
+    rank_days = np.zeros((n, n), dtype=int)
+    pear_days = np.zeros((n, n), dtype=int)
+    overlap_sum = np.zeros((n, n), dtype=int)
+    t_count = right - left
+    for i in range(n):
+        for j in range(i, n):
+            both = np.isfinite(matrices[i]) & np.isfinite(matrices[j])
+            for row in range(t_count):
+                idx = np.flatnonzero(both[row])
+                if len(idx) < MIN_CROSS_SECTION:
+                    continue
+                x, y = matrices[i][row, idx], matrices[j][row, idx]
+                p = _pearson(x, y)
+                s = _spearman(x, y) if i != j else p
+                if p is None and s is None:
+                    continue
+                overlap_sum[i, j] += len(idx)
+                if p is not None:
+                    pear_sum[i, j] += p
+                    pear_days[i, j] += 1
+                if s is not None:
+                    rank_sum[i, j] += s
+                    rank_days[i, j] += 1
+            for arr in (overlap_sum,):
+                arr[j, i] = arr[i, j]
+            for arr in (rank_sum, pear_sum):
+                arr[j, i] = arr[i, j]
+            for arr in (rank_days, pear_days):
+                arr[j, i] = arr[i, j]
+
+    def matrix(sums, counts):
+        out = []
+        for i in range(n):
+            out.append([_safe_float(sums[i, j] / counts[i, j], 4) if counts[i, j] else (1.0 if i == j else None)
+                        for j in range(n)])
+        return out
+
+    rank_matrix = matrix(rank_sum, rank_days)
+    pear_matrix = matrix(pear_sum, pear_days)
+    high = []
+    for i in range(n):
+        for j in range(i + 1, n):
+            r = rank_matrix[i][j]
+            if r is not None and abs(r) >= threshold - 1e-12:
+                relation = "同向高度相关" if r > 0 else "反向高度相关"
+                high.append({
+                    "i": i, "j": j, "left": metas[i]["label"], "right": metas[j]["label"],
+                    "rank_corr_mean": r, "pearson_corr_mean": pear_matrix[i][j],
+                    "message": f"{metas[i]['label']} 与 {metas[j]['label']} {relation}（Rank 相关 {r:+.2f}），"
+                               + ("叠加使用可能重复暴露同一类信号，请留意同质因子叠加风险。" if r > 0
+                                  else "两者排序接近相反，同时使用可能相互抵消。"),
+                })
+
+    return {
+        "snapshot": data.resolve().name,
+        "universe": universe,
+        "universe_title": UNIVERSES[universe],
+        "start": start_s,
+        "end": end_s,
+        "actual_start": days[left],
+        "actual_end": days[right - 1],
+        "trading_days": t_count,
+        "threshold": threshold,
+        "items": [{**metas[k], "valid_ratio": _safe_float(int(np.isfinite(matrices[k]).sum()) / total, 4)}
+                  for k in range(n)],
+        "rank_corr": rank_matrix,
+        "pearson_corr": pear_matrix,
+        "pairs": [{
+            "i": i, "j": j,
+            "rank_corr_mean": rank_matrix[i][j],
+            "pearson_corr_mean": pear_matrix[i][j],
+            "overlap_days": int(rank_days[i, j]),
+            "avg_overlap_stocks": _safe_float(overlap_sum[i, j] / rank_days[i, j], 1) if rank_days[i, j] else None,
+        } for i in range(n) for j in range(i + 1, n)],
+        "high_correlation": high,
     }

@@ -10,6 +10,7 @@ from pathlib import Path
 import numpy as np
 
 from ashare_quant.cli import parse_args, run_factor_cli
+from ashare_quant.research.factor import evaluate_correlation
 from ashare_quant.research import (
     evaluate_factor,
     factor_catalog,
@@ -255,6 +256,74 @@ class FactorResearchTests(unittest.TestCase):
             ]))
         self.assertTrue(out_file.is_file())
         self.assertIn("单因子检验", buf.getvalue())
+
+    def test_correlation_matrix_and_high_correlation_pairs(self):
+        common = dict(universe="csi300", start=self.days[10], end=self.days[25])
+        res = evaluate_correlation(self.data, items=[{"source": "builtin", "key": "momentum", "params": {"lookback": 5}}, {"source": "builtin", "key": "reversal", "params": {"lookback": 5}}, {"source": "strategy", "key": "momentum", "params": {"lookback": 5}}], **common)
+        labels = [item["key"] for item in res["items"]]
+        self.assertEqual(labels, ["momentum", "reversal", "momentum"])
+        self.assertEqual([item["source"] for item in res["items"]], ["builtin", "builtin", "strategy"])
+        rank = res["rank_corr"]
+        for i in range(3):
+            self.assertAlmostEqual(rank[i][i], 1.0, places=6)
+            self.assertEqual(rank[i], [rank[j][i] for j in range(3)])
+        # reversal is the negative of momentum, the momentum strategy scores the same return.
+        self.assertAlmostEqual(rank[0][1], -1.0, places=6)
+        self.assertAlmostEqual(rank[0][2], 1.0, places=6)
+        self.assertAlmostEqual(res["pearson_corr"][0][1], -1.0, places=6)
+        pairs = {(p["i"], p["j"]): p for p in res["pairs"]}
+        self.assertEqual(set(pairs), {(0, 1), (0, 2), (1, 2)})
+        self.assertEqual(pairs[(0, 1)]["overlap_days"], 16)
+        self.assertAlmostEqual(pairs[(0, 1)]["avg_overlap_stocks"], 10.0, places=3)
+        high = {(h["i"], h["j"]) for h in res["high_correlation"]}
+        self.assertEqual(high, {(0, 1), (0, 2), (1, 2)})
+        self.assertIn("相互抵消", next(h["message"] for h in res["high_correlation"] if (h["i"], h["j"]) == (0, 1)))
+        self.assertIn("同质因子", next(h["message"] for h in res["high_correlation"] if (h["i"], h["j"]) == (0, 2)))
+        strict = evaluate_correlation(self.data, items=[{"key": "low_volatility", "params": {"lookback": 5}}, {"key": "volume_ratio", "params": {"lookback": 6}}], threshold=0.99, **common)
+        self.assertEqual(strict["threshold"], 0.99)
+        json.dumps(res, allow_nan=False)
+
+        for bad in (["momentum"], ["momentum"] * 11, ["unknown", "momentum"], ["strategy:none", "momentum"],
+                    [{"source": "builtin", "key": "momentum", "extra": 1}, "reversal"], [1, 2]):
+            with self.assertRaises(ValueError):
+                evaluate_correlation(self.data, items=bad, **common)
+        with self.assertRaises(ValueError):
+            evaluate_correlation(self.data, items=["momentum", "reversal"], threshold=0, **common)
+
+    def test_correlation_orthogonal_factors(self):
+        # Stock-specific oscillation independent of the growth ranking gives weak correlation.
+        t = np.arange(len(self.days), dtype=np.float64)
+        for k, code in enumerate(self.codes, 1):
+            phase = (k * 7) % 10
+            close = 10.0 * ((1.0 + 0.002 * k) ** t) * (1.0 + 0.01 * np.sin(t * 0.9 + phase))
+            self._write_field(code, "close", close)
+        res = evaluate_correlation(self.data, items=[{"key": "momentum", "params": {"lookback": 5}}, {"key": "low_volatility", "params": {"lookback": 5}}], universe="csi300",
+                                   start=self.days[10], end=self.days[25])
+        self.assertLess(abs(res["rank_corr"][0][1]), 0.7)
+        self.assertEqual(res["high_correlation"], [])
+
+    def test_cli_correlation(self):
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            run_factor_cli(parse_args([
+                "factor", "--corr", "momentum,reversal", "--universe", "csi300",
+                "--start", self.days[22], "--end", self.days[25], "--data", str(self.data),
+            ]))
+        text = buf.getvalue()
+        self.assertIn("多因子相关性", text)
+        self.assertIn("Rank 相关", text)
+        self.assertIn("高相关提醒", text)
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            run_factor_cli(parse_args([
+                "factor", "--corr", "momentum,reversal", "--universe", "csi300",
+                "--start", self.days[22], "--end", self.days[25], "--data", str(self.data), "--json",
+            ]))
+        parsed = json.loads(buf.getvalue())
+        self.assertAlmostEqual(parsed["rank_corr"][0][1], -1.0, places=6)
+        with self.assertRaises(SystemExit):
+            parse_args(["factor", "--corr", "momentum,reversal", "--factor", "momentum",
+                        "--start", self.days[22], "--end", self.days[25]])
 
     def test_parse_horizons_validation(self):
         self.assertEqual(parse_horizons("20, 1, 5, 5"), (1, 5, 20))

@@ -116,7 +116,47 @@
                 {
                   "properties": {
                     "name": {
+                      "const": "low_volatility"
+                    },
+                    "params": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "lookback"
+                      ],
+                      "properties": {
+                        "lookback": {
+                          "type": "integer",
+                          "minimum": 1
+                        }
+                      }
+                    }
+                  }
+                },
+                {
+                  "properties": {
+                    "name": {
                       "const": "momentum"
+                    },
+                    "params": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "lookback"
+                      ],
+                      "properties": {
+                        "lookback": {
+                          "type": "integer",
+                          "minimum": 1
+                        }
+                      }
+                    }
+                  }
+                },
+                {
+                  "properties": {
+                    "name": {
+                      "const": "multi_factor"
                     },
                     "params": {
                       "type": "object",
@@ -146,6 +186,31 @@
                       ],
                       "properties": {
                         "lookback": {
+                          "type": "integer",
+                          "minimum": 1
+                        }
+                      }
+                    }
+                  }
+                },
+                {
+                  "properties": {
+                    "name": {
+                      "const": "volume_momentum"
+                    },
+                    "params": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "lookback",
+                        "short_window"
+                      ],
+                      "properties": {
+                        "lookback": {
+                          "type": "integer",
+                          "minimum": 1
+                        },
+                        "short_window": {
                           "type": "integer",
                           "minimum": 1
                         }
