@@ -13,6 +13,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse
 from starlette.routing import Route
 
+from ..batch import MAX_ACCOUNTS, expand_grid
 from ..config import TRADING_DEFAULTS, UNIVERSES, _unique, parse_config, trading_options
 from ..periods import PeriodError, resolve_periods
 from . import jobs, results
@@ -26,21 +27,19 @@ MAX_BODY = 65536
 def inputs(data):
     calendar = data / "calendars/day.txt"
     days = calendar.read_text().split() if calendar.is_file() else []
-    return dict(**catalog(), universes=UNIVERSES, trading=trading_options({}),
+    return dict(max_batch_accounts=MAX_ACCOUNTS, **catalog(), universes=UNIVERSES, trading=trading_options({}),
                 first=days[0] if days else None, last=days[-1] if days else None, snapshot=data.name)
 
 
 def validate(body, data):
     fields = {"cash", "config", "trading"}
-    if not isinstance(body, dict) or set(body) - {"name"} not in (fields | {"start", "end"}, fields | {"periods"}):
+    if not isinstance(body, dict) or set(body) - {"name", "batch"} not in (fields | {"start", "end"}, fields | {"periods"}):
         raise ValueError("请填写策略、时间、资金和交易设置")
     name = body.get("name", "")
     if not isinstance(name, str) or len(name) > 80 or any(ord(c) < 32 for c in name):
         raise ValueError("回测名称须为单行文本，最多 80 个字符")
-    if "periods" in body:
-        resolve_periods(data, body["periods"])
-    else:
-        resolve_periods(data, [dict(start=body["start"], end=body["end"])])
+    periods = resolve_periods(data, body["periods"] if "periods" in body else
+                              [dict(start=body["start"], end=body["end"])])
     cash = body["cash"]
     if type(cash) not in (int, float) or not math.isfinite(cash) or cash <= 0:
         raise ValueError("初始资金必须为有限正数")
@@ -50,6 +49,8 @@ def validate(body, data):
     config, cases = parse_config(json.dumps(body["config"], allow_nan=False))
     if len(cases) > 6 or any(len(c.signals) > 8 for c in cases.values()):
         raise ValueError("网页每次最多 6 个方案，每个方案最多 8 个策略")
+    if "batch" in body:
+        expand_grid(config, cases, body["batch"], periods)
     return dict(body, name=name.strip(), config=config, trading=trading_options(costs), data=str(data.resolve()))
 
 
@@ -127,9 +128,12 @@ def create_app(args):
         name = request.path_params.get("name", "index.html")
         if name == "report.js":
             return FileResponse(STATIC.parents[1] / name)
-        if name not in ("index.html", "app.js", "style.css"):
+        if name not in ("index.html", "app.js", "batch.js", "style.css"):
             raise FileNotFoundError
         return FileResponse(STATIC / name)
+
+    def options(request):
+        return JSONResponse(dict(**inputs(args.data), timeout_minutes=policy.job_timeout_minutes))
 
     def queue(request):
         return JSONResponse(dict(jobs=jobs.recent(), free=jobs.available_mb(), minimum=policy.min_available_memory_mb,
@@ -138,10 +142,11 @@ def create_app(args):
     prefix = "/api/runs/{run_id}/{key}"
     app = Starlette(lifespan=lifespan, routes=[
         Route("/", asset), Route("/static/{name}", asset),
-        Route("/api/options", lambda r: JSONResponse(inputs(args.data))),
+        Route("/api/options", options),
         Route("/api/models", lambda r: JSONResponse(catalog())),
         Route("/api/runs", lambda r: JSONResponse(results.history())),
         Route("/api/runs/reindex", lambda r: JSONResponse(results.history(force=True)), methods=["POST"]),
+        Route("/api/runs/{run_id}/batch", lambda r: JSONResponse(results.batch_details(r.path_params["run_id"]))),
         Route("/api/runs/{run_id}/notes", submit, methods=["POST"]),
         Route("/api/jobs/{key}/options", lambda r: JSONResponse(jobs.retry_options(r.path_params["key"]))),
         Route("/api/jobs", queue), Route("/api/jobs", submit, methods=["POST"]),

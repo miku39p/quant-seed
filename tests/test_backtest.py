@@ -68,6 +68,58 @@ class BacktestTests(unittest.TestCase):
         self.assertEqual(json.loads((root / "manifest.json").read_text())["status"], "success")
         return root
 
+    def test_batch_summary_matches_independent_accounts(self):
+        from ashare_quant.web import jobs
+        jobs.initialize()
+        raw = json.dumps({"version": 1, "cases": {"base": case()}}).encode()
+        argv = ["backtest", "--config", "web.json", "--data", ".", "--cash", "100000"]
+        args = parse_args([*argv, "--period", "2025-01-09", "2025-01-11",
+                           "--period", "2025-01-12", "2025-01-15"])
+        batch = dict(grid={"0.params.lookback": [1, 2], "interval": [1, 2]}, holdout=True)
+        root = run_experiment(args, raw=raw, batch=batch)
+        self.assertFalse((root / "cases").exists())
+        self.assertTrue((root / "manifest.json").is_file())
+        self.assertEqual(len(list(root.iterdir())), 3)
+        item, = results.history()
+        self.assertEqual(item["batch"]["completed"], 8)
+        self.assertEqual(item["batch"]["groups"], 4)
+        self.assertTrue(item["batch"]["holdout"])
+        self.assertEqual(item["cases"][0]["config"], case())
+        rows = results.batch_details(root.name)
+        self.assertEqual(len(rows), 4)
+        self.assertEqual(rows[-1]["config"], case())
+        other = run_experiment(args, raw=raw)
+        for i, part in enumerate(rows[-1]["parts"], 1):
+            metrics = json.loads((other / f"cases/base/p{i}/metrics.json").read_text())
+            for name, number in part["metrics"].items():
+                self.assertAlmostEqual(metrics[name], number)
+        with self.assertRaises(FileNotFoundError):
+            results.report(root.name, None)
+        with self.assertRaises(FileNotFoundError):
+            results.artifact(root.name, "g1~1", "equity.csv")
+        with self.assertRaises(FileNotFoundError):
+            results.delete_case(root.name, "g1", ["g1"])
+        results.delete_case(root.name, "base", ["base"])
+        self.assertFalse(root.exists())
+        self.assertTrue(other.exists())
+
+    def test_single_custom_interval_batch_keeps_partial_results(self):
+        from ashare_quant.web import jobs
+        jobs.initialize()
+        raw = json.dumps({"version": 1, "cases": {"base": case()}}).encode()
+        args = parse_args(["backtest", "--config", "web.json", "--data", ".",
+                           "--start", "2025-01-09", "--end", "2025-01-15"])
+        with self.assertRaisesRegex(ValueError, "实验未完成"):
+            run_experiment(args, raw=raw, batch=dict(grid={"0.count": [1, 500]}))
+        item, = results.history()
+        self.assertEqual(item["status"], "incomplete")
+        self.assertEqual(item["batch"]["completed"], 1)
+        self.assertEqual(item["batch"]["failed"], 1)
+        first, second = results.batch_details(item["id"])
+        self.assertIn("net_return", first["parts"][0]["metrics"])
+        self.assertIn("error", second["parts"][0])
+        self.assertNotIn("metrics", second["parts"][0])
+
     def test_independent_periods_match_standalone_and_keep_case_identity(self):
         from ashare_quant.web import jobs
         jobs.initialize()

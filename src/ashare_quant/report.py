@@ -130,8 +130,6 @@ def save_report(out, key, case, cash, costs, daily, positions, strategy, contrib
         raise ValueError("成交额缺少上限记录或超过容量限制")
     daily = account_history(daily, orders, cash, actions)
     stats, monthly, yearly = performance(daily)
-    monthly.to_csv(out / "monthly.csv", index_label="month")
-    yearly.to_csv(out / "yearly.csv", index_label="year")
     holdings = pd.DataFrame([
         dict(date=day, instrument=code, shares=amount, price_cny=pos.get_stock_price(code),
              value=amount * pos.get_stock_price(code), weight=pos.get_stock_weight(code))
@@ -149,10 +147,6 @@ def save_report(out, key, case, cash, costs, daily, positions, strategy, contrib
     if not np.allclose(market_value.astype(float), daily.value, rtol=0, atol=0.01):
         raise ValueError("每日持仓明细与账户市值不符")
     targets = pd.DataFrame([row for rows in strategy.plan.values() for row in rows])
-    pd.DataFrame(contributions).to_csv(out / "contributions.csv", index=False)
-    for name, frame in dict(coverage=coverage, targets=targets, orders=orders, fills=fills,
-                            positions=holdings, actions=actions, equity=daily.reset_index()).items():
-        frame.to_csv(out / f"{name}.csv", index=False)
     metrics = dict(
         final_cash=float(daily.cash.iloc[-1]), members_checked=int(coverage.members.sum()),
         description=signal_summary(case),
@@ -170,6 +164,14 @@ def save_report(out, key, case, cash, costs, daily, positions, strategy, contrib
         corporate_actions=len(actions), corporate_action_cash=float(actions.cash.sum()),
     )
     summary = json.dumps(metrics, indent=2, allow_nan=False)
+    if out is None:
+        return metrics
+    monthly.to_csv(out / "monthly.csv", index_label="month")
+    yearly.to_csv(out / "yearly.csv", index_label="year")
+    pd.DataFrame(contributions).to_csv(out / "contributions.csv", index=False)
+    for name, frame in dict(coverage=coverage, targets=targets, orders=orders, fills=fills,
+                            positions=holdings, actions=actions, equity=daily.reset_index()).items():
+        frame.to_csv(out / f"{name}.csv", index=False)
     (out / "metrics.json").write_text(summary)
     print(summary)
     if costs["export_html"]:

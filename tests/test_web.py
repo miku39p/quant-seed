@@ -120,6 +120,41 @@ class WebTests(unittest.TestCase):
         source.write_text(Path("new_signal.py").read_text())
         self.assertEqual(catalog()["warnings"], [])
 
+    def test_batch_grid_validation_and_queue(self):
+        from ashare_quant.batch import expand_grid
+        from ashare_quant.config import parse_config
+        cfg = self.payload["config"]
+        doc, cases = parse_config(json.dumps(cfg))
+        grid = {"0.params.lookback": [10, 20, 30, 60], "1.count": [5, 10, 20], "interval": [5, 10, 20]}
+        expanded, plans, info = expand_grid(doc, cases, {"grid": grid}, [{}, {}, {}])
+        self.assertEqual(len(plans), 36)
+        self.assertEqual(expanded["cases"]["g36"]["strategies"][1]["count"], 20)
+        self.assertEqual(expanded["cases"]["g36"]["strategies"][0]["params"]["lookback"], 60)
+        self.assertEqual(info["base"], cfg["cases"])
+        for bad in (None, {}, {"grid": {}}, {"grid": {"interval": [1]}},
+                    {"grid": {"interval": [1, 1]}}, {"grid": {"0.count": [1, False]}},
+                    {"grid": {"1.params.fast": [3, 50]}}, {"grid": {"0.count": [3, 0]}},
+                    {"grid": {"interval": list(range(1, 514))}}, {"grid": {"0.weight": [.1, .5]}},
+                    {"grid": grid, "holdout": True}):
+            with self.subTest(bad=bad):
+                self.assertEqual(self.request("/api/jobs", self.payload | {"batch": bad})[0], 400)
+        payload = {k: v for k, v in self.payload.items() if k not in ("start", "end")}
+        dates = [dict(start=d, end=d) for d in ("2025-01-02", "2025-01-03")]
+        payload["batch"] = {"grid": grid, "holdout": True}
+        status, body = self.request("/api/jobs", payload | {"periods": dates[::-1]})
+        self.assertEqual(status, 400)
+        self.assertEqual(json.loads(body)["period"], 2)
+        self.assertFalse(jobs.recent())
+        status, body = self.request("/api/jobs", payload | {"periods": dates})
+        self.assertEqual(status, 202)
+        key = json.loads(body)["id"]
+        self.assertEqual(jobs.retry_options(key)["batch"], payload["batch"])
+        with patch.object(jobs, "run_experiment") as run:
+            jobs.worker(key)
+        self.assertEqual(run.call_args.kwargs["batch"], payload["batch"])
+        self.assertEqual(run.call_args.args[0].periods, dates)
+        self.assertEqual(self.request("/static/batch.js")[0], 200)
+
     def test_period_validation_queue_and_retry(self):
         Path("calendars/day.txt").write_text("2025-01-02\n2025-01-03\n2025-01-06\n2025-01-07\n")
         first = dict(start="2025-01-02", end="2025-01-03")

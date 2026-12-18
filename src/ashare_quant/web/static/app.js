@@ -15,6 +15,7 @@ const created = id => fmt(id.replace(/^backtest-(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)
 const selected = new Set();
 let opts, runs=[], jobs=[], dispose, route='', version=0, active=false;
 function accounts(r){
+  if(r.batch)return [];
   return r.cases.flatMap(c=>c.periods?
     c.periods.filter(w=>w.status==='success').map(w=>({...c,metrics:w,period:w.period,
       run:r,id:r.id+'/'+c.key+'~'+w.period})):
@@ -50,9 +51,9 @@ function jobList(all){
       return `<div class="list"><div class="row"><b>${esc(j.label)}</b>${pill(j.status)}</div>
       <div class="row"><small>${fmt(j.created*1000)} · ${esc(j.stage)} ${j.status==='running'?j.progress+'%':''}</small>
       ${['running','queued'].includes(j.status)?`<button class="danger subtle" data-cancel="${j.id}">取消任务</button>`:
-        r?`<a href="#${r.options.periods?'periods':'run'}/${r.id}">查看结果 →</a>`:j.status==='success'?'<small>结果已清理</small>':''}</div>
+        r?`<a href="#${r.batch?'batch':r.options.periods?'periods':'run'}/${r.id}">查看结果 →</a>`:j.status==='success'?'<small>结果已清理</small>':''}</div>
       ${j.status==='running'?`<progress value="${j.progress}" max="100"></progress>`:''}
-      ${j.seconds!=null?`<small>用时 ${num(j.seconds)} 秒 · 峰值 ${num(j.peak_mb)} MiB</small>`:''}
+      ${j.seconds!=null?`<small>用时 ${num(j.seconds)} 秒 · 峰值 ${num(j.peak_mb)} MiB${j.status==='running'&&j.progress>=5&&j.progress<99?' · 预计剩余约 '+Math.ceil(j.seconds*(100-j.progress)/j.progress/60)+' 分钟':''}</small>`:''}
       ${j.error?`<p class="error">${esc(j.last_stage)} · ${esc(j.error)}</p>`:''}
       ${['failed','cancelled'].includes(j.status)?`<div class="tools">
         <a href="#retry/${j.id}">修改参数</a><button class="subtle" data-retry="${j.id}">重新运行</button></div>`:''}</div>`;
@@ -69,7 +70,7 @@ function defaultRunName(configs){
 const runTitle=r=>r.name||defaultRunName(r.cases.map(c=>c.config));
 function card(r){
   const windows=r.options.periods;
-  const multiple=r.cases.length>1||!!windows;
+  const multiple=!r.batch&&(r.cases.length>1||!!windows);
   const body=r.cases.map(c=>{
     const id=r.id+'/'+c.key, p=c.config.portfolio;
     const success=c.status==='success';
@@ -81,12 +82,14 @@ function card(r){
     return `<div class="swipe" data-id="${id}">
       ${deletable?`<button class="removeCase" data-delete="${id}" tabindex="-1" aria-hidden="true">删除</button>`:''}
       <div class="swipeSurface">
-      ${windows?`<a class="caseLink" href="#periods/${r.id}">${title}
+      ${r.batch?`<a class="caseLink" href="#batch/${r.id}"><div class="caseTitle"><h3>参数排行与热力图</h3>
+        <small>${r.batch.groups} 组参数 × ${windows.length} 段 · ${r.batch.completed} 次成功${r.batch.failed?' · '+r.batch.failed+' 次失败':''}</small></div>
+        <span aria-hidden="true">›</span></a>`:windows?`<a class="caseLink" href="#periods/${r.id}">${title}
         <div class="caseReturn"><small>完成区间</small>${c.periods.filter(w=>w.status==='success').length} / ${windows.length}</div><span aria-hidden="true">›</span></a>`:
         success?`<a class="caseLink" href="#case/${id}">${title}
         <div class="caseReturn"><small>累计净收益</small>${colored(c.metrics.net_return)}</div><span aria-hidden="true">›</span></a>`:
         `<div class="row">${title}${pill(c.status)}</div>${c.error?`<p class="error">${esc(c.error)}</p>`:''}`}
-      <div class="caseTools">${windows?`<a href="#periods/${r.id}">查看区间汇总 →</a>`:pick}
+      <div class="caseTools">${r.batch?'':windows?`<a href="#periods/${r.id}">查看区间汇总 →</a>`:pick}
         ${!multiple?`<button class="subtle" data-copy="${r.id}">复用参数</button>
         <button class="subtle star" aria-pressed="${r.favorite}" data-favorite="${r.id}">${r.favorite?'★ 已收藏':'☆ 收藏'}</button>`:''}
         <button class="subtle caseMore" aria-label="${esc(c.key)} 删除方案" data-more="${id}">•••</button>
@@ -194,11 +197,11 @@ function caseOptions(b){
   const r=runs.find(x=>x.id===run), dialog=$('caseOptions');
   const blocked=r.favorite?'请先取消收藏，再删除方案。':
     !['success','incomplete'].includes(r.status)?'请等待回测结束后再删除。':'';
-  const impact=r.cases.length===1?'这是最后一个方案，整次回测的结果和备注将一并删除。':
+  const impact=r.batch?'将删除整批参数、全部区间结果和备注。':r.cases.length===1?'这是最后一个方案，整次回测的结果和备注将一并删除。':
     '仅删除这个方案的回测结果，其余方案和备注会保留。';
-  dialog.innerHTML=`<h2 id="optionTitle">删除方案「${esc(key)}」？</h2>
+  dialog.innerHTML=`<h2 id="optionTitle">${r.batch?'删除整批测试？':'删除方案「'+esc(key)+'」？'}</h2>
     <p>${esc(runTitle(r))}</p><p>${range(r)} · ${created(r.id)} 创建</p>
-    <p class="deleteInfo">${blocked||(r.options.periods?'会删除此方案在全部 '+r.options.periods.length+' 个区间的结果。':'')+impact+'删除后无法恢复。'}</p>
+    <p class="deleteInfo">${blocked||(!r.batch&&r.options.periods?'会删除此方案在全部 '+r.options.periods.length+' 个区间的结果。':'')+impact+'删除后无法恢复。'}</p>
     <p role="alert" class="error" id="deleteError"></p>
     <div class="row"><button id="dismiss" autofocus>取消</button>
       ${blocked?'':'<button class="confirmDelete" id="removeResult">确认删除</button>'}</div>`;
@@ -477,6 +480,7 @@ async function refreshModels(){
     updateSignal(select,kept);
   }
   totals();
+  syncBatchForm();
 }
 function portfolio(k,c){
   const p=c.portfolio;
@@ -493,7 +497,7 @@ function totals(){
     portfolio:{universe:el.querySelector('[name=universe]').value},
     strategies:[...el.querySelectorAll('[name=model]')].map(select=>({name:select.value}))
   }));
-  $('runName').placeholder=defaultRunName(configs);
+  $('runName').placeholder=defaultRunName(configs)+($('batchOn').checked?' · 参数测试':'');
   document.querySelectorAll('.case').forEach(el=>{
     const sum=[...el.querySelectorAll('[name=weight]')].reduce((s,i)=>s+Number(i.value),0);
     const label=el.querySelector('.sum');
@@ -564,6 +568,7 @@ function periodPreview(){
   });
   $('splitYears').hidden=rows.length!==1;
   const count=$('cases').children.length;
+  syncBatchForm();
   $('periodPreview').textContent=rows.length===1?'':`${rows.length} 个区间 × ${count} 个方案，共 ${rows.length*count} 个独立账户。每段用相同初始资金空仓开始，依次运行。`;
 }
 function splitYears(){
@@ -601,6 +606,14 @@ function buildForm(r){
     <p>各方案独立运行。同一方案内的策略合并到一个账户，权重合计需为 100%。</p>
     ${r?'<p>使用当前行情快照与交易规则。</p>':''}</section>
     <div id="cases"></div><div class="tools title">${button('addCase','＋ 添加对比方案')}</div>
+    <section class="batchPanel"><label class="check"><input type="checkbox" id="batchOn" ${o.batch?'checked':''}>批量测试参数</label>
+      <p id="batchLimit" hidden>批量测试需保留一个方案，方案内可以组合多个策略。</p>
+      <div id="batchSettings" hidden>
+        <p>填写多个候选值，用逗号分隔。留空沿用上方设置。每组只保存指标，选定参数后可复跑明细。</p>
+        <div id="gridFields" class="fields"></div>
+        <label class="check" id="reserveRow"><input id="holdout" type="checkbox" ${o.batch?.holdout?'checked':''}>最后一段仅作样本外验证</label>
+        <p id="batchPreview" aria-live="polite"></p>
+      </div></section>
     <details class="panel"><summary>交易成本与成交设置</summary><div class="fields cost">
     ${Object.entries(costNames).map(([k,label])=>input(k,label,o[k]??opts.trading[k],k==='min_slippage_ticks'?'type="number" min="0"':decimal)).join('')}
     </div><p>费率使用小数，0.0005 表示 0.05%。成交额上限比例为 0 时关闭。</p></details>
@@ -611,8 +624,20 @@ function buildForm(r){
   $('cases').innerHTML=entries.map(([k,c])=>portfolio(k,c)).join('');
   totals();
   periodPreview();
+  if(o.batch){
+    for(const field of $('gridFields').children){
+      const el=field.querySelector('input');
+      el.value=o.batch.grid[el.dataset.axis]?.join(', ')??'';
+    }
+    previewBatch();
+  }
   $('form').oninput=$('form').onchange=e=>{
     $('submitError').textContent='';
+    if(e.target.closest('.batchPanel')){
+      if(e.target.id==='batchOn'){syncBatchForm();totals();}
+      else previewBatch();
+      return;
+    }
     if(e.target.type==='date'){
       checkPeriod(e.target.closest('.periodRow'),e.target.form.dataset.checked==='1');
       return;
@@ -621,6 +646,7 @@ function buildForm(r){
     e.target.parentElement.querySelector('.fieldError')?.remove();
     if(e.target.hasAttribute('data-param'))e.target.dataset.keep='';
     if(e.type==='change'&&e.target.name==='model')updateSignal(e.target);
+    if(e.type==='change')syncBatchForm();
     totals();
   };
   $('form').onsubmit=postForm;
@@ -713,10 +739,11 @@ async function postForm(event){
       config.cases[key]={portfolio,strategies};
     }
     const trading=Object.fromEntries(Object.keys(costNames).map(k=>[k,Number(fd.get(k))]));
-    const name=fd.get('name').trim()||defaultRunName(Object.values(config.cases));
+    const batch=$('batchOn').checked?readBatch():null;
+    const name=fd.get('name').trim()||$('runName').placeholder;
     const periods=readPeriods();
     const dates=periods.length===1?periods[0]:{periods};
-    await enqueue({name,config,...dates,cash:+fd.get('cash'),trading},form);
+    await enqueue({name,config,...dates,...(batch?{batch}:{}),cash:+fd.get('cash'),trading},form);
     location.hash='jobs';
   }catch(e){
     if(!form.isConnected)return;
@@ -1064,10 +1091,25 @@ async function navigate(){
   if(route==='new'){
     const src=runs.find(r=>r.id===id);
     if(!src)throw Error('该实验已清理，无法复用');
-    return buildForm(src);
+    if(key&&src.batch){
+      const groups=await api('runs/'+id+'/batch');
+      if(current!==version)return;
+      const group=groups.find(g=>g.key===key);
+      if(!group)throw Error('找不到所选参数组合');
+      return buildForm({options:src.options,cases:[{key:src.cases[0].key,config:group.config}]});
+    }
+    return buildForm({...src,options:{...src.options,batch:src.batch}});
+  }
+  if(route==='batch'){
+    const r=runs.find(x=>x.id===id);
+    if(!r?.batch){page.innerHTML='<section>找不到这次批量测试。<a href="#history">返回历史</a></section>';return;}
+    const groups=await api('runs/'+r.id+'/batch');
+    if(current===version)return batchResults(r,groups);
+    return;
   }
   if(route==='periods'){
     const r=runs.find(x=>x.id===id);
+    if(r?.batch)return location.hash='batch/'+id;
     if(r?.options.periods)return periodSummary(r);
     page.innerHTML='<section>区间回测不可用。<a href="#history">返回历史</a></section>';
     return;
@@ -1108,7 +1150,7 @@ async function navigate(){
   const c=list.find(item=>item.id===remembered)||
     list.sort((a,b)=>(b.metrics.actual_end||'').localeCompare(a.metrics.actual_end||''))[0];
   page.innerHTML=`<div id="queue">${jobList(false)}</div>`+
-    (c?hero(c)+chart(periodPicker(c)):'<section class="empty"><h2>开始第一次回测</h2><p>设置策略和时间区间，即可生成一份报告。</p></section>')+
+    (c?hero(c)+chart(periodPicker(c)):runs[0]?.batch?'':'<section class="empty"><h2>开始第一次回测</h2><p>设置策略和时间区间，即可生成一份报告。</p></section>')+
     `<div class="row title"><h2>最近回测</h2><div class="tools">${pickLink()}<a href="#history">全部 →</a></div></div>`+
     history(runs.slice(0,2));
   if(c)return homeChart(c,list);
@@ -1136,7 +1178,9 @@ async function refresh(){
   if(changed){
     lastJobs=statuses;
     if(route==='jobs')runs=await api('runs');
-    if(finished&&['home','periods'].includes(route)&&!document.querySelector('dialog[open]'))return navigate();
+    const batchFinished=route==='batch'&&data.jobs.some(j=>j.run_id===location.hash.split('/')[1]&&
+      ['success','failed','cancelled'].includes(j.status)&&runs.find(r=>r.id===j.run_id)?.status==='running');
+    if(finished&&(['home','periods'].includes(route)||batchFinished)&&!document.querySelector('dialog[open]'))return navigate();
     if(finished&&['history','run'].includes(route)){
       const current=version;
       const updated=await api('runs');

@@ -319,7 +319,7 @@ def worker(key):
         for field, value in payload["trading"].items():
             argv.extend(["--" + field.replace("_", "-"), str(value)])
         run_experiment(parse_args(argv), progress=progress, raw=json.dumps(payload["config"]).encode(),
-                       run_id=row["run_id"], name=payload.get("name"))
+                       run_id=row["run_id"], name=payload.get("name"), batch=payload.get("batch"))
     except Exception as exc:
         with database() as db:
             db.execute("UPDATE jobs SET error=? WHERE id=?", (str(exc)[:600], key))

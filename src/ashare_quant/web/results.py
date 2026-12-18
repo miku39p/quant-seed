@@ -44,9 +44,13 @@ def load(run_id):
     if (config["run_id"] != run_id or config["cases"].keys() != manifest["cases"].keys()
             or not all(CASE.fullmatch(k) for k in config["cases"])):
         raise FileNotFoundError
+    if "batch" in config:
+        if (not manifest.get("batch") or "periods" not in config or
+                len(config["batch"]["base"]) != 1 or not CASE.fullmatch(next(iter(config["batch"]["base"])))):
+            raise ValueError("批量测试记录不完整")
     if "periods" in config:
         periods = config["periods"]
-        if not isinstance(periods, list) or len(periods) < 2 or any(
+        if not isinstance(periods, list) or len(periods) < (1 if "batch" in config else 2) or any(
                 len(c["periods"]) != len(periods) for c in manifest["cases"].values()):
             raise ValueError("多区间回测记录不完整")
     return root, config, manifest
@@ -59,6 +63,8 @@ def folder(root, key):
 
 
 def account(root, manifest, token):
+    if manifest.get("batch"):
+        raise FileNotFoundError
     # The separator cannot occur in user-supplied case names.
     key, _, suffix = token.partition("~")
     state = manifest["cases"].get(key, {})
@@ -78,26 +84,42 @@ _index_lock = threading.Lock()
 _last_sync = None
 
 
+def batch_details(run_id):
+    _, config, manifest = load(run_id)
+    if "batch" not in config:
+        raise FileNotFoundError
+    return [dict(key=k, config=config["cases"][k], parts=v["periods"])
+            for k, v in manifest["cases"].items()]
+
+
 def _summary(run_id):
     root, config, manifest = load(run_id)
     cases = []
-    for key, state in manifest["cases"].items():
-        metrics = {}
-        if "periods" not in config and state["status"] == "success":
-            metrics = read(folder(root, key), "metrics.json")
-        cases.append(dict(key=key, status=state["status"], error=state.get("error"),
-                          metrics=metrics, config=config["cases"][key]))
-    if "periods" in config:
-        by_key = {c["key"]: c for c in cases}
-        for row in period_rows(root, config, manifest):
-            by_key[row["case"]].setdefault("periods", []).append(row)
+    batch = config.get("batch")
+    if batch:
+        key, template = next(iter(batch["base"].items()))
+        cases.append(dict(key=key, config=template, status=manifest["status"]))
+        parts = [p["status"] for state in manifest["cases"].values() for p in state["periods"]]
+        batch = dict(grid=batch["grid"], labels=batch["labels"], holdout=batch["holdout"],
+                     groups=len(manifest["cases"]), completed=parts.count("success"), failed=parts.count("failed"))
+    else:
+        for key, state in manifest["cases"].items():
+            metrics = {}
+            if "periods" not in config and state["status"] == "success":
+                metrics = read(folder(root, key), "metrics.json")
+            cases.append(dict(key=key, status=state["status"], error=state.get("error"),
+                              metrics=metrics, config=config["cases"][key]))
+        if "periods" in config:
+            by_key = {c["key"]: c for c in cases}
+            for row in period_rows(root, config, manifest):
+                by_key[row["case"]].setdefault("periods", []).append(row)
     notes = read(root, "notes.json") if (root / "notes.json").is_file() else {}
     marker = root / ".keep"
-    return dict(id=run_id, status=manifest["status"], cases=cases,
+    return dict(id=run_id, status=manifest["status"], cases=cases, batch=batch,
                 name=notes.get("name", ""), note=notes.get("note", ""),
                 favorite=marker.exists() or marker.is_symlink(),
                 options={k: config.get(k) for k in (*OPTIONS, "periods")},
-                comparison=("periods" in config or (manifest["status"] == "success" and len(cases) > 1)))
+                comparison=(not batch and ("periods" in config or (manifest["status"] == "success" and len(cases) > 1))))
 
 
 def _stamp(path):
@@ -174,24 +196,27 @@ def delete_case(run_id, key, expected_keys):
     global _last_sync
     with _index_lock, archive_lock():
         root, config, manifest = load(run_id)
-        if key not in manifest["cases"]:
+        batch = config.get("batch")
+        keys = list(batch["base"] if batch else manifest["cases"])
+        if key not in keys:
             raise FileNotFoundError
         if not finished_run_start(root):
             raise Busy("回测尚未结束，无法删除")
-        if expected_keys != list(manifest["cases"]):
+        if expected_keys != keys:
             raise Busy("方案列表已变化，请刷新后再试")
         marker = root / ".keep"
         if marker.exists() or marker.is_symlink():
             raise Busy("请先取消收藏再删除")
-        target = folder(root, key)
-        if not target.is_dir():
-            raise FileNotFoundError
+        if not batch:
+            target = folder(root, key)
+            if not target.is_dir():
+                raise FileNotFoundError
         with database() as db:
             if db.execute("SELECT 1 FROM jobs WHERE run_id=? AND status IN ('running','cancelling','queued')",
                           (run_id,)).fetchone():
                 raise Busy("任务尚未结束，无法删除")
         _last_sync = None
-        if len(manifest["cases"]) == 1:
+        if len(keys) == 1:
             with tempfile.TemporaryDirectory(dir=RUNS) as tmp:
                 root.rename(Path(tmp) / "removed")
             return
@@ -261,6 +286,8 @@ def _filter_comparison(root, stage, key, config):
 
 def report(run_id, key, *, link_cases=True):
     root, config, manifest = load(run_id)
+    if "batch" in config:
+        raise FileNotFoundError
     if key:
         name, out = account(root, manifest, key)
         return render_case(out, name, config, read(out, "metrics.json"))
