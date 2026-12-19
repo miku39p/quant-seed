@@ -248,11 +248,34 @@ def bind_track(key, track_id):
     return dict(track_id=track["id"], track_name=track["name"], settled=last["day"], cancelled_signal=cancelled)
 
 
-def advance(data, key, *, until=None, automatic=False, limit=5):
-    """Commit each close and any resulting signal together. A retry resumes on the following session."""
+def _rebalance_end(db, key, days, schedule, i, last):
+    """Index in days of the next rebalance execution day, capped at the latest local market day."""
+    if last["signal"] and not last["cancelled"]:
+        return min(i + 1, len(days) - 1)
+    binding = _binding(db, key)
+    interval = json.loads(binding["spec"])["portfolio"]["interval"]
+    if binding["track_start"] not in schedule or last["day"] not in schedule:
+        return len(days) - 1
+    base = schedule.index(binding["track_start"])
+    for k in range(schedule.index(last["day"]) + 1, len(schedule)):
+        if (k - base) % interval == 0:
+            if k + 1 >= len(schedule):
+                return len(days) - 1
+            execution = schedule[k + 1]
+            return days.index(execution) if execution in days else len(days) - 1
+    return len(days) - 1
+
+
+def advance(data, key, *, until=None, to_rebalance=False, automatic=False, limit=5):
+    """Commit each close and any resulting signal together. A retry resumes on the following session.
+
+    to_rebalance=True advances day by day to the next rebalance execution day (or the latest market day).
+    """
     from .paper_engine import settle
 
     days = calendar(data)
+    if type(to_rebalance) is not bool or (to_rebalance and until is not None):
+        raise ValueError("推进方式无效")
     if until is not None and until not in days:
         raise ValueError("截止日必须是已有行情的交易日")
     end = len(days) - 1 if until is None else days.index(until)
@@ -270,6 +293,8 @@ def advance(data, key, *, until=None, automatic=False, limit=5):
             existing = db.execute("SELECT day FROM sessions WHERE account_id=? ORDER BY day", (key,))
             if [r[0] for r in existing] != days[first:i + 1]:
                 raise ValueError("交易日历已改变，请核对历史快照")
+        if to_rebalance:
+            end = max(_rebalance_end(db, key, days, schedule, i, last), i)
         if end < i:
             raise ValueError("不能倒退模拟账户日期")
         for j in range(i + 1, min(end, i + limit) + 1):

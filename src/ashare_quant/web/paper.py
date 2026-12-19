@@ -38,7 +38,7 @@ def command(body, active):
     action = values.pop("action", None)
     commands = {
         "open": (paper.open_account, {"name", "track_id", "start", "benchmark", "cash", "auto"}),
-        "advance": (paper.advance, {"key", "until"}),
+        "advance": (paper.advance, {"key", "until", "to_rebalance"}),
         "compare": (paper.compare, {"key"}),
         "bind": (paper.bind_track, {"key", "track_id"}),
         "auto": (paper.toggle, {"key", "enabled"}),

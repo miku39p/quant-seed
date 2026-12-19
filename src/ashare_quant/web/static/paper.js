@@ -127,7 +127,7 @@ async function paperPage(current, mode, id){
       ${account.error?`<p class="hint">自动推进暂停，${esc(account.error)}。检查行情后手动推进重试。</p>`:''}
       <div class="row list"><p>行情截至 ${esc(desk.latest||"—")} · ${!desk.latest?'暂无行情':account.remaining?`待推进 ${account.remaining} 个交易日`:'已同步到最新快照'}<br>
       开户时快照截至 ${esc(account.opened_on)}，此前的模拟成交属于历史回放。</p>
-      <div class="tools"><button id="paperStep" ${account.remaining?'':'disabled'}>推进一天</button>
+      <div class="tools"><button id="paperStep" ${account.remaining?'':'disabled'}>推进至下一调仓日</button>
       <button id="paperSync" class="primary" ${account.remaining?'':'disabled'}>同步至最新</button></div></div>
       <progress id="paperProgress" hidden></progress><small id="paperState" role="status"></small>
     </section>
@@ -270,7 +270,7 @@ async function paperPage(current, mode, id){
     }catch(err){box.textContent='';throw err;}
   });
 
-  async function sync(single){
+  async function sync(rebalance){
     const progress=$('paperProgress'), state=$('paperState');
     const controls=['paperStep','paperSync','paperCompare','paperAuto'].map($);
     controls.forEach(b=>b.disabled=true);
@@ -281,10 +281,10 @@ async function paperPage(current, mode, id){
       let remaining=account.remaining;
       while(remaining>0&&live()){
         state.textContent=`正在推进，剩余 ${remaining} 个交易日…`;
-        const r=await send('advance',{key,...(single?{until:account.tomorrow}:{})});
+        const r=await send('advance',{key,...(rebalance?{to_rebalance:true}:{})});
         remaining=r.remaining;
         progress.value=account.remaining-remaining;
-        if(single||!r.advanced)break;
+        if(!r.advanced)break;
       }
       if(live())await navigate();
     }catch(err){

@@ -332,6 +332,48 @@ class PaperTests(unittest.TestCase):
         self.assertEqual(plan["orders"], [])
         self.assertIn("SH600001", [p["instrument"] for p in plan["account_state"]["positions"]])
 
+    def curve_days(self, key):
+        return [row["day"] for row in paper.history(key)["curve"]]
+
+    def test_advance_to_next_rebalance_from_non_pending_day(self):
+        key = self.create(track=self.track(interval=2))
+        paper.advance(self.root, key, until=NEXT)
+        self.assertFalse(paper.session(key)["signal"])
+        result = paper.advance(self.root, key, to_rebalance=True, limit=2**31)
+        self.assertEqual(result["day"], "2025-01-13")
+        # Every intermediate trading day is settled so the equity curve stays continuous.
+        self.assertEqual(self.curve_days(key), [FIRST, NEXT, "2025-01-10", "2025-01-13"])
+        self.assertEqual(paper.session(key, "2025-01-10")["signal"]["signal_date"], "2025-01-10")
+        orders = paper.session(key, "2025-01-13")["book"]["orders"]
+        self.assertTrue(orders)
+        self.assertEqual(orders[0]["signal_date"], "2025-01-10")
+
+    def test_advance_to_next_rebalance_with_pending_signal(self):
+        key = self.create()
+        self.assertTrue(paper.session(key)["signal"])
+        result = paper.advance(self.root, key, to_rebalance=True, limit=1)
+        self.assertEqual((result["day"], result["advanced"], result["remaining"]), (NEXT, 1, 0))
+        self.assertTrue(paper.session(key)["book"]["orders"])
+        # Batches stop at the same target.
+        paper.advance(self.root, key, until="2025-01-10")
+        paper.advance(self.root, key, to_rebalance=True, limit=1)
+        self.assertEqual(paper.session(key)["day"], "2025-01-13")
+        self.assertEqual(paper.advance(self.root, key, to_rebalance=True)["advanced"], 2)
+        self.assertEqual(paper.session(key)["day"], "2025-01-15")
+
+    def test_advance_to_next_rebalance_caps_at_latest_market_day(self):
+        path = self.root / "calendars/day.txt"
+        path.write_text("\n".join(DAYS[:5]) + "\n")  # market ends on 2025-01-10
+        for f in Path("features").glob("*/*.bin"):
+            f.write_bytes(f.read_bytes()[:24])  # offset plus five sessions
+        key = self.create(track=self.track(interval=4))  # next signal 2025-01-14, execution later
+        paper.advance(self.root, key, until=NEXT)
+        result = paper.advance(self.root, key, to_rebalance=True, limit=2**31)
+        self.assertEqual((result["day"], result["remaining"]), ("2025-01-10", 0))
+        self.assertEqual(self.curve_days(key), [FIRST, NEXT, "2025-01-10"])
+        with self.assertRaises(ValueError):
+            paper.advance(self.root, key, to_rebalance=True, until=NEXT)
+
     def test_cli(self):
         track = self.track()
         with redirect_stdout(io.StringIO()):
@@ -376,6 +418,8 @@ class PaperTests(unittest.TestCase):
         with jobs.engine_lock():
             post("advance", 409, key=1)
         self.assertEqual(post("advance", key=1, until=NEXT)["day"], NEXT)
+        post("advance", 400, key=1, to_rebalance=True, until=NEXT)
+        post("advance", 400, key=1, to_rebalance=1)
         self.assertEqual(request("/api/paper/accounts/1/session?day=" + FIRST)["cash"], 100000)
         self.assertEqual(len(request("/api/paper/accounts/1/history")["curve"]), 2)
         detail = request("/api/paper/accounts/1")
