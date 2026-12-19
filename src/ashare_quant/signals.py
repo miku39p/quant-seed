@@ -303,8 +303,11 @@ def _rebalance(rows, quotes, holdings, cash, day, costs):
 def generate_signals(data: Path, *, universe=None, requested_date=None, topk=None, cash=100_000.0,
                      exposure=None, strategy=None, params=None, strategy_specs=None, config_path=None,
                      case_key=None, positions=None, trading_overrides=None, interval=None,
-                     backtest_case=None) -> dict:
+                     backtest_case=None, pure=False) -> dict:
+    """pure=True returns a capital-free signal: targets carry weights and reference prices only."""
     data = Path(data)
+    if pure and (positions or cash != 100_000.0):
+        raise ValueError("纯信号模式不接受资金或持仓")
     if type(cash) not in (int, float) or not 0 <= cash <= (2**53 - 1) / 100:
         raise ValueError("可用资金必须是能精确到分的非负有限数")
     cash = round_fee(cash)
@@ -350,6 +353,20 @@ def generate_signals(data: Path, *, universe=None, requested_date=None, topk=Non
     coverage = dict(universe_count=len(members), valid_price_count=len(quotes),
                     missing_price_count=len(missing), missing_price_codes=missing[:30],
                     valid_score_count=scored, missing_score_count=len(quotes) - scored)
+    if pure:
+        targets = []
+        for row, pick in zip(candidates, rows):
+            code = row["instrument"]
+            targets.append(dict(row, ref_close=float(pick["ref_close"]), ref_factor=float(pick["ref_factor"]),
+                                target_weight=weights[code], note=row["status"]))
+        meta = [dict(name=s.name, weight=s.weight, count=s.args.count,
+                     params={k: v for k, v in vars(s.args).items() if k != "count"}) for s in case.signals]
+        return dict(snapshot=data.resolve().name, pure=True, universe=case.universe,
+                    universe_label=UNIVERSES[case.universe], case_key=key, interval=interval,
+                    exposure=case.exposure, topk=max(s.args.count for s in case.signals),
+                    multi_strategy=len(meta) > 1, strategies=meta, trading=costs, **dates, coverage=coverage,
+                    summary=dict(selected_count=len(rows)), targets=targets, candidates=candidates)
+
     extra = sorted(holdings.keys() - members)
     if extra:
         frame = D.features(extra, ["$close", "$factor", *fields], signal, signal, freq="day")

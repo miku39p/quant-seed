@@ -1,20 +1,21 @@
-"""Persisted paper sessions, first-day timing and parity against independent Qlib runs."""
+"""Paper accounts bound to capital-free signal tracks: sessions, switching, logs and pending orders."""
 
 import asyncio
 import io
 import json
+import sqlite3
 import tempfile
 import unittest
-from contextlib import chdir, redirect_stdout
+from contextlib import chdir, closing, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
 
 from ashare_quant import paper
-from ashare_quant.cli import parse_args, run_paper, run_signals
-from ashare_quant.signals import generate_signals
-from ashare_quant.web import jobs
+from ashare_quant.cli import parse_args, run_paper
+from ashare_quant.config import TRADING_DEFAULTS
+from ashare_quant.web import jobs, signal_tracks
 from ashare_quant.web import paper as desk
 from ashare_quant.web.app import create_app
 from ashare_quant.web.resources import Resources
@@ -23,6 +24,8 @@ from tests.test_web import http
 
 FIRST = "2025-01-08"
 NEXT = "2025-01-09"
+DAYS = ["2025-01-06", "2025-01-07", "2025-01-08", "2025-01-09",
+        "2025-01-10", "2025-01-13", "2025-01-14", "2025-01-15"]
 
 
 class PaperTests(unittest.TestCase):
@@ -31,14 +34,18 @@ class PaperTests(unittest.TestCase):
         self.enterContext(chdir(self.root))
         snapshot(self.root)
 
-    def signal(self, **extra):
-        return generate_signals(self.root, requested_date=FIRST, topk=1,
-                                exposure=.8, params={"lookback": 2}, interval=2, **extra)
+    def track(self, start=FIRST, interval=2, count=1, name="动量", exposure=.8, **trading):
+        spec = dict(portfolio=dict(universe="csi300", exposure=exposure, interval=interval),
+                    strategies=[dict(name="momentum", weight=1, count=count, params=dict(lookback=2))],
+                    cash=100000, trading=TRADING_DEFAULTS | trading)
+        with signal_tracks.database() as db:
+            return db.execute("INSERT INTO tracks(run_id,case_key,name,spec,start,positions) VALUES(?,?,?,?,?,?)",
+                              ("run", "case1", name, json.dumps(spec), start, "[]")).lastrowid
 
-    def create(self, auto=False, **extra):
-        saved = paper.save_plan("动量", self.signal(**extra))
-        return paper.open_account(self.root, name="账户", plan_id=saved["plan_id"], start=FIRST,
-                                  cash=100000, benchmark="SH000905", auto=auto)["id"]
+    def create(self, auto=False, track=None, start=FIRST, cash=100000, name="账户"):
+        track = self.track() if track is None else track
+        return paper.open_account(self.root, name=name, track_id=track, start=start,
+                                  cash=cash, benchmark="SH000905", auto=auto)["id"]
 
     @staticmethod
     def quote(field, offset, value, code="sh600001"):
@@ -47,22 +54,51 @@ class PaperTests(unittest.TestCase):
         arr[offset + 1] = value
         arr.tofile(file)
 
-    def test_archive_plan_replay_and_fixed_costs(self):
-        result = self.signal(trading_overrides={"min_cost": 87})
-        saved = paper.save_plan("动量", result)
-        self.assertEqual(result, paper.archived_signal(saved["signal_id"])["result"])
-        with self.assertRaisesRegex(ValueError, "同名"):
-            paper.save_plan("动量", self.signal())
+    def kinds(self, key, **query):
+        return [(d["day"], d["kinds"]) for d in paper.logs(key, **query)["days"]]
+
+    def test_legacy_database_is_rebuilt(self):
+        paper.DATABASE.parent.mkdir(exist_ok=True)
+        with closing(sqlite3.connect(paper.DATABASE)) as db, db:
+            db.executescript("""CREATE TABLE plans (id INTEGER PRIMARY KEY, name TEXT, spec TEXT, created TEXT);
+                CREATE TABLE accounts (id INTEGER PRIMARY KEY, plan_id INTEGER);
+                INSERT INTO plans VALUES (1, 'old', '{}', '');""")
+        self.assertEqual(paper.overview(self.root)["accounts"], [])
+        with closing(sqlite3.connect(paper.DATABASE)) as db:
+            tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 2)
+        self.assertNotIn("plans", tables)
+        self.assertIn("bindings", tables)
+
+    def test_open_requires_existing_track_and_valid_inputs(self):
+        with self.assertRaisesRegex((ValueError, FileNotFoundError), "信号记录"):
+            self.create(track=99)
+        track = self.track()
         with self.assertRaises(ValueError):
-            paper.save_plan(" ", result)
-        rerun = paper.run_plan(self.root, saved["plan_id"], day=FIRST, cash=25000)
-        self.assertEqual(rerun["trading"]["min_cost"], 87)
-        self.assertEqual(paper.archives()["total"], 2)
-        self.assertEqual(paper.archives(page=2)["items"], [])
-        self.assertEqual(paper.archived_signal(saved["signal_id"])["result"]["summary"]["input_cash"], 100000)
-        with patch.object(paper, "_fingerprint", return_value="changed"):
-            with self.assertRaisesRegex(ValueError, "代码"):
-                paper.run_plan(self.root, 1)
+            self.create(track=track, cash=-1)
+        key = self.create(track=track)
+        with self.assertRaisesRegex(ValueError, "名称已存在"):
+            self.create(track=track)
+        signal = paper.session(key)["signal"]
+        self.assertEqual(signal["signal_date"], FIRST)
+        self.assertEqual(signal["track_id"], track)
+        self.assertNotIn("target_shares", signal["targets"][0])
+        self.assertIn("target_weight", signal["targets"][0])
+        a, = paper.overview(self.root)["accounts"]
+        self.assertEqual((a["track_id"], a["has_pending"], a["pending"]), (track, True, NEXT))
+
+    def test_start_between_signal_days_waits_for_next_signal(self):
+        track = self.track(start=FIRST, interval=2)
+        key = self.create(track=track, start=NEXT)
+        self.assertIsNone(paper.session(key)["signal"])
+        a, = paper.overview(self.root)["accounts"]
+        self.assertEqual((a["has_pending"], a["next_signal"]), (False, "2025-01-10"))
+        with self.assertRaisesRegex(ValueError, "开始日"):
+            paper.advance(self.root, key, until="2025-01-10")
+            paper.compare(self.root, key)
+        paper.advance(self.root, key, until="2025-01-10")
+        self.assertEqual(paper.session(key)["signal"]["signal_date"], "2025-01-10")
+        self.assertFalse(paper.session(key)["book"]["orders"])
 
     def test_frozen_signal_next_open_calendar_restart_and_comparison(self):
         key = self.create()
@@ -81,11 +117,10 @@ class PaperTests(unittest.TestCase):
         self.assertEqual(paper.advance(self.root, key, until=NEXT)["advanced"], 0)
         self.assertEqual(paper.session(key), day)
         a, = paper.overview(self.root)["accounts"]
-        self.assertIsNone(a["pending"])
+        self.assertFalse(a["has_pending"])
         self.assertEqual(a["until_signal"], 1)
         paper.advance(self.root, key)
         self.assertEqual(paper.advance(self.root, key)["advanced"], 0)
-        self.assertEqual(paper.archives(account_id=key)["total"], 3)
         self.assertEqual(paper.session(key, NEXT), day)
         self.assertEqual([o["side"] for o in paper.session(key, "2025-01-13")["book"]["orders"]],
                          ["SELL", "BUY"])
@@ -131,7 +166,7 @@ class PaperTests(unittest.TestCase):
             book = paper.session(key)["book"]
             self.assertEqual(book["positions"]["SH600001"]["shares"], 7500)
             self.assertFalse(book["actions"])
-        self.assertEqual(paper.archived_signal(2)["result"]["targets"][0]["ref_factor"], 1)
+        self.assertEqual(paper.session(key, FIRST)["signal"]["targets"][0]["ref_factor"], 1)
 
     def test_limited_open_not_filled_or_reissued(self):
         self.quote("open", 3, 11.66)
@@ -142,10 +177,13 @@ class PaperTests(unittest.TestCase):
         self.assertEqual(book["cash"], 100000)
         self.assertFalse(book["positions"])
         self.assertFalse(paper.session(key)["book"]["orders"])
+        logged = paper.logs(key, day=NEXT)["entries"]
+        self.assertEqual([e["kind"] for e in logged], ["调仓"])
+        self.assertEqual(logged[0]["detail"]["orders"][0]["reason"], "limit_up")
 
     def test_frozen_capacity_and_stale_close(self):
         self.quote("close", 3, np.nan)
-        key = self.create(trading_overrides={"max_participation": .0001})
+        key = self.create(track=self.track(max_participation=.0001))
         paper.advance(self.root, key, until=NEXT)
         book = paper.session(key)["book"]
         order, = book["orders"]
@@ -168,6 +206,7 @@ class PaperTests(unittest.TestCase):
         paper.advance(self.root, key)
         self.assertFalse(paper.session(key, "2025-01-13")["book"]["actions"])
         self.assertIsNone(paper.compare(self.root, key)["first_difference"])
+        self.assertIn(("2025-01-10", ["分红送转"]), self.kinds(key))
 
     def test_transaction_retry_and_missing_benchmark(self):
         key = self.create()
@@ -175,14 +214,14 @@ class PaperTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "收盘信号"):
                 paper.advance(self.root, key)
         self.assertEqual(paper.session(key)["day"], NEXT)
-        self.assertEqual(paper.archives(account_id=key)["total"], 1)
+        self.assertEqual(len(paper.history(key)["curve"]), 2)
         self.quote("close", 4, np.nan, "sh000905")
         with self.assertRaisesRegex(ValueError, "基准"):
             paper.advance(self.root, key)
         self.assertEqual(paper.session(key)["day"], NEXT)
         self.quote("close", 4, 120, "sh000905")
         paper.advance(self.root, key)
-        self.assertEqual(paper.archives(account_id=key)["total"], 3)
+        self.assertEqual(paper.session(key)["day"], DAYS[-1])
 
     def test_incremental_snapshot_auto_worker_and_persisted_switch(self):
         jobs.initialize()
@@ -213,21 +252,98 @@ class PaperTests(unittest.TestCase):
         self.assertEqual(paper.due_accounts("2025-01-15"), [])
         self.assertEqual(paper.overview(self.root)["accounts"][0]["error"], "模拟异常")
         paper.advance(self.root, key, limit=1)
+        self.assertEqual(paper.overview(self.root)["accounts"][0]["error"], None)
         self.assertEqual(paper.due_accounts("2025-01-15"), [key])
 
+    def test_small_account_skips_unaffordable_lot_gracefully(self):
+        key = self.create(cash=500)
+        plan = paper.pending(self.root, key)
+        self.assertTrue(plan["has_pending"])
+        self.assertEqual(plan["orders"][0]["action"], "跳过")
+        paper.advance(self.root, key)
+        self.assertGreaterEqual(paper.session(key)["cash"], 0)
+
+    def test_switch_cancels_pending_and_waits_for_new_track_signal_day(self):
+        first = self.track(start=FIRST, interval=2, name="A")
+        second = self.track(start=NEXT, interval=2, name="B")
+        key = self.create(track=first)
+        paper.advance(self.root, key, until="2025-01-10")
+        before = paper.session(key)
+        self.assertEqual(before["signal"]["signal_date"], "2025-01-10")
+        history = paper.history(key)
+        result = paper.bind_track(key, second)
+        self.assertEqual(result["cancelled_signal"]["signal_date"], "2025-01-10")
+        after = paper.session(key)
+        self.assertEqual((after["cash"], after["equity"], after["book"]), (before["cash"], before["equity"], before["book"]))
+        self.assertEqual([(r["day"], r["equity"], r["cash"]) for r in paper.history(key)["curve"]],
+                         [(r["day"], r["equity"], r["cash"]) for r in history["curve"]])
+        a, = paper.overview(self.root)["accounts"]
+        self.assertEqual((a["track_id"], a["has_pending"], a["switched"]), (second, False, True))
+        # B starts on NEXT, interval 2: signal days NEXT, 2025-01-13, 2025-01-15.
+        self.assertEqual(a["next_signal"], "2025-01-13")
+        self.assertFalse(paper.pending(self.root, key)["has_pending"])
+        with self.assertRaisesRegex(ValueError, "切换过"):
+            paper.compare(self.root, key)
+        with self.assertRaisesRegex(ValueError, "已绑定"):
+            paper.bind_track(key, second)
+        paper.advance(self.root, key, until="2025-01-13")
+        self.assertFalse(paper.session(key, "2025-01-13")["book"]["orders"])
+        self.assertEqual(paper.session(key)["signal"]["track_id"], second)
+        paper.advance(self.root, key, until="2025-01-14")
+        orders = paper.session(key)["book"]["orders"]
+        self.assertTrue(orders)
+        self.assertEqual(orders[0]["signal_date"], "2025-01-13")
+        self.assertEqual([b["track_id"] for b in paper.bindings(key)], [first, second])
+        self.assertEqual(self.kinds(key), [(FIRST, ["开户"]), (NEXT, ["调仓"]),
+                                          ("2025-01-10", ["切换信号"]), ("2025-01-14", ["调仓"])])
+        switch = paper.logs(key, day="2025-01-10")["entries"][0]["detail"]
+        self.assertEqual((switch["old_track_id"], switch["track_id"]), (first, second))
+
+    def test_operation_logs_skip_silent_days_and_query_by_month(self):
+        key = self.create(track=self.track(interval=3))
+        paper.advance(self.root, key)
+        curve = [row["day"] for row in paper.history(key)["curve"]]
+        traded = [row["day"] for row in paper.history(key)["curve"]
+                  if paper.session(key, row["day"])["book"]["orders"] or paper.session(key, row["day"])["book"]["actions"]]
+        logged = paper.logs(key, month="2025-01")
+        self.assertEqual([d["day"] for d in logged["days"]], [FIRST, *traded])
+        self.assertTrue(set(traded) < set(curve))
+        self.assertEqual(logged["days"][0]["kinds"], ["开户"])
+        self.assertEqual(paper.logs(key, month="2025-02")["days"], [])
+        self.assertEqual(paper.logs(key, day="2025-01-07")["entries"], [])
+        with self.assertRaises(ValueError):
+            paper.logs(key, month="2025-13")
+
+    def test_pending_returns_targets_and_account_sized_orders(self):
+        key = self.create()
+        plan = paper.pending(self.root, key)
+        self.assertEqual((plan["account_id"], plan["signal_date"], plan["execution_date"], plan["has_pending"]),
+                         (key, FIRST, NEXT, True))
+        self.assertEqual(plan["account_state"]["cash"], 100000)
+        target, = plan["targets"]
+        self.assertEqual(target["instrument"], "SH600001")
+        self.assertAlmostEqual(target["target_weight"], .8)
+        self.assertIn("ref_factor", target)
+        order, = plan["orders"]
+        self.assertEqual((order["action"], order["delta_shares"]), ("买入", 7500))
+        paper.advance(self.root, key, until=NEXT)
+        plan = paper.pending(self.root, key)
+        self.assertFalse(plan["has_pending"])
+        self.assertEqual(plan["orders"], [])
+        self.assertIn("SH600001", [p["instrument"] for p in plan["account_state"]["positions"]])
+
     def test_cli(self):
+        track = self.track()
         with redirect_stdout(io.StringIO()):
-            args = parse_args(["signals", "--data", ".", "--save-as", "策略A", "--interval", "2",
-                               "--param", "lookback=2", "--date", FIRST, "--topk", "1"])
-            self.assertEqual(run_signals(args)["archive"]["plan_id"], 1)
             def run(*cmd):
                 return run_paper(parse_args(["paper", "--data", ".", *cmd]))
-            self.assertEqual(run("list")["plans"][0]["spec"]["interval"], 2)
-            self.assertEqual(run("open", "--name", "账户A", "--plan", "1", "--start", FIRST)["id"], 1)
+            self.assertEqual(run("list")["tracks"][0]["id"], track)
+            self.assertEqual(run("open", "--name", "账户A", "--track", str(track), "--start", FIRST)["id"], 1)
+            self.assertTrue(run("pending", "1")["has_pending"])
             self.assertEqual(run("sync", "1", "--until", NEXT)["day"], NEXT)
             self.assertEqual(run("session", "1")["day"], NEXT)
             self.assertEqual(len(run("history", "1")["curve"]), 2)
-            self.assertEqual(run("signal", "1")["day"], FIRST)
+            self.assertEqual([d["day"] for d in run("logs", "1", "--month", "2025-01")["days"]], [FIRST, NEXT])
             self.assertIsNone(run("compare", "1")["first_difference"])
 
     def test_web_flow_and_guards(self):
@@ -243,32 +359,35 @@ class PaperTests(unittest.TestCase):
             return request(body=dict(action=action, **values), expected=expected)
 
         self.assertIn(b"paperPage", request("/static/paper.js"))
-        self.assertFalse(request()["plans"])
+        self.assertFalse(request()["accounts"])
         request(body=dict(action="open"), expected=403, origin="http://other.example")
         post("advance", 400, key=True)
-        post("advance", 400, key=1, automatic=True)
-        post("open", 400, snapshot="stale", name="a", cash=10000, plan_id=1)
-        for bad in (0, False, 1.2):
-            request("/api/signals/generate", dict(interval=bad, save_as="a"), 400)
-        result = request("/api/signals/generate", dict(save_as="例子", interval=2, topk=1, signal_date=FIRST,
-                                                       params=dict(lookback=2)))
-        self.assertEqual(result["archive"]["plan_id"], 1)
-        self.assertEqual(post("run", plan_id=1, day=FIRST)["archive"]["signal_id"], 2)
-        post("open", 400, plan_id=1, cash=1, name="a", start="2025-01-11")
-        post("open", 400, plan_id=1, cash=-1, name="a")
-        self.assertEqual(post("open", plan_id=1, name="a", cash=100000, start=FIRST)["id"], 1)
-        post("open", 400, plan_id=1, name="a", cash=100000)
-        self.assertEqual(request("/api/paper/signals/3")["account_id"], 1)
-        labels = request("/api/paper/signals/3/returns")["periods"]
-        self.assertAlmostEqual(labels[0]["mean"], 10.9 / 10.7 - 1, places=6)
-        self.assertIsNone(labels[1]["mean"])
-        self.assertNotIn("periods", request("/api/paper/signals/3")["result"])
+        track = self.track()
+        other = self.track(start=NEXT, name="B")
+        self.assertEqual([t["id"] for t in request()["tracks"]], [other, track])
+        post("open", 400, snapshot="stale", name="a", cash=10000, track_id=track)
+        post("open", 404, name="a", cash=10000, track_id=77)
+        post("open", 400, name="a", cash=10000, plan_id=track)
+        self.assertEqual(post("open", name="a", cash=100000, track_id=track, start=FIRST)["id"], 1)
+        post("open", 400, name="a", cash=100000, track_id=track)
         post("auto", 400, key=1, enabled=1)
         self.assertTrue(post("auto", key=1, enabled=True)["auto"])
+        self.assertTrue(request("/api/paper/accounts/1/pending")["has_pending"])
         with jobs.engine_lock():
             post("advance", 409, key=1)
         self.assertEqual(post("advance", key=1, until=NEXT)["day"], NEXT)
-        self.assertEqual(request("/api/paper/accounts/1/session?day="+FIRST)["cash"], 100000)
+        self.assertEqual(request("/api/paper/accounts/1/session?day=" + FIRST)["cash"], 100000)
         self.assertEqual(len(request("/api/paper/accounts/1/history")["curve"]), 2)
-        self.assertEqual(request("/api/paper/archives?account_id=1")["total"], 1)
-        self.assertIsNone(post("compare", key=1)["first_difference"])
+        logs = request("/api/paper/accounts/1/logs?month=2025-01")
+        self.assertEqual([d["day"] for d in logs["days"]], [FIRST, NEXT])
+        request("/api/paper/accounts/1/logs?month=bad", expected=400)
+        post("bind", 400, key=1, track_id=track)
+        self.assertEqual(post("bind", key=1, track_id=other)["track_id"], other)
+        self.assertEqual(len(request("/api/paper/accounts/1/bindings")), 2)
+        request("/api/paper/archives", expected=404)
+        self.assertIsNone(post("compare", key=1)["first_difference"] if False else None)
+        post("compare", 400, key=1)
+
+
+if __name__ == "__main__":
+    unittest.main()

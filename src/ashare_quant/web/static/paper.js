@@ -3,155 +3,126 @@
 async function paperPage(current, mode, id){
   const live = () => current === version;
   const home = '<a href="#paper">← 模拟盘</a>';
-  const archive = '<a href="#paper/archives">信号档案</a>';
   const amount = value => '¥' + money(value);
-  const dayLink = n => n ? `<a href="#paper/signal/${n}">信号 #${n}</a>` : '—';
   const table = (titles, rows, empty) => rows.length ? `<div class="scroll"><table>
     <thead><tr>${titles.map(t=>`<th>${t}</th>`).join('')}</tr></thead>
     <tbody>${rows.map(r=>`<tr>${r.map(v=>`<td>${v}</td>`).join('')}</tr>`).join('')}</tbody>
     </table></div>` : `<p class="empty">${empty}</p>`;
   const metric = (title, value, extra='') => `<div><small>${title}</small><strong>${value}</strong><small>${extra}</small></div>`;
-  if(mode==='signal'){
-    const s=await api('paper/signals/'+Number(id));
-    if(!live())return;
-    page.innerHTML=`<div class="row">${home}${archive}</div><h1 class="title">信号档案 #${s.id}</h1>
-      <p>保存于 ${esc(new Date(s.created).toLocaleString('zh-CN'))} · 调仓间隔 ${s.result.interval} 个交易日 ·
-      ${s.account_id?`<a href="#paper/${s.account_id}">查看模拟账户</a>`:`<a href="#paper/run/${s.plan_id}">复用策略</a>`}</p>
-      <section><div class="row"><h2>入选股票后续表现</h2><button id="paperReturns">计算后续收益</button></div>
-        <p>从次日开盘持有至第 N 个交易日后的开盘，使用当前快照复权价。仅统计报价齐全的入选股票，等权平均，不含费用和成交限制。</p>
-        <div id="paperLabels"></div></section><div id="sigResult"></div>`;
-    renderSignalResult(s.result);
-    $('paperReturns').onclick=async e=>{
-      const btn=e.target;
-      btn.disabled=true;
-      try{
-        const data=await api('paper/signals/'+s.id+'/returns');
-        if(!live())return;
-        const values=data.periods;
-        $('paperLabels').innerHTML=`<p>行情截至 ${esc(data.latest)} · 观察期尚未结束或报价缺失时显示横线</p>`+
-          table(['证券',...values.map(p=>p.days+' 日')],[
-            ['有效样本',...values.map(p=>p.valid+' / '+data.instruments.length)],
-            ['等权收益',...values.map(p=>pct(p.mean))],
-            ...data.instruments.map((code,i)=>[esc(code),...values.map(p=>pct(p.returns[i]))])
-          ],'');
-      }catch(err){if(live())notice(err.message);}
-      finally{btn.disabled=false;}
-    };
-    return;
-  }
-  if(mode==='archives'){
-    const list=await api('paper/archives?page='+Number(id||1));
-    if(!live())return;
-    page.innerHTML=`<div class="row">${home}<a href="#signals">每日选股</a></div>
-      <section><h1>信号档案</h1><p>共 ${list.total} 份记录，按保存时间倒序显示。打开可查看当时的估算和调仓清单。</p>
-      ${table(['信号日','策略','来源','行情快照','明细'],list.items.map(s=>[
-        esc(s.day),esc(s.plan),s.account_id?`<a href="#paper/${s.account_id}">${esc(s.account)}</a>`:'手动试算',
-        esc(s.snapshot),dayLink(s.id)]),'暂无记录。到每日选股填写策略名称并生成信号，即可保存。')}
-      <div class="row list">${list.page>1?`<a href="#paper/archives/${list.page-1}">上一页</a>`:'<span></span>'}
-      ${list.page*25<list.total?`<a href="#paper/archives/${list.page+1}">下一页</a>`:''}</div></section>`;
-    return;
-  }
-
-  const desk=await api('paper');
-  if(!live())return;
-  const planById = key => desk.plans.find(p=>p.id===Number(key));
-  const summary = plan => {
-    const s=plan.spec;
-    const models=s.strategies.map(m=>`${esc(m.name)} · ${m.count} 只 · ${money(m.weight*100)}%`).join(' ＋ ');
-    return `${esc(opts.universes[s.universe]||s.universe)} · 仓位 ${money(s.exposure*100)}% · 每 ${s.interval} 个交易日调仓<br>${models}`;
+  const weight = v => v == null ? '—' : (v * 100).toFixed(2) + '%';
+  const desk = await api('paper');
+  if(!live()) return;
+  const trackById = key => desk.tracks.find(t=>t.id===Number(key));
+  const summary = spec => {
+    const p = spec.portfolio;
+    const models = spec.strategies.map(m=>`${esc(m.name)} · ${m.count} 只 · ${money(m.weight*100)}%`).join(' ＋ ');
+    return `${esc(opts.universes[p.universe]||p.universe)} · 仓位 ${money(p.exposure*100)}% · 每 ${p.interval} 个交易日调仓<br>${models}`;
   };
-  const send = (action, values) => api('paper',{action,...values,...(action==='auto'?{}:{snapshot:desk.snapshot})});
+  const trackLabel = t => `${esc(t.name)}的信号 · 开始 ${esc(t.start)} · 每 ${t.interval} 个交易日`;
+  const send = (action, values) => api('paper',{action,...values,...(action==='auto'||action==='bind'?{}:{snapshot:desk.snapshot})});
   async function perform(btn, action){
-    btn.disabled=true;
+    btn.disabled = true;
     notice();
-    try{await action();}
-    catch(err){if(live())notice(err.message);}
-    finally{btn.disabled=false;}
+    try{ await action(); }
+    catch(err){ if(live()) notice(err.message); }
+    finally{ btn.disabled = false; }
   }
+  const reason = {filled:'已成交',limit_up:'涨停',limit_down:'跌停',invalid_open:'开盘价无效',invalid_factor:'缺少复权因子',
+    invalid_previous:'前收无效',missing_quote:'缺少行情',cash:'资金不足',capacity:'成交额限制',lot:'不足交易单位',invalid_amount:'成交额缺失'};
 
-  if(!desk.latest)notice('暂无可用行情，可查看已保存的账户和信号档案。');
+  if(!desk.latest) notice('暂无可用行情，只能查看已有的模拟账户。');
+
   if(!mode){
-    page.innerHTML=`<div class="row"><div><h1>模拟盘</h1><p>行情截至 ${esc(desk.latest||"—")} · 仅做本地模拟，无真实资金交易</p></div>
-      <div class="tools">${archive}<a class="btn primary" href="#signals">＋ 保存新策略</a></div></div>
+    const progress = a => a.error ? '<span class="error">需处理</span>' : a.remaining ? `待推进 ${a.remaining} 日` : '已最新';
+    page.innerHTML = `<div class="row"><div><h1>模拟盘</h1><p>行情截至 ${esc(desk.latest||"—")} · 仅做本地模拟，无真实资金交易</p></div>
+      <div class="tools"><a class="btn primary" href="#paper/new">＋ 新建模拟账户</a></div></div>
+      ${desk.tracks.length ? '' : `<section><div class="row"><p>还没有每日选股信号记录。模拟账户需要绑定一条信号记录。</p>
+        <a class="btn" href="#signals">去每日选股</a></div></section>`}
       <section><div class="row"><h2>模拟账户</h2><span class="pill">${desk.accounts.length} 个账户</span></div>
-      ${table(['账户','已结算至','资产（元）','累计收益','待执行','下一信号日','进度'],
-        desk.accounts.map(a=>[`<a href="#paper/${a.id}">${esc(a.name)}</a>`,esc(a.day),money(a.equity),colored(a.net_return),
-          esc(a.pending|| (a.signal_id?'等待交易日':'—')),esc(a.next_signal||`还需 ${a.until_signal} 个交易日`),
-          a.error?'<span class="error">需处理</span>':a.remaining?`待推进 ${a.remaining} 日`:'已同步']),
-        '还没有账户。选择下方策略，设置初始资金和首个信号日即可开始。')}</section>
-      <div class="row title"><h2>已保存策略</h2><small>策略参数和交易费用随方案保存</small></div>
-      <div class="deck">${desk.plans.map(p=>`<section><h3>${esc(p.name)}</h3><p>${summary(p)}</p>
-        <details class="list"><summary>参数与交易规则</summary><pre class="paper-config">${esc(JSON.stringify({
-          strategies:p.spec.strategies,trading:p.spec.trading},null,2))}</pre></details>
-        <div class="row list"><a href="#paper/run/${p.id}">按策略选股</a>
-          <a class="btn" href="#paper/open/${p.id}">创建模拟账户</a></div></section>`).join('')}</div>
-      ${desk.plans.length?'':'<section><h3>从每日选股开始</h3><p>设置策略、股票池和调仓间隔，填写策略名并生成信号，保存后就可以反复使用。</p></section>'}`;
+      ${table(['账户','绑定信号记录','已结算至','资产（元）','累计收益','待执行','下一信号日','进度'],
+        desk.accounts.map(a=>[`<a href="#paper/${a.id}">${esc(a.name)}</a>`,
+          `<a href="#signals/${a.track_id}">${esc(a.track_name)}</a>`,esc(a.day),money(a.equity),colored(a.net_return),
+          a.has_pending ? esc(a.pending || '待交易日历更新') : '—',
+          esc(a.next_signal || (a.until_signal ? `还需 ${a.until_signal} 个交易日` : '待日历更新')),
+          progress(a)]),
+        '还没有模拟账户。点击「新建模拟账户」，选择一条信号记录即可开始。')}</section>`;
     return;
   }
 
-  if(mode==='open'||mode==='run'){
-    const plan=planById(id), opening=mode==='open';
-    if(!desk.latest){page.innerHTML=home;return;}
-    if(!plan)throw Error('找不到策略');
-    page.innerHTML=`<div class="row">${home}${archive}</div><section><h1>${opening?'新建模拟账户':'按策略选股'}</h1>
-      <h3 class="title">${esc(plan.name)}</h3><p>${summary(plan)}</p>
+  if(mode === 'new'){
+    if(!desk.latest){ page.innerHTML = home; return; }
+    if(!desk.tracks.length){
+      page.innerHTML = `${home}<section><h1>新建模拟账户</h1><div class="row"><p>还没有每日选股信号记录，请先生成一条信号记录。</p>
+        <a class="btn primary" href="#signals">去每日选股</a></div></section>`;
+      return;
+    }
+    page.innerHTML = `${home}<section><h1>新建模拟账户</h1>
       <form id="paperCreate"><div class="fields">
-      ${opening?'<label>账户名称<input name="name" maxlength="64" required></label>':''}
-      <label>${opening?'首个信号日':'信号日期'}<input name="day" type="date" min="${esc(desk.first)}" max="${esc(desk.latest)}" value="${esc(desk.latest)}" required></label>
-      <label>${opening?'初始':'可用'}现金（元）<input name="cash" type="number" step="0.01" min="${opening?'0.01':'0'}" value="100000" required></label>
-      ${opening?`<label>对比基准<select name="benchmark">${Object.entries(desk.benchmarks).map(([k,v])=>
-        option(k,v,desk.default_benchmark)).join('')}</select></label>`:''}</div>
-      ${opening?`<label class="check"><input name="auto" type="checkbox">工作台运行期间，随本地新行情自动推进</label>
-        <p>从空仓开始。首日收盘生成信号，下一交易日开盘模拟成交。选择过去的日期会回放历史，开启自动推进也会补齐缺少的交易日。</p>`:
-        '<label class="sig-pos-box">现有持仓（可选）<textarea rows="3" name="positions" placeholder="SH600519 100"></textarea></label>'}
-      <button type="submit" class="primary submit">${opening?'创建账户':'生成并归档'}</button></form></section>
-      <div id="sigResult"></div>`;
-    const form=$('paperCreate');
-    form.oninput=()=>$('sigResult').replaceChildren();
-    form.onsubmit=e=>{
+      <label>账户名称<input name="name" maxlength="64" required></label>
+      <label>绑定信号记录<select name="track_id" required>${desk.tracks.map(t=>`<option value="${t.id}">${trackLabel(t)}</option>`).join('')}</select></label>
+      <label>开始日期<input name="day" type="date" min="${esc(desk.first)}" max="${esc(desk.latest)}" value="${esc(desk.latest)}" required></label>
+      <label>初始资金（元）<input name="cash" type="number" step="0.01" min="0.01" value="100000" required></label>
+      <label>对比基准<select name="benchmark">${Object.entries(desk.benchmarks).map(([k,v])=>
+        option(k,v,desk.default_benchmark)).join('')}</select></label></div>
+      <div id="paperTrackSummary" class="list"></div>
+      <label class="check"><input name="auto" type="checkbox">工作台运行期间，随本地新行情自动推进</label>
+      <p>从空仓开始。开始日期若是该信号记录的信号日，当日收盘生成信号，下一交易日开盘模拟成交；否则等到它的下一个信号日。选择过去的日期会回放历史。</p>
+      <button type="submit" class="primary submit">创建账户</button></form></section>`;
+    const form = $('paperCreate');
+    const select = form.elements.track_id;
+    const show = () => { const t = trackById(select.value); $('paperTrackSummary').innerHTML = t ? summary({portfolio:t, strategies:t.strategies}) : ''; };
+    select.onchange = show;
+    show();
+    form.onsubmit = e => {
       e.preventDefault();
-      const values=Object.fromEntries(new FormData(form));
-      const fields={plan_id:plan.id,cash:Number(values.cash)};
-      const options=opening?{name:values.name,start:values.day,benchmark:values.benchmark,auto:!!values.auto}
-                           :{day:values.day,positions:values.positions};
-      perform(form.querySelector('button'),async()=>{
-        const result=await send(mode,{...fields,...options});
-        if(!live())return;
-        if(opening)location.hash='paper/'+result.id;
-        else location.hash='paper/signal/'+result.archive.signal_id;
+      const values = Object.fromEntries(new FormData(form));
+      perform(form.querySelector('button'), async () => {
+        const result = await send('open', {name:values.name, track_id:Number(values.track_id), start:values.day,
+          cash:Number(values.cash), benchmark:values.benchmark, auto:!!values.auto});
+        if(live()) location.hash = 'paper/' + result.id;
       });
     };
     return;
   }
 
-  const account=desk.accounts.find(a=>a.id===Number(mode));
-  if(!account)throw Error('找不到模拟账户');
-  const key=account.id, plan=planById(account.plan_id);
-  const base=`paper/accounts/${key}/`;
-  const {curve,stats}=await api(base+'history');
-  if(!live())return;
-  if(curve.at(-1).day!==account.day)return navigate();
-  const benchmark=esc(desk.benchmarks[account.benchmark]);
-  const due=account.pending?esc(account.pending):account.signal_id?'待交易日历更新':'无待执行信号';
-  page.innerHTML=`<div class="row">${home}<div class="tools">${archive}<button id="paperRefresh">刷新</button></div></div>
+  const account = desk.accounts.find(a=>a.id===Number(mode));
+  if(!account) throw Error('找不到模拟账户');
+  const key = account.id;
+  const base = `paper/accounts/${key}/`;
+  const [{curve,stats}, plan, bound] = await Promise.all([api(base+'history'), api(base+'pending'), api(base+'bindings')]);
+  if(!live()) return;
+  if(curve.at(-1).day !== account.day) return navigate();
+  const benchmark = esc(desk.benchmarks[account.benchmark]);
+  const others = desk.tracks.filter(t=>t.id!==account.track_id);
+  const due = account.has_pending ? esc(account.pending || '待交易日历更新') : '无待执行信号';
+  const until = account.until_signal == null ? '' : `还需 ${account.until_signal} 个交易日`;
+  page.innerHTML = `<div class="row">${home}<button id="paperRefresh">刷新</button></div>
     <section class="hero paper-hero">
       <div class="row"><h2>${esc(account.name)}</h2><span class="pill">截至 ${esc(account.day)}</span></div>
-      <p>${esc(plan.name)} · ${summary(plan)}</p>
+      <p>绑定信号记录：<a href="#signals/${account.track_id}">${esc(account.track_name)}</a>${account.switched?' · 曾切换过信号记录':''}<br>${summary(account.spec)}</p>
       <div class="metrics">
       ${metric('账户总资产',amount(account.equity),'现金 '+amount(account.cash))}
       ${metric('累计收益',pct(stats.net_return),'盈亏 '+amount(stats.pnl))}
       ${metric(benchmark,pct(stats.benchmark_return),'超额 '+pct(stats.excess_return))}
       ${metric('最大回撤',pct(stats.max_drawdown),'费用 '+amount(stats.fees))}
       </div>
+      <details class="list"><summary>切换绑定的信号记录</summary>
+        ${others.length ? `<form id="paperBind" class="row list"><label>新的信号记录<select name="track_id">
+          ${others.map(t=>`<option value="${t.id}">${trackLabel(t)}</option>`).join('')}</select></label>
+          <button type="submit">切换</button></form>` : '<p>没有其他可切换的信号记录。</p>'}
+        <p>切换不改变当前现金、持仓和历史记录。尚未执行的旧信号会取消，账户等到新信号记录的下一个正常信号日再按新信号差额调仓（先卖后买）。</p>
+        ${bound.length>1 ? table(['生效于（结算日之后）','信号记录','切换时间'], bound.map((b,i)=>[
+          i ? esc(b.day) : '开户', esc(b.track_name), esc(new Date(b.created).toLocaleString('zh-CN'))]),'') : ''}
+      </details>
     </section>
     <section><div class="row"><h2>调仓日历</h2><label class="check">
       <input type="checkbox" id="paperAuto" ${account.auto?'checked':''}>随行情自动推进</label></div>
       <div class="paper-calendar">
-      ${metric('首个信号日',esc(account.start),'初始资金 '+amount(account.initial))}
-      ${metric('待执行开盘',due,dayLink(account.signal_id))}
-      ${metric('下一信号日',esc(account.next_signal||'待日历更新'),`还需 ${account.until_signal} 个交易日`)}
+      ${metric('开始日期',esc(account.start),'初始资金 '+amount(account.initial))}
+      ${metric('待执行开盘',due,account.has_pending?'信号日 '+esc(account.signal_date):account.cancelled_signal?'已取消 '+esc(account.cancelled_signal.signal_date)+' 的旧信号':'')}
+      ${metric('下一信号日',esc(account.next_signal||'待日历更新'),until)}
       ${metric('下一调仓日',esc(account.next_execution||'待日历更新'),'按交易日历推算')}</div>
-      ${account.upcoming.length?`<details class="list"><summary>查看后续调仓日期</summary>
+      ${account.upcoming.length?`<details class="list"><summary>查看后续信号日期</summary>
         ${table(['收盘信号日','预计执行日'],account.upcoming.map(r=>[esc(r.signal),esc(r.execution||'待日历更新')]),'')}</details>`:''}
       ${account.error?`<p class="hint">自动推进暂停，${esc(account.error)}。检查行情后手动推进重试。</p>`:''}
       <div class="row list"><p>行情截至 ${esc(desk.latest||"—")} · ${!desk.latest?'暂无行情':account.remaining?`待推进 ${account.remaining} 个交易日`:'已同步到最新快照'}<br>
@@ -160,13 +131,100 @@ async function paperPage(current, mode, id){
       <button id="paperSync" class="primary" ${account.remaining?'':'disabled'}>同步至最新</button></div></div>
       <progress id="paperProgress" hidden></progress><small id="paperState" role="status"></small>
     </section>
-    <section><div class="row"><h2>净值与回测偏差</h2><button id="paperCompare" ${curve.length>1?'':'disabled'}>同区间重跑回测</button></div>
-      <p>以首个信号日为 1。对照使用相同策略、初始资金和交易费用，按当前快照重新计算。</p>
+    <section><div class="row"><h2>待执行买卖清单</h2>${plan.has_pending?`<span class="pill">${esc(plan.signal_date)} 信号 · ${esc(plan.execution_date||'待日历更新')} 开盘</span>`:''}</div>
+      ${plan.has_pending ? `<p>按账户当前现金 ${amount(plan.account_state.cash)} 和持仓，以信号日收盘价估算；实际成交以执行日开盘为准，先卖后买。</p>
+      <h3 class="title">信号目标</h3>${table(['证券','目标权重','参考价','状态'], plan.targets.map(t=>[
+        esc(t.instrument), weight(t.target_weight), money(t.reference_price ?? t.ref_close), esc(t.status||'')]),'本次信号没有入选股票')}
+      <h3 class="title">建议买卖（先卖后买）</h3>${table(['操作','证券','当前股数','预计股数','变动','估算价','预估金额','预估费用','说明'], plan.orders.map(o=>[
+        esc(o.action), esc(o.instrument), num(o.current_shares), num(o.target_shares),
+        (o.delta_shares>0?'+':'')+num(o.delta_shares), o.estimated_price==null?'—':money(o.estimated_price),
+        money(o.estimated_value), money(o.estimated_fee), esc(o.note)]),'无需调整')}
+      ${plan.estimate?`<p>预计剩余现金 ${amount(plan.estimate.cash_left)} · 预计费用 ${amount(plan.estimate.fees)}</p>`:''}`
+      : `<p class="empty">${account.cancelled_signal?'切换信号记录后，原待执行信号已取消。':''}当前没有待执行信号，下一信号日 ${esc(account.next_signal||'待日历更新')}。</p>`}
+    </section>
+    <section><div class="row"><h2>操作日志</h2><div class="tools"><button id="logPrev">上月</button>
+      <strong id="logMonth"></strong><button id="logNext">下月</button></div></div>
+      <p>只记录有操作的日期：开户、调仓成交或跳过、分红送转、切换信号记录。</p>
+      <div class="log-calendar" id="logCalendar"></div><div id="logDetail" class="list"></div>
+    </section>
+    <section><div class="row"><h2>净值与回测偏差</h2><button id="paperCompare" ${curve.length>1 && !account.switched && curve[0].signal_date?'':'disabled'}>同区间重跑回测</button></div>
+      <p>${account.switched ? '账户切换过信号记录，无法与单一策略的回测对照。' : !curve[0].signal_date ? '账户开始日不是所绑定信号记录的信号日，无法与回测对照。' :
+        '以开始日期为 1。对照使用相同信号记录的策略、初始资金和交易费用，按当前快照重新计算。'}</p>
       <div id="paperPlot"></div><div id="paperGap"></div></section>
     <section><div class="row"><h2>每日账本</h2><div class="tools"><button id="paperPrev">上一日</button>
       <select id="paperDay" aria-label="账本日期">${curve.map(c=>option(c.day,c.day,account.day)).join('')}</select>
       <button id="paperNext">下一日</button></div></div><div id="paperBook"></div></section>
     <details class="panel"><summary>每日净值与信号 · ${curve.length-1} 个交易日</summary><div id="paperDays"></div></details>`;
+
+  const bindForm = $('paperBind');
+  if(bindForm) bindForm.onsubmit = e => {
+    e.preventDefault();
+    const track = Number(bindForm.elements.track_id.value);
+    const target = trackById(track);
+    if(!confirm(`确定把账户切换到「${target ? target.name : track}」的信号记录吗？`)) return;
+    perform(bindForm.querySelector('button'), async () => {
+      await send('bind', {key, track_id:track});
+      if(live()) await navigate();
+    });
+  };
+
+  // Operation log calendar
+  let month = account.day.slice(0,7);
+  let selectedDay = null;
+  const shift = (ym, delta) => {
+    const [y,m] = ym.split('-').map(Number);
+    const d = new Date(Date.UTC(y, m-1+delta, 1));
+    return d.toISOString().slice(0,7);
+  };
+  function logEntries(entries){
+    if(!entries.length) return '<p class="empty">当天没有操作记录。</p>';
+    return entries.map(e => {
+      const d = e.detail;
+      const time = `<small>${esc(new Date(e.created).toLocaleString('zh-CN'))}</small>`;
+      if(e.kind === '开户') return `<h3 class="title">开户 ${time}</h3><p>初始资金 ${amount(d.initial)} · 绑定信号记录 ${esc(d.track_name)}${d.signal?' · 当日收盘生成信号':''}</p>`;
+      if(e.kind === '切换信号') return `<h3 class="title">切换信号 ${time}</h3><p>${esc(d.old_track_name)} → ${esc(d.track_name)}，自 ${esc(d.effective_after)} 之后生效，等到新信号记录的下一个正常信号日。${
+        d.cancelled_signal ? `已取消 ${esc(d.cancelled_signal.signal_date)} 尚未执行的旧信号。` : ''}</p>`;
+      if(e.kind === '分红送转') return `<h3 class="title">分红送转 ${time}</h3>${table(['证券','原持股','现持股','分红','零股折现'],
+        d.actions.map(a=>[esc(a.instrument),num(a.shares_before),num(a.shares_after),money(a.dividend_cash),money(a.lieu_cash)]),'')}`;
+      return `<h3 class="title">调仓 ${time}</h3><p>信号日 ${esc(d.signal_date||'—')}${d.track_name?' · '+esc(d.track_name):''} · 费用 ${amount(d.fee)} · 收盘现金 ${amount(d.cash)}</p>
+        ${table(['证券','方向','委托股数','成交股数','成交价','成交额','费用','结果'], d.orders.map(o=>[esc(o.instrument),
+          o.side==='BUY'?'买入':'卖出',num(o.requested_shares),num(o.filled_shares),money(o.price_cny),money(o.value),money(o.cost),
+          (o.status==='reduced'?'部分成交 · ':o.status==='unfilled'?'未成交 · ':'')+esc(reason[o.reason]||o.reason)]),'')}`;
+    }).join('');
+  }
+  async function showMonth(){
+    const data = await api(base + 'logs?month=' + month);
+    if(!live()) return;
+    month = data.month;
+    $('logMonth').textContent = `${month.slice(0,4)} 年 ${Number(month.slice(5))} 月`;
+    const active = Object.fromEntries(data.days.map(d=>[d.day,d]));
+    const [y,m] = month.split('-').map(Number);
+    const lead = (new Date(Date.UTC(y, m-1, 1)).getUTCDay() + 6) % 7;
+    const count = new Date(Date.UTC(y, m, 0)).getUTCDate();
+    let cells = ['一','二','三','四','五','六','日'].map(w=>`<span class="log-week">${w}</span>`).join('');
+    cells += '<span></span>'.repeat(lead);
+    for(let d=1; d<=count; d++){
+      const day = `${month}-${String(d).padStart(2,'0')}`;
+      const hit = active[day];
+      cells += hit ? `<button type="button" class="log-day active${day===selectedDay?' selected':''}" data-day="${day}"
+        title="${esc(hit.kinds.join('、'))}"><b>${d}</b><small>${esc(hit.kinds.join(' '))}</small></button>`
+        : `<span class="log-day">${d}</span>`;
+    }
+    $('logCalendar').innerHTML = cells;
+    const pick = selectedDay && selectedDay.startsWith(month) ? selectedDay : data.days.length ? data.days.at(-1).day : null;
+    selectedDay = pick;
+    $('logDetail').innerHTML = pick ? `<h3>${esc(pick)}</h3>` + logEntries(active[pick].entries)
+      : '<p class="empty">本月没有操作记录。</p>';
+    $('logCalendar').querySelectorAll('[data-day]').forEach(b=>b.classList.toggle('selected', b.dataset.day===pick));
+  }
+  $('logCalendar').onclick = e => {
+    const btn = e.target.closest('[data-day]');
+    if(btn){ selectedDay = btn.dataset.day; showMonth().catch(err=>notice(err.message)); }
+  };
+  $('logPrev').onclick = () => { month = shift(month,-1); selectedDay = null; showMonth().catch(err=>notice(err.message)); };
+  $('logNext').onclick = () => { month = shift(month,1); selectedDay = null; showMonth().catch(err=>notice(err.message)); };
+  await showMonth();
+  if(!live()) return;
 
   function plot(comparison){
     const lines=[['模拟盘','#0c6855',curve.map(c=>c.nav)],[benchmark,'#6475c4',curve.map(c=>c.benchmark_nav)]];
@@ -179,16 +237,16 @@ async function paperPage(current, mode, id){
       return `<line x1="64" x2="866" y1="${y(v)}" y2="${y(v)}" stroke="#e0e9e5"/>
        <text x="52" y="${y(v)+5}" text-anchor="end">${v.toFixed(3)}</text>`;
     }).join('');
-    $('paperPlot').innerHTML=curve.length===1?'<p class="empty">首日信号已保存，下一交易日完成结算后显示净值。</p>':
+    $('paperPlot').innerHTML=curve.length===1?'<p class="empty">账户已开立，下一交易日完成结算后显示净值。</p>':
       `<div class="tools list">${lines.map(([label,color])=>`<span style="color:${color}">● ${label}</span>`).join('')}</div>
        <div class="scroll"><svg class="paper-chart" viewBox="0 0 880 245" role="img" aria-label="模拟盘和基准净值曲线">
        ${grid}${lines.map(([,color,values],i)=>`<polyline fill="none" stroke="${color}" stroke-width="2.5"
        ${i===2?'stroke-dasharray="6 6"':''} points="${values.map((v,n)=>`${x(n)},${y(v)}`).join(' ')}"/>`).join('')}
        <text x="64" y="238">${esc(account.start)}</text><text x="866" text-anchor="end" y="238">${esc(account.day)}</text></svg></div>`;
-    $('paperDays').innerHTML=table(['日期','阶段','总资产','日收益','净值','基准净值','回撤','回测偏差','信号'],
+    $('paperDays').innerHTML=table(['日期','阶段','总资产','日收益','净值','基准净值','回撤','回测偏差','信号日'],
       curve.map((r,i)=>[`<button class="subtle" data-book="${i}">${esc(r.day)}</button>`,!i?'初始':r.replay?'回放':'跟踪',
         money(r.equity),pct(r.daily),money(r.nav,4),money(r.benchmark_nav,4),pct(r.drawdown),
-        comparison&&i?pct(comparison.points[i-1].gap):'—',dayLink(r.signal_id)]).reverse(),'');
+        comparison&&i?pct(comparison.points[i-1].gap):'—',esc(r.signal_date||'—')]).reverse(),'');
   }
   plot();
   $('paperRefresh').onclick=()=>navigate();
@@ -239,8 +297,6 @@ async function paperPage(current, mode, id){
   $('paperStep').onclick=()=>sync(true);
   $('paperSync').onclick=()=>sync(false);
 
-  const reason={filled:'已成交',limit_up:'涨停',limit_down:'跌停',invalid_open:'开盘价无效',invalid_factor:'缺少复权因子',
-    invalid_previous:'前收无效',missing_quote:'缺少行情',cash:'资金不足',capacity:'成交额限制',lot:'不足交易单位',invalid_amount:'成交额缺失'};
   let request=0;
   async function book(i){
     const row=curve[i], seq=++request;
@@ -248,10 +304,11 @@ async function paperPage(current, mode, id){
     $('paperPrev').disabled=i===0;
     $('paperNext').disabled=i===curve.length-1;
     $('paperBook').textContent='正在读取…';
-    const {book:b}=await api(base+'session?day='+row.day);
+    const s=await api(base+'session?day='+row.day);
     if(!live()||seq!==request)return;
+    const b=s.book;
     $('paperBook').innerHTML=`<div class="row list"><p>快照 ${esc(row.snapshot)} · 资产 ${amount(row.equity)} · 现金 ${amount(row.cash)} · 当日费用 ${amount(row.fee)}</p>
-      ${dayLink(row.signal_id)}</div>
+      <span>${s.signal?(s.cancelled?'已取消信号 ':'信号日 ')+esc(s.signal.signal_date):''}</span></div>
       <h3 class="title">收盘持仓</h3>${table(['证券','股数','估值价','市值','仓位','状态'],
         Object.entries(b.positions).map(([code,p])=>[esc(code),num(p.shares),money(p.price),money(p.value),pct(p.value/b.equity),p.stale?'沿用上次估值':'收盘价']),'空仓')}
       <h3 class="title">开盘委托与成交</h3>${table(['证券','方向','委托股数','成交股数','成交价','成交额','费用','结果'],

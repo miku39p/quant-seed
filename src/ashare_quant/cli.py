@@ -49,24 +49,31 @@ def parse_args(argv=None):
     sig.add_argument("--param", dest="params", action="append", default=[], metavar="KEY=VALUE",
                      help="策略参数覆盖，可重复传入（如 --param lookback=20）")
     sig.add_argument("--positions", help="当前持仓（JSON 文件路径，或内联如 SH600519:100,SZ000001:500）")
-    sig.add_argument("--save-as", help="保存命名策略并归档本次信号")
     sig.add_argument("--interval", type=int, help="每隔多少个交易日调仓，默认沿用方案或 1")
     sig.add_argument("--data", type=Path, help="Qlib 数据快照目录")
     sig.add_argument("--json", dest="json_out", help="输出完整 JSON（文件路径，或 - 打印到标准输出）")
     sig.add_argument("--export-csv", type=Path, help="导出目标仓位或调仓单到 CSV 文件")
-    paper = commands.add_parser("paper", help="查看策略、信号档案与模拟账户", allow_abbrev=False)
+    paper = commands.add_parser("paper", help="查看模拟账户及其绑定的信号记录", allow_abbrev=False)
     paper.add_argument("--data", type=Path, help="Qlib 数据快照目录")
     commands_paper = paper.add_subparsers(dest="operation", required=True)
-    commands_paper.add_parser("list", help="查看策略和账户")
+    commands_paper.add_parser("list", help="查看模拟账户和可绑定的信号记录")
     opening = commands_paper.add_parser("open", help="创建空仓模拟账户")
     opening.add_argument("--name", required=True)
-    opening.add_argument("--plan", type=int, required=True)
-    opening.add_argument("--start", help="首个信号日，默认最新交易日")
+    opening.add_argument("--track", type=int, required=True, help="绑定的每日选股信号记录编号")
+    opening.add_argument("--start", help="开始日期，默认最新交易日")
     opening.add_argument("--cash", type=float, default=100_000)
     opening.add_argument("--benchmark", choices=BENCHMARKS, default=DEFAULT_BENCHMARK)
-    for operation in ("sync", "history", "session", "compare", "signal"):
+    binding = commands_paper.add_parser("bind", help="切换模拟账户绑定的信号记录")
+    binding.add_argument("id", type=int)
+    binding.add_argument("--track", type=int, required=True)
+    logs = commands_paper.add_parser("logs", help="按月或按日查看账户操作日志")
+    logs.add_argument("id", type=int)
+    logs.add_argument("--month", help="YYYY-MM")
+    logs.add_argument("--day", help="YYYY-MM-DD")
+    commands_paper.add_parser("pending", help="查看下一交易日待执行的买卖清单").add_argument("id", type=int)
+    for operation in ("sync", "history", "session", "compare"):
         sub = commands_paper.add_parser(operation)
-        sub.add_argument("id", type=int, help="模拟账户编号，signal 命令使用信号编号")
+        sub.add_argument("id", type=int, help="模拟账户编号")
         if operation == "sync":
             sub.add_argument("--until", help="同步至指定交易日，默认最新交易日")
         if operation == "session":
@@ -586,13 +593,6 @@ def run_signals(args):
             positions=positions_input,
             interval=args.interval,
         )
-        if args.save_as is not None:
-            from .paper import save_plan
-            result["archive"] = save_plan(args.save_as, result)
-            if args.json_out != "-":
-                saved = result["archive"]
-                print(f"已保存策略 #{saved['plan_id']} · 信号 #{saved['signal_id']}")
-
     if args.export_csv:
         saved = export_signals_csv(result, args.export_csv)
         if args.json_out != "-":
@@ -616,8 +616,10 @@ def run_paper(args):
     from .web.jobs import engine_lock
 
     op = args.operation
-    if op == "signal":
-        result = paper.archived_signal(args.id)
+    if op == "logs":
+        result = paper.logs(args.id, args.month, args.day)
+    elif op == "bind":
+        result = paper.bind_track(args.id, args.track)
     elif op == "history":
         result = paper.history(args.id)
     elif op == "session":
@@ -628,12 +630,14 @@ def run_paper(args):
             if op == "list":
                 result = paper.overview(data)
             elif op == "open":
-                result = paper.open_account(data, name=args.name, cash=args.cash, plan_id=args.plan,
+                result = paper.open_account(data, name=args.name, cash=args.cash, track_id=args.track,
                                             start=args.start, benchmark=args.benchmark)
             elif op == "sync":
                 result = paper.advance(data, args.id, until=args.until, limit=2**31)
             elif op == "compare":
                 result = paper.compare(data, args.id)
+            elif op == "pending":
+                result = paper.pending(data, args.id)
     print(json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False))
     return result
 

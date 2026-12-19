@@ -203,13 +203,13 @@ def overview(data, *, include_sources=True):
                 first=days[0] if days else None, latest=days[-1] if days else None)
 
 
-def _generate(data, spec, key, start, positions=None):
+def _generate(data, spec, key, start):
+    """Pure, capital-free signal. Share counts belong to the accounts that follow it."""
     from ..signals import generate_signals
 
     _, cases = parse_config(_json(dict(version=1, cases={
         key: dict(portfolio=spec["portfolio"], strategies=spec["strategies"])})))
-    return generate_signals(data, requested_date=start, positions=positions,
-                            cash=spec["cash"], trading_overrides=spec["trading"],
+    return generate_signals(data, requested_date=start, pure=True, trading_overrides=spec["trading"],
                             backtest_case=(cases[key], key))
 
 
@@ -219,26 +219,24 @@ def _save(db, key, result):
         _json(result)))
 
 
-def create(data, *, run_id, case_key, start, positions=None):
-    from ..signals import parse_positions
-
+def create(data, *, run_id, case_key, start):
     days, schedule = _calendar(data)
     if not isinstance(start, str) or start not in days:
         raise ValueError("信号开始日期必须是已有行情的交易日")
-    raw = _json(parse_positions(positions))
     with archive_lock(), database() as db:
         source = _source(run_id, case_key)
-        existing = db.execute("SELECT * FROM tracks WHERE run_id=? AND case_key=? AND start=? AND positions=?",
-                              (run_id, case_key, start, raw)).fetchone()
+        # Legacy rows may carry manual holdings; the oldest record for a source and start is reused.
+        existing = db.execute("SELECT * FROM tracks WHERE run_id=? AND case_key=? AND start=? ORDER BY id LIMIT 1",
+                              (run_id, case_key, start)).fetchone()
         if existing:
             return _summary(db, existing, days, schedule)
-    result = _generate(data, source["spec"], case_key, start, json.loads(raw))
+    result = _generate(data, source["spec"], case_key, start)
     with archive_lock(), database() as db:
         current = _source(run_id, case_key)
         if current["spec"] != source["spec"]:
             raise jobs.Busy("回测方案已变化，请刷新后重试")
         key = db.execute("INSERT INTO tracks(run_id,case_key,name,spec,start,positions) VALUES (?,?,?,?,?,?)",
-                         (run_id, case_key, current["name"], _json(source["spec"]), start, raw)).lastrowid
+                         (run_id, case_key, current["name"], _json(source["spec"]), start, "[]")).lastrowid
         _save(db, key, result)
         return _summary(db, _track(db, key), days, schedule)
 
@@ -316,7 +314,6 @@ def tick(data):
     key = item["id"]
     result = None
     try:
-        # Holdings are supplied at creation only. Automatic signals have no fills to reconcile.
         result = _generate(data, item["spec"], item["case_key"], item["next_date"])
     except Exception as exc:
         logging.exception("信号记录 %s 在 %s 自动生成失败", key, item["next_date"])
@@ -339,8 +336,8 @@ def command(body, active):
     args = dict(body)
     action = args.pop("action", None)
     if action == "create":
-        if args.keys() - {"run_id", "case_key", "start", "positions", "snapshot"}:
-            raise ValueError("信号的策略参数和资金由回测方案决定")
+        if args.keys() - {"run_id", "case_key", "start", "snapshot"}:
+            raise ValueError("信号的策略参数由回测方案决定，信号记录不绑定资金或持仓")
         if not {"run_id", "case_key", "start"} <= args.keys():
             raise ValueError("请选择回测方案并填写信号开始日期")
         with manager.lock("snapshot.lock", shared=True, wait=True), jobs.engine_lock():
@@ -351,3 +348,53 @@ def command(body, active):
         if action == "delete" and args.keys() == {"key"}:
             return delete(**args)
     raise ValueError("无效的信号操作")
+
+
+def bound_track(key):
+    """Read a signal track for a paper account: identity, frozen spec, start and source status."""
+    if type(key) is not int:
+        raise ValueError("请选择要绑定的信号记录")
+    if not DATABASE.is_file():
+        raise FileNotFoundError("信号记录不存在，请先在每日选股生成信号")
+    with archive_lock(), database() as db:
+        row = db.execute("SELECT * FROM tracks WHERE id=?", (key,)).fetchone()
+        if row is None:
+            raise FileNotFoundError("信号记录不存在或已删除")
+        name, status = _refresh_source(db, row)
+        return dict(id=row["id"], name=name, status=status, start=row["start"], case_key=row["case_key"],
+                    spec=json.loads(row["spec"]))
+
+
+def track_choices():
+    """Signal tracks offered when opening or rebinding a paper account."""
+    if not DATABASE.is_file():
+        return []
+    with archive_lock(), database() as db:
+        choices = []
+        for row in db.execute("SELECT * FROM tracks ORDER BY id DESC").fetchall():
+            name, status = _refresh_source(db, row)
+            spec = json.loads(row["spec"])
+            choices.append(dict(id=row["id"], name=name, status=status, start=row["start"],
+                                universe=spec["portfolio"]["universe"], exposure=spec["portfolio"]["exposure"],
+                                interval=spec["portfolio"]["interval"], strategies=spec["strategies"]))
+        return choices
+
+
+def stored_signal(key, day):
+    """Return the archived pure signal for a track day, or None."""
+    if not DATABASE.is_file():
+        return None
+    with database() as db:
+        row = db.execute("SELECT result FROM events WHERE track_id=? AND day=?", (key, day)).fetchone()
+    if row is None:
+        return None
+    result = json.loads(row["result"])
+    return result if result.get("pure") else None
+
+
+def track_signal(data, track, day):
+    """Use the archived signal when it is capital-free, otherwise recompute it from the frozen spec."""
+    stored = stored_signal(track["id"], day)
+    if stored is not None:
+        return stored
+    return _generate(data, track["spec"], track["case_key"], day)

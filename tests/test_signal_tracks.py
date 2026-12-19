@@ -64,8 +64,9 @@ class SignalTrackTests(unittest.TestCase):
         self.request(body=command | dict(start="2025-01-12"), code=400)
         self.request(body=command | dict(case_key="future"), code=404)
         self.request(body=command, code=403, origin="http://elsewhere.example")
-        record = self.create(positions="SZ000001 100")
-        self.assertEqual(self.create(positions={"SZ000001": 100})["id"], record["id"])
+        self.request(body=command | dict(positions="SZ000001 100"), code=400)
+        record = self.create()
+        self.assertEqual(self.create()["id"], record["id"])
         self.assertFalse(record["auto"])
         self.assertEqual(record["next_date"], self.days[6])
         self.assertEqual(self.request("?records=1"), dict(records=[record]))
@@ -76,8 +77,14 @@ class SignalTrackTests(unittest.TestCase):
         self.assertEqual(result["strategies"], self.case["strategies"])
         self.assertEqual(result["interval"], 2)
         self.assertEqual(result["exposure"], 0.8)
-        self.assertEqual(result["summary"]["input_cash"], 43210)
-        self.assertIn("SZ000001", [order["instrument"] for order in result["rebalance_orders"]])
+        self.assertTrue(result["pure"])
+        self.assertNotIn("input_cash", result["summary"])
+        self.assertNotIn("rebalance_orders", result)
+        self.assertTrue(result["targets"])
+        for target in result["targets"]:
+            self.assertNotIn("target_shares", target)
+            self.assertIn("target_weight", target)
+            self.assertIn("ref_factor", target)
         self.assertEqual(len(detail["history"]), 1)
 
     def test_calendar_schedule_background_worker_and_delivery_cursor(self):
@@ -85,7 +92,7 @@ class SignalTrackTests(unittest.TestCase):
         calendar_path = self.root / "calendars/day.txt"
         full = calendar_path.read_text()
         calendar_path.write_text("\n".join(self.days[:6]) + "\n")
-        record = self.create(positions="SZ000001 100")
+        record = self.create()
         key = record["id"]
         self.request(body=dict(action="auto", key=key, enabled=True))
         paper.tick(lambda: self.root, self.policy)
@@ -96,7 +103,7 @@ class SignalTrackTests(unittest.TestCase):
         paper.tick(lambda: self.root, self.policy)
         detail = self.request(f"/{key}")
         self.assertEqual([row["day"] for row in detail["history"]], self.days[4:9:2][::-1])
-        self.assertEqual(detail["result"]["rebalance_orders"], [])
+        self.assertTrue(detail["result"]["pure"])
         self.assertIsNone(detail["track"]["next_date"])
         with patch.object(signal_tracks, "EVENT_PAGE_SIZE", 2):
             feed = self.request(f"/{key}/events")

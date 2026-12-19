@@ -29,13 +29,12 @@ function signalRecordCard(record){
 }
 
 function signalSourceSummary(source, universes){
-  const {portfolio, strategies, cash, trading} = source.spec;
+  const {portfolio, strategies, trading} = source.spec;
   const rate = n => Number((n * 100).toFixed(6)) + '%';
   const fields = [
     ['股票池', universes[portfolio.universe] || portfolio.universe],
     [strategies.length === 1 ? '选股数量' : '各策略选股数量', strategies.map(s => s.count + ' 只').join(' / ')],
     ['调仓间隔', portfolio.interval + ' 个交易日'],
-    ['可用资金', '¥' + num(cash)],
     ['目标仓位', rate(portfolio.exposure)],
     ['手续费', `买 ${rate(trading.open_cost)} / 卖 ${rate(trading.close_cost)}，最低 ¥${num(trading.min_cost)}`],
     ['滑点', trading.slippage_bps + ' bps，至少 ' + trading.min_slippage_ticks + ' 个价位'],
@@ -82,12 +81,6 @@ async function signalsPage(current, id, event){
           </label>
         </div>
         <div id="sigSourceSummary"></div>
-        <details class="sig-pos-box">
-          <summary>现有持仓（选填）</summary>
-          <label>仅用于首次调仓试算，每行填写一只股票代码和股数
-            <textarea id="sigPositions" rows="3" placeholder="SH600519 100&#10;SZ000001 500"></textarea>
-          </label>
-        </details>
         <div class="row signal-submit"><button type="submit" class="primary">生成信号</button></div>
       </fieldset></form>` : '<div class="row"><p>没有已完成的回测方案，请先新建并完成一次回测。</p><a class="btn primary" href="#new">新建回测</a></div>'}
       ${data.sources.length && !data.latest ? '<p>暂无可用行情，请先到<a href="#data">数据管理</a>更新。</p>' : ''}
@@ -130,7 +123,7 @@ async function signalsPage(current, id, event){
       submit.textContent = '正在生成…';
       try {
         const record = await api(signalRecordsApi, {action:'create', run_id, case_key, start:$('sigDate').value,
-          positions:$('sigPositions').value, snapshot:data.snapshot});
+          snapshot:data.snapshot});
         if (current !== version) return;
         records = [record, ...records.filter(item => item.id !== record.id)].sort((a,b) => b.id - a.id);
         renderRecords();
@@ -216,7 +209,73 @@ async function signalsPage(current, id, event){
   dispose = () => clearInterval(timer);
 }
 
+function renderPureSignalResult(res){
+  const out = $('sigResult');
+  if (!out) return;
+  const cov = res.coverage;
+  const snapHint = res.date_snapped
+    ? `<small>由 ${esc(res.requested_date)} 对齐至最近交易日</small>`
+    : `<small>计划执行日：${esc(res.execution_date)}${res.execution_date_estimated ? '（顺延估算）' : ''}</small>`;
+  const covPct = cov.universe_count ? ((cov.valid_score_count / cov.universe_count) * 100).toFixed(1) + '%' : '—';
+  const fmtChg = v => v == null ? '—' : `<span class="${v > 0 ? 'up' : (v < 0 ? 'down' : '')}">${(v > 0 ? '+' : '') + (v * 100).toFixed(2)}%</span>`;
+  const fmtWeight = v => v == null ? '—' : (v * 100).toFixed(2) + '%';
+  const copyText = () => [
+    `Quant Seed 每日选股 (${res.signal_date} → 执行日 ${res.execution_date}${res.execution_date_estimated ? "（估算）" : ""})`,
+    ...res.targets.map(t => `#${t.rank} ${t.instrument}  参考价 ${t.reference_price.toFixed(2)}  目标权重 ${fmtWeight(t.target_weight)}  ${t.status}`),
+  ].join('\\n');
+  out.innerHTML = `
+    <section class="hero">
+      <div class="row">
+        <div>
+          <h2>${esc(res.universe_label)} · 每日选股结果</h2>
+          <p>快照 ${esc(res.snapshot)} · ${res.strategies.map(s => res.multi_strategy ? `${esc(s.name)} ${Math.round(s.weight * 100)}%` : esc(s.name)).join(' + ')}</p>
+        </div>
+        <span class="pill">执行日 ${esc(res.execution_date)}${res.execution_date_estimated ? "（估算）" : ""}</span>
+      </div>
+      <div class="metrics">
+        <div><small>信号日期</small><strong>${esc(res.signal_date)}</strong>${snapHint}</div>
+        <div><small>入选</small><strong>${res.summary.selected_count} 只</strong><small>每 ${res.interval} 个交易日调仓</small></div>
+        <div><small>目标仓位</small><strong>${(res.exposure * 100).toFixed(0)}%</strong><small>目标权重与资金无关</small></div>
+        <div><small>样本覆盖率</small><strong>${covPct}</strong><small>有效 ${cov.valid_score_count}/${cov.universe_count} · 缺价 ${cov.missing_price_count} 只</small></div>
+      </div>
+    </section>
+    <p>信号只给出入选股票和目标权重。具体买卖股数由绑定该信号记录的模拟账户按自身资金和持仓计算。</p>
+    <section>
+      <div class="row"><h2>目标仓位清单</h2><button type="button" id="sigCopyBtn">复制清单</button></div>
+      <div class="tableWrap"><table class="sig-table">
+        <thead><tr><th>排名</th><th>代码</th><th>参考价</th><th>日涨跌</th><th>目标权重</th><th>打分</th><th>状态提示</th></tr></thead>
+        <tbody>${res.targets.map(t => `<tr>
+          <td>${t.rank}</td><td><b>${esc(t.instrument)}</b></td><td>${t.reference_price.toFixed(2)}</td>
+          <td>${fmtChg(t.daily_change)}</td><td>${fmtWeight(t.target_weight)}</td><td>${Number(t.score).toFixed(4)}</td>
+          <td><small class="${t.status !== '正常' ? 'sig-note-warn' : ''}">${esc(t.status)}</small></td></tr>`).join('')}</tbody>
+      </table></div>
+    </section>
+    <details class="panel">
+      <summary><b>入选与候补（${res.candidates.length} 只）</b></summary>
+      ${res.multi_strategy ? '<p>各策略独立选股，合并权重后按权重降序、代码升序排列。加权标准分仅用于展示和候补排序。</p>' : ''}
+      <div class="tableWrap"><table class="sig-table">
+        <thead><tr><th>排名</th><th>代码</th><th>状态</th><th>打分</th><th>参考价</th><th>日涨跌</th><th>提示</th></tr></thead>
+        <tbody>${res.candidates.map(c => `<tr>
+          <td>${c.rank}</td><td><b>${esc(c.instrument)}</b></td>
+          <td>${c.selected ? '<span class="sig-badge buy">已入选</span>' : '<span class="sig-badge hold">候补</span>'}</td>
+          <td>${Number(c.score).toFixed(4)}</td><td>${c.reference_price.toFixed(2)}</td>
+          <td>${fmtChg(c.daily_change)}</td><td><small>${esc(c.status)}</small></td></tr>`).join('')}</tbody>
+      </table></div>
+    </details>`;
+  $('sigCopyBtn').onclick = async () => {
+    const btn = $('sigCopyBtn');
+    try {
+      await navigator.clipboard.writeText(copyText());
+      btn.textContent = '已复制 ✓';
+      setTimeout(() => { if (btn) btn.textContent = '复制清单'; }, 1800);
+    } catch {
+      notice('浏览器限制了剪贴板访问，请手动选中复制');
+    }
+  };
+}
+
 function renderSignalResult(res){
+  if (res.pure) return renderPureSignalResult(res);
   const assumption = '按信号日收盘价试算。次日开盘价、停牌、涨跌停和除权可能改变成交结果，买单依赖卖单成交。';
 
   function fmtMoney(v){
@@ -323,9 +382,6 @@ function renderSignalResult(res){
   </tr>`).join('');
 
   out.innerHTML = `
-    ${res.archive ? `<div class="row list"><b>已归档信号 #${res.archive.signal_id}</b>
-      <div class="tools"><a href="#paper/archives">查看档案</a>
-      <a class="btn primary" href="#paper/open/${res.archive.plan_id}">创建模拟账户</a></div></div>` : ''}
     ${unpricedHtml}
     <section class="hero">
       <div class="row">

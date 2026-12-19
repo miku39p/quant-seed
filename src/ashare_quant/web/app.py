@@ -184,17 +184,12 @@ def create_app(args):
         from ..paper import overview
         return JSONResponse(overview(active()))
 
-    @manager.lock("snapshot.lock", shared=True, wait=True)
-    def signal_follow_up(request):
-        from ..paper import follow_up
-        return JSONResponse(follow_up(active(), request.path_params["signal_id"]))
-
     def run_signals_api(body):
         from ..signals import generate_signals
         if not isinstance(body, dict):
             raise ValueError("请求体必须是 JSON 对象")
         allowed = {"universe", "signal_date", "topk", "cash", "exposure",
-                   "strategy", "params", "strategies", "positions", "snapshot", "interval", "save_as"}
+                   "strategy", "params", "strategies", "positions", "snapshot", "interval"}
         unknown = set(body) - allowed
         if unknown:
             raise ValueError(f"请求包含未支持的参数：{', '.join(sorted(unknown))}")
@@ -215,9 +210,6 @@ def create_app(args):
                 positions=body.get("positions"),
                 interval=body.get("interval"),
             )
-            if "save_as" in body:
-                from ..paper import save_plan
-                result["archive"] = save_plan(body["save_as"], result)
             return result
 
     def check_account(request):
@@ -344,11 +336,11 @@ def create_app(args):
         Route("/api/factor/corr", submit, methods=["POST"]),
         Route("/api/paper", paper_overview),
         Route("/api/paper", submit, methods=["POST"]),
-        Route("/api/paper/archives", desk.read),
-        Route("/api/paper/signals/{signal_id:int}", desk.read),
-        Route("/api/paper/signals/{signal_id:int}/returns", signal_follow_up),
-        Route("/api/paper/accounts/{account_id:int}/history", desk.read),
-        Route("/api/paper/accounts/{account_id:int}/session", desk.read),
+        Route("/api/paper/accounts/{account_id:int}/history", desk.reader(active)),
+        Route("/api/paper/accounts/{account_id:int}/session", desk.reader(active)),
+        Route("/api/paper/accounts/{account_id:int}/logs", desk.reader(active)),
+        Route("/api/paper/accounts/{account_id:int}/pending", desk.reader(active)),
+        Route("/api/paper/accounts/{account_id:int}/bindings", desk.reader(active)),
         Route("/api/signals/catalog", signals_catalog),
         Route("/api/signals/generate", submit, methods=["POST"]),
         Route("/api/signals/records", tracked_signals),

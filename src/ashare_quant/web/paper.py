@@ -12,18 +12,26 @@ from ..quality import calendar
 from . import jobs, signal_tracks
 
 
-def read(request):
-    params = request.path_params
-    if "signal_id" in params:
-        return JSONResponse(paper.archived_signal(params["signal_id"]))
-    if "account_id" in params:
-        key = params["account_id"]
-        if request.url.path.endswith("/history"):
-            return JSONResponse(paper.history(key))
-        return JSONResponse(paper.session(key, request.query_params.get("day")))
-    query = request.query_params
-    key = int(query["account_id"]) if "account_id" in query else None
-    return JSONResponse(paper.archives(int(query.get("page", "1")), key))
+def reader(active):
+    def read(request):
+        return _read(request, active)
+    return read
+
+
+def _read(request, active):
+    key = request.path_params["account_id"]
+    path = request.url.path
+    if path.endswith("/history"):
+        return JSONResponse(paper.history(key))
+    if path.endswith("/logs"):
+        query = request.query_params
+        return JSONResponse(paper.logs(key, query.get("month"), query.get("day")))
+    if path.endswith("/pending"):
+        with manager.lock("snapshot.lock", shared=True, wait=True):
+            return JSONResponse(paper.pending(active(), key))
+    if path.endswith("/bindings"):
+        return JSONResponse(paper.bindings(key))
+    return JSONResponse(paper.session(key, request.query_params.get("day")))
 
 
 def command(body, active):
@@ -32,21 +40,26 @@ def command(body, active):
     values = dict(body)
     action = values.pop("action", None)
     commands = {
-        "open": (paper.open_account, {"name", "plan_id", "start", "benchmark", "cash", "auto"}),
+        "open": (paper.open_account, {"name", "track_id", "start", "benchmark", "cash", "auto"}),
         "advance": (paper.advance, {"key", "until"}),
         "compare": (paper.compare, {"key"}),
-        "run": (paper.run_plan, {"plan_id", "day", "cash", "positions"}),
+        "bind": (paper.bind_track, {"key", "track_id"}),
         "auto": (paper.toggle, {"key", "enabled"}),
     }
     if action not in commands:
         raise ValueError("未知的模拟盘操作")
     handler, fields = commands[action]
     if values.keys() - fields - {"snapshot"} or any(
-            type(values[k]) is not int for k in values.keys() & {"key", "plan_id"}):
+            type(values[k]) is not int for k in values.keys() & {"key", "track_id"}):
         raise ValueError("模拟盘操作参数无效")
     if action == "auto":
         if values.keys() != fields:
             raise ValueError("请指定账户和自动推进状态")
+        return handler(**values)
+    if action == "bind":
+        if not fields <= values.keys():
+            raise ValueError("请指定账户和要绑定的信号记录")
+        values.pop("snapshot", None)
         return handler(**values)
     with manager.lock("snapshot.lock", shared=True, wait=True), jobs.engine_lock():
         data = active(values)
