@@ -308,7 +308,7 @@ async function paperPage(current, mode, id){
         row.cancelled ? ' · <span class="error">该信号在切换信号记录后已取消，未执行</span>' : ''}</p>
       ${table(['排名','证券','目标权重','参考价','打分','状态'], (sig.targets||[]).map(t=>[
         t.rank ?? '—', esc(t.instrument), weight(t.target_weight), money(t.reference_price ?? t.ref_close),
-        t.score == null ? '—' : Number(t.score).toFixed(4), esc(t.status || t.note || '')]), '本次信号没有入选股票')}
+        t.score == null ? '—' : Number(t.score).toFixed(2), esc(t.status || t.note || '')]), '本次信号没有入选股票')}
       <button class="subtle" data-daily="${i}">查看 ${esc(sig.signal_date)} 每日账户</button></section>`;
     $('paperSignalClose').onclick = () => box.replaceChildren();
     box.querySelector('[data-daily]').onclick = () => selectDay(i);

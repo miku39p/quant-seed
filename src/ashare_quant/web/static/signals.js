@@ -82,8 +82,8 @@ async function signalsPage(current, id, event){
             <input type="date" id="sigDate" required value="${esc(data.latest)}" min="${esc(data.first)}" max="${esc(data.latest)}">
           </label>
         </div>
-        <div class="signal-source-link"><a class="btn" id="sigSourceDetail" href="#">查看回测详情</a></div>
-        <div class="row signal-submit"><button type="submit" class="primary">生成信号</button></div>
+        <div class="row signal-submit"><button type="submit" class="primary">生成信号</button>
+          <a class="btn" id="sigSourceDetail" href="#">查看回测详情</a></div>
       </fieldset></form>` : '<div class="row"><p>没有已完成的回测方案，请先新建并完成一次回测。</p><a class="btn primary" href="#new">新建回测</a></div>'}
       ${data.sources.length && !data.latest ? '<p>暂无可用行情，请先到<a href="#data">数据管理</a>更新。</p>' : ''}
       <p id="sigError" class="error" role="alert" hidden></p>
@@ -246,11 +246,11 @@ function renderPureSignalResult(res, name){
     <section>
       <div class="row"><h2>目标仓位清单</h2><button type="button" id="sigCopyBtn">复制清单</button></div>
       <div class="tableWrap"><table class="sig-table signal-list signal-targets">
-        <colgroup><col class="c-rank"><col class="c-code"><col><col><col><col><col class="c-status"></colgroup>
+        <colgroup><col><col><col><col><col><col><col></colgroup>
         <thead><tr><th>排名</th><th>代码</th><th>参考价</th><th>日涨跌</th><th>分数</th><th>目标权重</th><th>状态</th></tr></thead>
         <tbody>${res.targets.map(t => `<tr>
           <td>${t.rank}</td><td><b>${esc(t.instrument)}</b></td><td>${t.reference_price.toFixed(2)}</td>
-          <td>${fmtChg(t.daily_change)}</td><td>${Number(t.score).toFixed(4)}</td><td>${fmtWeight(t.target_weight)}</td>
+          <td>${fmtChg(t.daily_change)}</td><td>${Number(t.score).toFixed(2)}</td><td>${fmtWeight(t.target_weight)}</td>
           <td><small class="${t.status !== '正常' ? 'sig-note-warn' : ''}">${esc(t.status)}</small></td></tr>`).join('')}</tbody>
       </table></div>
     </section>
@@ -258,11 +258,11 @@ function renderPureSignalResult(res, name){
       <summary><b>候补（${runnersUp.length} 只）</b></summary>
       ${res.multi_strategy ? '<p>各策略独立选股，合并权重后按权重降序、代码升序排列。加权标准分仅用于展示和候补排序。</p>' : ''}
       <div class="tableWrap"><table class="sig-table signal-list signal-runners">
-        <colgroup><col class="c-rank"><col class="c-code"><col><col><col><col class="c-gap"><col class="c-status"></colgroup>
-        <thead><tr><th>排名</th><th>代码</th><th>参考价</th><th>日涨跌</th><th>分数</th><th aria-hidden="true"></th><th>状态</th></tr></thead>
+        <colgroup><col><col><col><col><col><col></colgroup>
+        <thead><tr><th>排名</th><th>代码</th><th>参考价</th><th>日涨跌</th><th>分数</th><th>状态</th></tr></thead>
         <tbody>${runnersUp.map(c => `<tr>
           <td>${c.rank}</td><td><b>${esc(c.instrument)}</b></td><td>${c.reference_price.toFixed(2)}</td>
-          <td>${fmtChg(c.daily_change)}</td><td>${Number(c.score).toFixed(4)}</td><td aria-hidden="true"></td>
+          <td>${fmtChg(c.daily_change)}</td><td>${Number(c.score).toFixed(2)}</td>
           <td><small class="${c.status !== '正常' ? 'sig-note-warn' : ''}">${esc(c.status)}</small></td></tr>`).join('')}</tbody>
       </table></div>
     </details>` : ''}`;
