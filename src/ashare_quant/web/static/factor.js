@@ -2,6 +2,44 @@
 
 const CORR_MIN_SIGNALS = 2;
 const CORR_MAX_SIGNALS = 10;
+const factorSession = new Map();
+const FACTOR_SESSION_PREFIX = 'quant.factor.last.v1.';
+let pendingFactorRun = null;
+
+function readFactorSession(key) {
+  if (!factorSession.has(key)) {
+    let stored = null;
+    try {
+      stored = JSON.parse(sessionStorage.getItem(FACTOR_SESSION_PREFIX + key));
+    } catch {}
+    factorSession.set(key, stored);
+  }
+  return factorSession.get(key);
+}
+
+function saveFactorSession(key, value) {
+  factorSession.set(key, value);
+  try {
+    sessionStorage.setItem(FACTOR_SESSION_PREFIX + key, JSON.stringify(value));
+  } catch {}
+}
+
+function startFactorRun(mode, endpoint, payload) {
+  const promise = api(endpoint, payload).then(result => {
+    const entry = {payload, result};
+    saveFactorSession(mode, entry);
+    return entry;
+  }).finally(() => { pendingFactorRun = null; });
+  pendingFactorRun = {mode, payload, promise};
+  return pendingFactorRun;
+}
+
+function restoreFactorFields(form, payload, names) {
+  if (!payload) return;
+  for (const name of names) {
+    if (payload[name] != null) form.elements.namedItem(name).value = String(payload[name]);
+  }
+}
 
 function factorFmt(v, digits = 4, signed = true) {
   if (v == null || !Number.isFinite(v)) return '—';
@@ -319,7 +357,7 @@ async function factorPage(current) {
     libraryKey.onchange();
   }
 
-  function renderParams() {
+  function renderParams(values = {}) {
     const key = keySelect.value;
     const model = models[key];
     if (!model) {
@@ -327,7 +365,7 @@ async function factorPage(current) {
       hintBox.textContent = '';
       return;
     }
-    paramsBox.innerHTML = params(key, {}, model);
+    paramsBox.innerHTML = params(key, values, model);
     const formula = model.formula || model.expression;
     const parts = [model.style, model.description, formula ? `评分公式 ${formula}` : '', model.logic,
       model.direction,
@@ -335,16 +373,27 @@ async function factorPage(current) {
     hintBox.textContent = parts.join(' · ');
   }
 
+  const recent = readFactorSession('single');
+  const pending = pendingFactorRun?.mode === 'single' ? pendingFactorRun : null;
+  const savedInputs = pending?.payload ?? recent?.payload;
+  if (savedInputs && Object.hasOwn(models, savedInputs.key)) keySelect.value = savedInputs.key;
+  restoreFactorFields(form, savedInputs, ['universe', 'start', 'end', 'horizons', 'groups']);
   keySelect.onchange = () => { renderParams(); output.innerHTML = ''; };
-  renderParams();
+  renderParams(savedInputs?.key === keySelect.value ? savedInputs.params : undefined);
 
-  function showResult(result, chosenHorizon) {
-    const primary = chosenHorizon || result.horizons.find(h => h === 5 && result.results[String(h)]?.evaluated_days > 0)
+  function showResult(entry) {
+    const {result} = entry;
+    const primary = (result.horizons.includes(entry.horizon) ? entry.horizon : null)
+      || result.horizons.find(h => h === 5 && result.results[String(h)]?.evaluated_days > 0)
       || result.horizons.find(h => result.results[String(h)]?.evaluated_days > 0)
       || result.horizons[0];
     output.innerHTML = renderFactorResult(result, primary);
     output.querySelectorAll('tr[data-horizon]').forEach(row => {
-      const pick = () => showResult(result, Number(row.dataset.horizon));
+      const pick = () => {
+        entry.horizon = Number(row.dataset.horizon);
+        saveFactorSession('single', entry);
+        showResult(entry);
+      };
       row.onclick = pick;
       row.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(); } };
     });
@@ -352,18 +401,38 @@ async function factorPage(current) {
 
   const modeTabs = [...$('factorModeTabs').querySelectorAll('button')];
   const panels = {single: $('factorSingle'), corr: $('factorCorr'), library: $('factorLibrary')};
+  function selectMode(mode) {
+    modeTabs.forEach(tab => tab.setAttribute('aria-pressed', String(tab.dataset.mode === mode)));
+    for (const [name, panel] of Object.entries(panels)) panel.hidden = name !== mode;
+  }
+  const lastMode = readFactorSession('mode');
+  selectMode(Object.hasOwn(panels, lastMode) ? lastMode : 'single');
   modeTabs.forEach(tab => tab.onclick = () => {
-    modeTabs.forEach(t => t.setAttribute('aria-pressed', String(t === tab)));
-    for (const [mode, panel] of Object.entries(panels)) panel.hidden = mode !== tab.dataset.mode;
+    selectMode(tab.dataset.mode);
+    saveFactorSession('mode', tab.dataset.mode);
   });
   dispose = bindCorrelation(modeTabs, requestItem);
   form.oninput = () => { output.innerHTML = ''; };
+
+  async function finishRun(run) {
+    const controls = [...form.elements, ...modeTabs];
+    controls.forEach(control => { control.disabled = true; });
+    output.innerHTML = '<section class="empty">正在计算截面因子与未来收益，请稍候…</section>';
+    try {
+      const entry = await run.promise;
+      if (output.isConnected) showResult(entry);
+    } catch (err) {
+      if (output.isConnected) output.innerHTML = `<section class="error" role="alert">${esc(err.message)}</section>`;
+    } finally {
+      controls.forEach(control => { control.disabled = false; });
+    }
+  }
 
   form.onsubmit = async e => {
     e.preventDefault();
     const key = keySelect.value;
     const model = models[key];
-    if (!model) return;
+    if (!model || pendingFactorRun) return;
     const fd = new FormData(form);
     const payload = {
       ...requestItem(key),
@@ -375,19 +444,10 @@ async function factorPage(current) {
       params: readParams(paramsBox, model),
       snapshot: opts.snapshot,
     };
-    const controls = [...form.elements, ...modeTabs];
-    controls.forEach(c => { c.disabled = true; });
-    output.innerHTML = '<section class="empty">正在计算截面因子与未来收益，请稍候…</section>';
-    try {
-      const result = await api('factor/run', payload);
-      if (!output.isConnected) return;
-      showResult(result);
-    } catch (err) {
-      output.innerHTML = `<section class="error" role="alert">${esc(err.message)}</section>`;
-    } finally {
-      controls.forEach(c => { c.disabled = false; });
-    }
+    await finishRun(startFactorRun('single', 'factor/run', payload));
   };
+  if (pending) finishRun(pending);
+  else if (recent?.result) showResult(recent);
 }
 
 function corrChoice(key, item) {
@@ -456,6 +516,12 @@ function bindCorrelation(modeTabs, requestItem) {
   const search = $('corrSearch'), selected = $('corrSelected'), run = $('corrRun');
   const listeners = new AbortController();
   const checkedBoxes = () => boxes.filter(box => box.checked);
+  const recent = readFactorSession('corr');
+  const pending = pendingFactorRun?.mode === 'corr' ? pendingFactorRun : null;
+  const savedInputs = pending?.payload ?? recent?.payload;
+  restoreFactorFields(form, savedInputs, ['universe', 'threshold', 'start', 'end']);
+  const savedKeys = new Set(savedInputs?.items.map(item => item.key));
+  for (const box of boxes) box.checked = savedKeys.has(box.dataset.key);
 
   picker.ontoggle = () => {
     if (picker.open) search.focus({preventScroll: true});
@@ -521,34 +587,49 @@ function bindCorrelation(modeTabs, requestItem) {
   filterChoices();
   updateSelection();
 
-  function show(result, kind) {
+  function show(entry) {
+    const {result} = entry;
+    const kind = entry.kind === 'pearson' ? 'pearson' : 'rank';
     output.innerHTML = renderCorrelation(result, kind);
-    output.querySelectorAll('#corrKind button').forEach(btn => btn.onclick = () => show(result, btn.dataset.kind));
+    output.querySelectorAll('#corrKind button').forEach(button => button.onclick = () => {
+      entry.kind = button.dataset.kind;
+      saveFactorSession('corr', entry);
+      show(entry);
+    });
   }
+
+  async function finishRun(pendingRun) {
+    const controls = [...form.elements, ...modeTabs];
+    controls.forEach(control => { control.disabled = true; });
+    output.innerHTML = '<section class="empty">正在计算截面相关性，请稍候…</section>';
+    try {
+      const entry = await pendingRun.promise;
+      if (output.isConnected) show(entry);
+    } catch (err) {
+      if (output.isConnected) output.innerHTML = `<section class="error" role="alert">${esc(err.message)}</section>`;
+    } finally {
+      if (form.isConnected) {
+        controls.forEach(control => { control.disabled = false; });
+        updateSelection();
+      }
+    }
+  }
+
   form.onsubmit = async e => {
     e.preventDefault();
     const items = checkedBoxes().map(box => requestItem(box.dataset.key));
-    if (items.length < CORR_MIN_SIGNALS || items.length > CORR_MAX_SIGNALS) return;
+    if (pendingFactorRun || items.length < CORR_MIN_SIGNALS || items.length > CORR_MAX_SIGNALS) return;
     picker.open = false;
     const fd = new FormData(form);
-    const controls = [...form.elements, ...modeTabs];
-    controls.forEach(c => { c.disabled = true; });
-    output.innerHTML = '<section class="empty">正在计算截面相关性，请稍候…</section>';
-    try {
-      const result = await api('factor/corr', {
-        items, universe: fd.get('universe'), start: fd.get('start'), end: fd.get('end'),
-        threshold: Number(fd.get('threshold')), snapshot: opts.snapshot,
-      });
-      if (output.isConnected) show(result, 'rank');
-    } catch (err) {
-      output.innerHTML = `<section class="error" role="alert">${esc(err.message)}</section>`;
-    } finally {
-      controls.forEach(c => { c.disabled = false; });
-      updateSelection();
-    }
+    await finishRun(startFactorRun('corr', 'factor/corr', {
+      items, universe: fd.get('universe'), start: fd.get('start'), end: fd.get('end'),
+      threshold: Number(fd.get('threshold')), snapshot: opts.snapshot,
+    }));
   };
   form.oninput = event => {
     if (event.target.name) output.innerHTML = '';
   };
+  if (pending) finishRun(pending);
+  else if (recent?.result) show(recent);
   return () => listeners.abort();
 }
