@@ -95,10 +95,7 @@ def _case_source(root, config, manifest, key):
     cash = config["cash"]
     if type(cash) not in (int, float) or not math.isfinite(cash) or cash <= 0:
         raise ValueError("回测初始资金无效")
-    # Older archives predate optional trading controls. Use their documented defaults,
-    # independently of current runtime trading settings.
-    trading = {name: _trading_value(name, config.get(name, default), f"回测档案 {name}")
-               for name, default in TRADING_DEFAULTS.items()}
+    trading = {name: _trading_value(name, config[name], f"回测档案 {name}") for name in TRADING_DEFAULTS}
     return dict(run_id=config["run_id"], case_key=key,
                 spec=dict(portfolio=case["portfolio"], strategies=case["strategies"], cash=cash, trading=trading))
 

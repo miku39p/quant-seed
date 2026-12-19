@@ -169,7 +169,7 @@ async function paperPage(current, mode, id){
     <section><div class="row"><h2>待执行买卖清单</h2>${plan.has_pending?`<span class="pill">${esc(plan.signal_date)} 信号 · ${esc(plan.execution_date||'待日历更新')} 开盘</span>`:''}</div>
       ${plan.has_pending ? `<p>按账户当前现金 ${amount(plan.account_state.cash)} 和持仓，以信号日收盘价估算；实际成交以执行日开盘为准，先卖后买。</p>
       <h3 class="title">信号目标</h3>${table(['证券','目标权重','参考价','状态'], plan.targets.map(t=>[
-        esc(t.instrument), weight(t.target_weight), money(t.reference_price ?? t.ref_close), esc(t.status||'')]),'本次信号没有入选股票')}
+        esc(t.instrument), weight(t.target_weight), money(t.reference_price), esc(t.status)]),'本次信号没有入选股票')}
       <h3 class="title">建议买卖（先卖后买）</h3>${table(['操作','证券','当前股数','预计股数','变动','估算价','预估金额','预估费用','说明'], plan.orders.map(o=>[
         esc(o.action), esc(o.instrument), num(o.current_shares), num(o.target_shares),
         (o.delta_shares>0?'+':'')+num(o.delta_shares), o.estimated_price==null?'—':money(o.estimated_price),
@@ -307,8 +307,8 @@ async function paperPage(current, mode, id){
         sig.strategies?.length ? ' · ' + sig.strategies.map(m=>`${esc(m.name)} ${m.count} 只`).join(' ＋ ') : ''}${
         row.cancelled ? ' · <span class="error">该信号在切换信号记录后已取消，未执行</span>' : ''}</p>
       ${table(['排名','证券','目标权重','参考价','打分','状态'], (sig.targets||[]).map(t=>[
-        t.rank ?? '—', esc(t.instrument), weight(t.target_weight), money(t.reference_price ?? t.ref_close),
-        t.score == null ? '—' : Number(t.score).toFixed(2), esc(t.status || t.note || '')]), '本次信号没有入选股票')}
+        t.rank ?? '—', esc(t.instrument), weight(t.target_weight), money(t.reference_price),
+        t.score == null ? '—' : Number(t.score).toFixed(2), esc(t.status)]), '本次信号没有入选股票')}
       <button class="subtle" data-daily="${i}">查看 ${esc(sig.signal_date)} 每日账户</button></section>`;
     $('paperSignalClose').onclick = () => box.replaceChildren();
     box.querySelector('[data-daily]').onclick = () => selectDay(i);

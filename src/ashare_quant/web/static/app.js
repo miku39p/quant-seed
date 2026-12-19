@@ -1175,9 +1175,7 @@ function analysisTabs(c){
 
 async function detail(c){
   const current=version;
-  const wholeShares=c.metrics.corporate_actions!=null;
-  const shareNote=wholeShares?'委托股数按板块规则取整，成交和持仓均为整数股。费用四舍五入到分。':
-    '此历史回测显示取整前的委托数量，按复权因子换算的股数可能有小数。';
+  const shareNote='委托股数按板块规则取整，成交和持仓均为整数股。费用四舍五入到分。';
   page.innerHTML=hero(c)+chart(periodPicker(c))+`<div id="accountTabs" role="group" aria-label="账户分析">
     <button data-view="daily" aria-pressed="true">每日账户</button>
     <button data-view="analysis" aria-pressed="false">个股盈亏</button>
@@ -1185,7 +1183,7 @@ async function detail(c){
     <section id="attribution" hidden></section>
     <section id="analysis" hidden></section><section class="daily" id="daily">
     <div class="row"><h2>每日账户</h2><a href="#data/${c.id}">核对本次回测</a><button class="subtle" data-copy="${c.run.id}">复用本次参数</button></div>
-    ${wholeShares?`<p>分红和送转按复权因子推算，未核对公告，可能影响收益。共推算 ${num(c.metrics.corporate_actions)} 次，含零碎股折现的现金合计 ${money(c.metrics.corporate_action_cash)} 元。</p>`:''}
+    <p>分红和送转按复权因子推算，未核对公告，可能影响收益。共推算 ${num(c.metrics.corporate_actions)} 次，含零碎股折现的现金合计 ${money(c.metrics.corporate_action_cash)} 元。</p>
     <div id="accountDay">正在读取交易日…</div>
     <div id="positions"></div><div id="orders"></div>
     <details class="accountHelp"><summary>股数、成本和成交价怎么算？</summary>

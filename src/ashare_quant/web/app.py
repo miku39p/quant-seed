@@ -159,58 +159,9 @@ def create_app(args):
             )
 
     @manager.lock("snapshot.lock", shared=True, wait=True)
-    def signals_catalog(request):
-        from ..signals import MAX_SIGNAL_STRATEGIES, resolve_dates
-        data = active()
-        date_info = {"calendar_first": None, "calendar_last": None, "signal_date": None,
-                     "execution_date": None, "execution_date_estimated": False}
-        if (data / "calendars/day.txt").is_file():
-            resolved = resolve_dates(data)
-            date_info = {k: resolved[k] for k in date_info}
-        return JSONResponse(dict(
-            **catalog(),
-            universes=UNIVERSES,
-            snapshot=data.resolve().name,
-            **date_info,
-            default_cash=100_000,
-            default_topk=10,
-            default_universe="csi300",
-            max_strategies=MAX_SIGNAL_STRATEGIES,
-            trading=trading_options({}),
-        ))
-
-    @manager.lock("snapshot.lock", shared=True, wait=True)
     def paper_overview(request):
         from ..paper import overview
         return JSONResponse(overview(active()))
-
-    def run_signals_api(body):
-        from ..signals import generate_signals
-        if not isinstance(body, dict):
-            raise ValueError("请求体必须是 JSON 对象")
-        allowed = {"universe", "signal_date", "topk", "cash", "exposure",
-                   "strategy", "params", "strategies", "positions", "snapshot", "interval"}
-        unknown = set(body) - allowed
-        if unknown:
-            raise ValueError(f"请求包含未支持的参数：{', '.join(sorted(unknown))}")
-        if any(body[key] is None for key in body.keys() - {"signal_date", "positions"}):
-            raise ValueError("请填写有效的信号参数")
-        with manager.lock("snapshot.lock", shared=True, wait=True), jobs.engine_lock():
-            data = active(dict(body))
-            result = generate_signals(
-                data,
-                universe=body.get("universe", "csi300"),
-                requested_date=body.get("signal_date"),
-                topk=body.get("topk", 10),
-                cash=body.get("cash", 100_000),
-                exposure=body.get("exposure", 1.0),
-                strategy=body.get("strategy"),
-                params=body.get("params"),
-                strategy_specs=body.get("strategies"),
-                positions=body.get("positions"),
-                interval=body.get("interval"),
-            )
-            return result
 
     def check_account(request):
         from ..cleanup import archive_lock
@@ -248,8 +199,6 @@ def create_app(args):
             return JSONResponse(await run_in_threadpool(run_corr, body))
         if request.url.path == "/api/paper":
             return JSONResponse(await run_in_threadpool(desk.command, body, active))
-        if request.url.path == "/api/signals/generate":
-            return JSONResponse(await run_in_threadpool(run_signals_api, body))
         if request.url.path == "/api/signals/records":
             return JSONResponse(await run_in_threadpool(signal_tracks.command, body, active))
         if "key" in request.path_params:
@@ -340,8 +289,6 @@ def create_app(args):
         Route("/api/paper/accounts/{account_id:int}/history", desk.reader(active)),
         Route("/api/paper/accounts/{account_id:int}/session", desk.reader(active)),
         Route("/api/paper/accounts/{account_id:int}/pending", desk.reader(active)),
-        Route("/api/signals/catalog", signals_catalog),
-        Route("/api/signals/generate", submit, methods=["POST"]),
         Route("/api/signals/records", tracked_signals),
         Route("/api/signals/records", submit, methods=["POST"]),
         Route("/api/signals/records/{key:int}", tracked_signals),

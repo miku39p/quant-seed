@@ -268,14 +268,10 @@ def render_case(out, key, config, metrics, *, view=None):
     slip = (f"单边滑点 {costs['slippage_bps']:g} 个基点，按每股 {costs['tick_cny']:.2f} 元取整，"
             f"最少 {costs['min_slippage_ticks']} 档，受价格上下限约束。" if costs["slippage_bps"] else "滑点关闭。")
     quality = (f"期末仍有 {stale_end} 只持仓缺收盘价，期末资产和回撤可能失真。" if stale_end else "")
-    if "corporate_actions" in metrics:
-        share_note = "委托股数为按板块规则取整后的申报数量，股数均为整数。费用四舍五入到分。"
-        action_note = (f"分红和送转按复权因子推算，未核对公告，可能影响收益。"
-                       f"共推算 {metrics['corporate_actions']} 次，含零碎股折现的现金合计 "
-                       f"{metrics['corporate_action_cash']:,.2f} 元。")
-    else:
-        share_note = "此历史回测显示取整前的委托数量，按复权因子换算的股数可能有小数。"
-        action_note = "此历史回测使用调整价格，未单独处理公司行动。"
+    share_note = "委托股数为按板块规则取整后的申报数量，股数均为整数。费用四舍五入到分。"
+    action_note = (f"分红和送转按复权因子推算，未核对公告，可能影响收益。"
+                   f"共推算 {metrics['corporate_actions']} 次，含零碎股折现的现金合计 "
+                   f"{metrics['corporate_action_cash']:,.2f} 元。")
     body = f"""{performance_view(key, UNIVERSES[portfolio["universe"]], metrics, code)}
 {curves_view({key: out}, code, view)}
 {months_view({key: monthly}, code)}
