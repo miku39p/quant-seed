@@ -147,14 +147,32 @@ async function paperPage(current, mode, id){
       <p>只记录有操作的日期：开户、调仓成交或跳过、分红送转、切换信号记录。</p>
       <div class="log-calendar" id="logCalendar"></div><div id="logDetail" class="list"></div>
     </section>
-    <section><div class="row"><h2>净值与回测偏差</h2><button id="paperCompare" ${curve.length>1 && !account.switched && curve[0].signal_date?'':'disabled'}>同区间重跑回测</button></div>
+    <section><div class="chart-title"><h2>收益走势</h2><div class="tools"><button id="paperCompare" ${curve.length>1 && !account.switched && curve[0].signal_date?'':'disabled'}>同区间重跑回测</button>
+      <div id="tabs"><button data-mode="nav" aria-pressed="true">累计收益</button><button data-mode="dd" aria-pressed="false">回撤</button></div></div></div>
+      <div class="benchmarkBar">
+        <label>对比基准<select id="benchmark">${choices(desk.benchmarks, account.benchmark)}</select></label>
+        <div id="relative" aria-live="polite"></div>
+        <p id="benchmarkError" class="error" role="alert" hidden></p>
+      </div>
       <p>${account.switched ? '账户切换过信号记录，无法与单一策略的回测对照。' : !curve[0].signal_date ? '账户开始日不是所绑定信号记录的信号日，无法与回测对照。' :
-        '以开始日期为 1。对照使用相同信号记录的策略、初始资金和交易费用，按当前快照重新计算。'}</p>
-      <div id="paperPlot"></div><div id="paperGap"></div></section>
-    <section><div class="row"><h2>每日账本</h2><div class="tools"><button id="paperPrev">上一日</button>
-      <select id="paperDay" aria-label="账本日期">${curve.map(c=>option(c.day,c.day,account.day)).join('')}</select>
-      <button id="paperNext">下一日</button></div></div><div id="paperBook"></div></section>
-    <details class="panel"><summary>每日净值与信号 · ${curve.length-1} 个交易日</summary><div id="paperDays"></div></details>`;
+        '以开始日期为 1。对照使用相同信号记录的策略、初始资金和交易费用，按当前快照重新计算。'} 橙色圆点表示当日收盘产生了信号，点击查看信号详情。</p>
+      <p id="fallback">正在读取曲线…</p><div id="live" hidden><div id="legend"></div>
+      <svg id="graph" role="img" aria-label="累计收益曲线"></svg><input type="range" min="-1" step="1" id="timeline" aria-label="选择期初或交易日">
+      <div class="row"><span id="stamp"></span><small>拖动查看 · 虚线为基准 · 圆点为信号</small></div></div>
+      <div id="paperSignal" class="list"></div>
+      <div id="paperGap"></div></section>
+    <section class="daily" id="daily">
+    <div class="row"><h2>每日账户</h2><small>快照 <span id="paperSnapshot"></span></small></div>
+    <div id="accountDay"><div class="dayNav">
+    <button id="prevDay" aria-label="上一交易日">上一日</button>
+    <button class="dayChoice" id="date" aria-haspopup="dialog" aria-label="打开交易日历">
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+        <rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 2v6M17 2v6M3 10h18"/></svg>
+      <span id="dayLabel"></span></button>
+    <button id="nextDay" aria-label="下一交易日">下一日</button></div>
+    <div id="balance"></div></div>
+    <div id="positions"></div><div id="orders"></div>
+    </section>`;
 
   const bindForm = $('paperBind');
   if(bindForm) bindForm.onsubmit = e => {
@@ -223,29 +241,63 @@ async function paperPage(current, mode, id){
   $('logNext').onclick = () => { month = shift(month,1); selectedDay = null; showMonth(); };
   showMonth();
 
-  function plot(comparison){
-    const lines=[['模拟盘','#0c6855',curve.map(c=>c.nav)],[benchmark,'#6475c4',curve.map(c=>c.benchmark_nav)]];
-    if(comparison)lines.push(['同区间回测','#c27220',[1,...comparison.points.map(p=>p.nav)]]);
-    const all=lines.flatMap(l=>l[2]), low=Math.min(...all), high=Math.max(...all);
-    const pad=Math.max((high-low)*0.1,0.002), min=low-pad, max=high+pad;
-    const x=i=>64+802*i/Math.max(1,curve.length-1), y=n=>12+200*(max-n)/(max-min);
-    const grid=Array.from({length:5},(_,i)=>{
-      const v=min+i*(max-min)/4;
-      return `<line x1="64" x2="866" y1="${y(v)}" y2="${y(v)}" stroke="#e0e9e5"/>
-       <text x="52" y="${y(v)+5}" text-anchor="end">${v.toFixed(3)}</text>`;
-    }).join('');
-    $('paperPlot').innerHTML=curve.length===1?'<p class="empty">账户已开立，下一交易日完成结算后显示净值。</p>':
-      `<div class="tools list">${lines.map(([label,color])=>`<span style="color:${color}">● ${label}</span>`).join('')}</div>
-       <div class="scroll"><svg class="paper-chart" viewBox="0 0 880 245" role="img" aria-label="模拟盘和基准净值曲线">
-       ${grid}${lines.map(([,color,values],i)=>`<polyline fill="none" stroke="${color}" stroke-width="2.5"
-       ${i===2?'stroke-dasharray="6 6"':''} points="${values.map((v,n)=>`${x(n)},${y(v)}`).join(' ')}"/>`).join('')}
-       <text x="64" y="238">${esc(account.start)}</text><text x="866" text-anchor="end" y="238">${esc(account.day)}</text></svg></div>`;
-    $('paperDays').innerHTML=table(['日期','阶段','总资产','日收益','净值','基准净值','回撤','回测偏差','信号日'],
-      curve.map((r,i)=>[`<button class="subtle" data-book="${i}">${esc(r.day)}</button>`,!i?'初始':r.replay?'回放':'跟踪',
-        money(r.equity),pct(r.daily),money(r.nav,4),money(r.benchmark_nav,4),pct(r.drawdown),
-        comparison&&i?pct(comparison.points[i-1].gap):'—',esc(r.signal_date||'—')]).reverse(),'');
+  const dates = curve.map(c=>c.day);
+  const signalDays = curve.map((c,i)=>c.signal?i:-1).filter(i=>i>=0);
+  let comparison = null, benchCode = account.benchmark, benchNav = curve.map(c=>c.benchmark_nav);
+  let removeChart = null, cursor = null, dayIndex = curve.length-1, bookRequest = 0;
+  const previousDispose = dispose;
+  dispose = () => { previousDispose?.(); removeChart?.(); };
+
+  function drawChart(){
+    const keep = cursor ?? $('timeline')?.value ?? null;
+    removeChart?.();
+    $('legend').replaceChildren();
+    const lines = [{name:'模拟账户', nav:curve.map(c=>c.nav)}, {name:benchmarkName(benchCode), benchmark:true, nav:benchNav}];
+    if(comparison) lines.push({name:'同区间回测', nav:[1, ...comparison.points.map(p=>p.nav)]});
+    for(const l of lines){ let high = 1; l.dd = l.nav.map(v=>v/(high=Math.max(high,v))-1); }
+    const benchReturn = benchNav.at(-1) - 1, pp = (curve.at(-1).nav - benchNav.at(-1)) * 100;
+    $('relative').innerHTML = `<div><small>区间基准收益</small>${colored(benchReturn)}</div>
+      <div><small>超额收益（百分点）</small><strong class="${pp>0?'up':'down'}">${pp>0?'+':''}${money(pp)}</strong></div>`;
+    removeChart = mountChart({dates, lines, signals:signalDays, onSignal:showSignal});
+    if(keep !== null){ $('timeline').value = keep; $('timeline').dispatchEvent(new Event('input')); }
+    cursor = $('timeline').value;
   }
-  plot();
+
+  function showSignal(i){
+    const row = curve[i], sig = row.signal;
+    if(!sig) return;
+    const box = $('paperSignal');
+    box.innerHTML = `<section class="panel"><div class="row"><h3>信号详情 · ${esc(sig.signal_date)}</h3><button class="subtle" id="paperSignalClose">收起</button></div>
+      <p>${esc(sig.track_name || '')} · 计划执行日 ${esc(sig.execution_date || '待日历更新')}${sig.execution_date_estimated?'（估算）':''}${
+        sig.strategies?.length ? ' · ' + sig.strategies.map(m=>`${esc(m.name)} ${m.count} 只`).join(' ＋ ') : ''}${
+        row.cancelled ? ' · <span class="error">该信号在切换信号记录后已取消，未执行</span>' : ''}</p>
+      ${table(['排名','证券','目标权重','参考价','打分','状态'], (sig.targets||[]).map(t=>[
+        t.rank ?? '—', esc(t.instrument), weight(t.target_weight), money(t.reference_price ?? t.ref_close),
+        t.score == null ? '—' : Number(t.score).toFixed(4), esc(t.status || t.note || '')]), '本次信号没有入选股票')}
+      <button class="subtle" data-daily="${i}">查看 ${esc(sig.signal_date)} 每日账户</button></section>`;
+    $('paperSignalClose').onclick = () => box.replaceChildren();
+    box.querySelector('[data-daily]').onclick = () => selectDay(i);
+    box.scrollIntoView({block:'nearest'});
+  }
+
+  drawChart();
+  $('benchmark').onchange = async e => {
+    const select = e.target, next = select.value, error = $('benchmarkError');
+    error.hidden = true;
+    select.disabled = true;
+    try{
+      const result = next === account.benchmark ? null : await api(base + 'history?benchmark=' + encodeURIComponent(next));
+      if(!live()) return;
+      benchNav = result ? result.curve.map(c=>c.benchmark_nav) : curve.map(c=>c.benchmark_nav);
+      benchCode = next;
+      drawChart();
+    }catch(err){
+      if(!live()) return;
+      error.hidden = false;
+      error.textContent = err.message + ' 已保留原基准。';
+      select.value = benchCode;
+    }finally{ select.disabled = false; }
+  };
   $('paperRefresh').onclick=()=>navigate();
   $('paperAuto').onchange=e=>{
     const input=e.target, enabled=input.checked;
@@ -261,7 +313,8 @@ async function paperPage(current, mode, id){
       const r=await send('compare',{key});
       if(!live())return;
       if(r.end!==account.day) return navigate();
-      plot(r);
+      comparison=r;
+      drawChart();
       box.innerHTML=`<div class="paper-calendar">${metric('回测收益',pct(r.net_return))}
         ${metric('累计收益差',money(r.gap*100,4)+' 个百分点')}
         ${metric('最大绝对偏差',money(Math.abs(r.worst.gap)*100,4)+' 个百分点',r.first_difference?esc(r.worst.day):'')}
@@ -294,32 +347,61 @@ async function paperPage(current, mode, id){
   $('paperStep').onclick=()=>sync(true);
   $('paperSync').onclick=()=>sync(false);
 
-  let request=0;
+  const resultText = o => (o.status==='reduced'?'部分成交 · ':o.status==='unfilled'?'未成交 · ':'')+esc(reason[o.reason]||o.reason);
   async function book(i){
-    const row=curve[i], seq=++request;
-    $('paperDay').selectedIndex=i;
-    $('paperPrev').disabled=i===0;
-    $('paperNext').disabled=i===curve.length-1;
-    $('paperBook').textContent='正在读取…';
-    const s=await api(base+'session?day='+row.day);
-    if(!live()||seq!==request)return;
-    const b=s.book;
-    $('paperBook').innerHTML=`<div class="row list"><p>快照 ${esc(row.snapshot)} · 资产 ${amount(row.equity)} · 现金 ${amount(row.cash)} · 当日费用 ${amount(row.fee)}</p>
-      <span>${s.signal?(s.cancelled?'已取消信号 ':'信号日 ')+esc(s.signal.signal_date):''}</span></div>
-      <h3 class="title">收盘持仓</h3>${table(['证券','股数','估值价','市值','仓位','状态'],
-        Object.entries(b.positions).map(([code,p])=>[esc(code),num(p.shares),money(p.price),money(p.value),pct(p.value/b.equity),p.stale?'沿用上次估值':'收盘价']),'空仓')}
-      <h3 class="title">开盘委托与成交</h3>${table(['证券','方向','委托股数','成交股数','成交价','成交额','费用','结果'],
-        b.orders.map(o=>[esc(o.instrument),o.side==='BUY'?'买入':'卖出',num(o.requested_shares),num(o.filled_shares),
-        money(o.price_cny),money(o.value),money(o.cost),(o.status==='reduced'?'部分成交 · ':o.status==='unfilled'?'未成交 · ':'')+esc(reason[o.reason]||o.reason)]),'当日无委托')}
-      ${b.actions.length?`<h3 class="title">推算的公司行动</h3>${table(['证券','原持股','现持股','分红','零股折现'],
-        b.actions.map(a=>[esc(a.instrument),num(a.shares_before),num(a.shares_after),money(a.dividend_cash),money(a.lieu_cash)]),'')}`:''}`;
+    const row = curve[i], seq = ++bookRequest;
+    $('paperSnapshot').textContent = row.snapshot;
+    $('positions').innerHTML = '<p>正在读取…</p>';
+    $('orders').innerHTML = '';
+    const s = await api(base+'session?day='+row.day);
+    if(!live()||seq!==bookRequest) return;
+    const b = s.book, held = Object.entries(b.positions);
+    const value = held.reduce((sum,[,p])=>sum+p.value, 0);
+    $('balance').innerHTML = [['总资产',b.equity],['持仓市值',value],['现金',b.cash]]
+      .map(([label,v])=>`<div><small>${label}（元）</small><b>${money(v)}</b></div>`).join('');
+    $('positions').innerHTML = `<div class="row"><h3>收盘持仓 <span class="pill">${held.length} 只</span></h3>
+      <button class="subtle" id="jumpOrders">交易记录 ${b.orders.length} 笔 ↓</button></div>
+      <div class="records">${held.length ? table(['证券','股数','估值价','市值','占比'], held.map(([code,p])=>[
+        esc(code)+(p.stale?'<small> 沿用上次估值</small>':''), num(p.shares), money(p.price), money(p.value), weight(p.value/b.equity)]),'')
+        : '<div class="empty">当日收盘空仓</div>'}</div>`;
+    $('jumpOrders').onclick = () => $('orders').scrollIntoView({block:'start'});
+    $('orders').innerHTML = `<div class="row"><h3>交易记录 <span class="pill">${b.orders.length} 笔</span></h3>${
+      s.signal ? `<small>${s.cancelled?'已取消信号 ':'收盘产生信号 '}${esc(s.signal.signal_date)}</small>` : ''}</div><small>${esc(row.day)}</small>
+      <div class="records">${b.orders.length ? table(['证券','方向','委托股数','成交股数','成交价','成交金额','费用','执行结果'],
+        b.orders.map(o=>[esc(o.instrument), o.side==='BUY'?'<b class="up">买入</b>':'<b class="down">卖出</b>',
+        num(o.requested_shares), num(o.filled_shares), money(o.price_cny), money(o.value), money(o.cost),
+        `<span class="${o.status==='unfilled'?'error':''}">${resultText(o)}</span>`]),'') : '<div class="empty">当日没有委托</div>'}
+      ${b.actions.length ? `<h3 class="title">推算的分红送转</h3>${table(['证券','原持股','现持股','分红','零股折现'],
+        b.actions.map(a=>[esc(a.instrument),num(a.shares_before),num(a.shares_after),money(a.dividend_cash),money(a.lieu_cash)]),'')}` : ''}</div>`;
   }
-  $('paperDay').onchange=e=>book(e.target.selectedIndex);
-  $('paperPrev').onclick=()=>book($('paperDay').selectedIndex-1);
-  $('paperNext').onclick=()=>book($('paperDay').selectedIndex+1);
-  $('paperDays').onclick=e=>{
-    const btn=e.target.closest('[data-book]');
-    if(btn){book(Number(btn.dataset.book));$('paperDay').scrollIntoView({block:'center'});}
+
+  function selectDay(i, moveChart=true){
+    if(i < 0 || i >= curve.length) return;
+    dayIndex = i;
+    const label = dates[i];
+    $('date').setAttribute('aria-label', label+'，打开交易日历');
+    $('dayLabel').textContent = label;
+    $('prevDay').disabled = i === 0;
+    $('nextDay').disabled = i === curve.length-1;
+    if(moveChart && $('timeline')){
+      $('timeline').value = i;
+      $('timeline').dispatchEvent(new Event('input'));
+    }
+    book(i).catch(err=>{ if(live()) notice(err.message); });
+  }
+  $('date').onclick = () => showCalendar(dates, curve.map(c=>({positions:0, orders:0})), dayIndex, selectDay,
+    '灰色日期不可选');
+  $('prevDay').onclick = () => selectDay(dayIndex-1);
+  $('nextDay').onclick = () => selectDay(dayIndex+1);
+  $('timeline').onchange = () => selectDay(Math.max(0, +$('timeline').value), false);
+  $('graph').onpointerup = e => {
+    if(e.target.closest?.('[data-signal]')) return;
+    selectDay(Math.max(0, +$('timeline').value), false);
   };
-  await book(curve.length-1);
+  $('logCalendar').addEventListener('click', e => {
+    const btn = e.target.closest('[data-day]');
+    const i = btn ? dates.indexOf(btn.dataset.day) : -1;
+    if(i >= 0) selectDay(i);
+  });
+  selectDay(curve.length-1);
 }

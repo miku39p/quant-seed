@@ -667,3 +667,4 @@ a.runDates{min-height:32px;color:var(--green)}
 .log-calendar button.log-day{cursor:pointer;background:#eef6f2;border-color:#cfe3da;color:#0c6855;text-align:left;font:inherit}
 .log-calendar button.log-day small{font-size:11px;line-height:1.3;overflow-wrap:anywhere}
 .log-calendar button.log-day.selected{border-color:#0c6855;box-shadow:0 0 0 1px #0c6855 inset}
+.signalDot{cursor:pointer}.signalDot:hover{stroke:#0c6855}

@@ -81,7 +81,15 @@ function mountChart(data, prefix='') {
       const pts = x(-1)+','+y(0)+' '+line[mode].map((v,i) => x(i).toFixed(2)+','+y(v).toFixed(2)).join(' ');
       html += '<polyline points="'+pts+'" fill="none" stroke="'+line.color+'" stroke-width="2" stroke-linejoin="round"'+(line.benchmark?' stroke-dasharray="5 3"':'')+'/>';
     }
-    svg.innerHTML = html+'<g id="'+prefix+'marks"></g>';
+    let signals = '';
+    if (data.signals && mode === 'nav') {
+      const account = lines[0];
+      for (const i of data.signals) {
+        if (i < 0 || i > last || !account.box.checked) continue;
+        signals += '<circle class="signalDot" data-signal="'+i+'" cx="'+x(i)+'" cy="'+y(account.nav[i])+'" r="5.5" fill="#f2a33a" stroke="white" stroke-width="1.8"><title>'+data.dates[i]+' 信号，点击查看详情</title></circle>';
+      }
+    }
+    svg.innerHTML = html+'<g id="'+prefix+'signals">'+signals+'</g><g id="'+prefix+'marks"></g>';
     point(+range.value);
   }
   function inspect(e) {
@@ -90,7 +98,15 @@ function mountChart(data, prefix='') {
   }
   const events = new AbortController();
   const options = {signal:events.signal};
-  svg.addEventListener('pointerdown',inspect,options);
+  svg.addEventListener('pointerdown',e => {
+    const dot = e.target.closest?.('[data-signal]');
+    if (dot && data.onSignal) {
+      point(+dot.dataset.signal);
+      data.onSignal(+dot.dataset.signal);
+      return;
+    }
+    inspect(e);
+  },options);
   svg.addEventListener('pointermove',e => { if(e.pointerType==='mouse'||e.buttons) inspect(e); },options);
   range.addEventListener('input',()=>point(+range.value),options);
   for (const button of $('tabs')?.querySelectorAll('button') || []) button.onclick = () => {

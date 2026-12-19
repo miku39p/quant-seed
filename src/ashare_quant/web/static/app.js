@@ -996,7 +996,7 @@ function accountTable(name,rows,all){
   return table(headings,cells,true);
 }
 
-function showCalendar(dates,account,index,selectDay){
+function showCalendar(dates,account,index,selectDay,tip='带点的日期有委托，灰色日期不可选'){
   const dialog=$('calendar'), lookup=new Map(dates.map((d,i)=>[d,i]));
   const pad=n=>String(n).padStart(2,'0');
   const monthNumber=d=>Number(d.slice(0,4))*12+Number(d.slice(5,7))-1;
@@ -1011,7 +1011,7 @@ function showCalendar(dates,account,index,selectDay){
     </div>
     <div class="week">${[...'一二三四五六日'].map(d=>'<span>'+d+'</span>').join('')}</div>
     <div class="monthDays"></div>
-    <p class="calTip">带点的日期有委托，灰色日期不可选</p>
+    <p class="calTip">${tip}</p>
     <div class="row"><button class="subtle" data-day="0">首个交易日</button>
       <button class="subtle" data-day="${dates.length-1}">最后交易日</button></div>`;
   function draw(){

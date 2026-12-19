@@ -22,7 +22,11 @@ def _read(request, active):
     key = request.path_params["account_id"]
     path = request.url.path
     if path.endswith("/history"):
-        return JSONResponse(paper.history(key))
+        code = request.query_params.get("benchmark")
+        if code is None:
+            return JSONResponse(paper.history(key))
+        with manager.lock("snapshot.lock", shared=True, wait=True):
+            return JSONResponse(paper.history(key, active(), code))
     if path.endswith("/pending"):
         with manager.lock("snapshot.lock", shared=True, wait=True):
             return JSONResponse(paper.pending(active(), key))

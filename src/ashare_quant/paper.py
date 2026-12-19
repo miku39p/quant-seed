@@ -422,7 +422,21 @@ def session(key, day=None):
         return row
 
 
-def history(key):
+def _benchmark_curve(data, code, wanted):
+    """Benchmark NAV starting at 1 on the account start close, like the stored account benchmark."""
+    from .paper_engine import benchmark_prices
+
+    days = calendar(data)
+    benchmark_code(code)
+    index = [days.index(d) if d in days else -1 for d in wanted]
+    if index[0] < 0 or any(b != a + 1 for a, b in zip(index, index[1:])):
+        raise ValueError("当前行情交易日与账户记录不一致，无法切换基准")
+    closes = benchmark_prices(data, code, index[0], index[-1], len(days))
+    return [float(c) / float(closes[0]) for c in closes]
+
+
+def history(key, data=None, benchmark=None):
+    """Daily curve with each session's signal. A benchmark query only changes the displayed comparison."""
     with database() as db:
         account = _account(db, key)
         rows = db.execute("""SELECT day,seq,snapshot,signal,cancelled,equity,cash,fee,turnover,benchmark_nav
@@ -437,11 +451,18 @@ def history(key):
             curve.append(dict(day=row["day"], seq=row["seq"], snapshot=row["snapshot"], equity=row["equity"],
                               cash=row["cash"], fee=row["fee"], turnover=row["turnover"],
                               benchmark_nav=row["benchmark_nav"], signal_date=signal["signal_date"] if signal else None,
+                              signal=signal,
                               nav=nav, drawdown=nav / peak - 1, daily=nav / previous - 1,
                               replay=row["day"] <= account["opened_on"], cancelled=bool(row["cancelled"])))
             previous = nav
-        last = curve[-1]
-        return dict(curve=curve, stats=dict(net_return=last["nav"] - 1, benchmark_return=last["benchmark_nav"] - 1,
+    code = account["benchmark"] if benchmark is None else benchmark_code(benchmark)
+    if code != account["benchmark"]:
+        if data is None:
+            raise ValueError("缺少行情，无法切换基准")
+        for row, nav in zip(curve, _benchmark_curve(data, code, [r["day"] for r in curve]), strict=True):
+            row["benchmark_nav"] = nav
+    last = curve[-1]
+    return dict(curve=curve, benchmark=code, account_benchmark=account["benchmark"], stats=dict(net_return=last["nav"] - 1, benchmark_return=last["benchmark_nav"] - 1,
                     excess_return=last["nav"] - last["benchmark_nav"], max_drawdown=min(x["drawdown"] for x in curve),
                     pnl=last["equity"] - account["initial"], fees=round(math.fsum(x["fee"] for x in curve), 2)))
 

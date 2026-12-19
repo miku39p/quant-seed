@@ -374,6 +374,27 @@ class PaperTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             paper.advance(self.root, key, to_rebalance=True, until=NEXT)
 
+    def test_history_benchmark_switch_and_signal_details(self):
+        key = self.create()
+        paper.advance(self.root, key)
+        base = paper.history(key)
+        self.assertEqual((base["benchmark"], base["account_benchmark"]), ("SH000905", "SH000905"))
+        signals = [row for row in base["curve"] if row["signal"]]
+        self.assertTrue(signals)
+        target = signals[0]["signal"]["targets"][0]
+        self.assertIn("target_weight", target)
+        self.assertIn("ref_close", target)
+        same = paper.history(key, self.root, "SH000905")
+        self.assertEqual([r["benchmark_nav"] for r in same["curve"]], [r["benchmark_nav"] for r in base["curve"]])
+        other = paper.history(key, self.root, "SH000300")
+        self.assertEqual(other["benchmark"], "SH000300")
+        self.assertEqual(other["account_benchmark"], "SH000905")
+        self.assertTrue(all(abs(r["benchmark_nav"] - 1) < 1e-9 for r in other["curve"]))
+        self.assertAlmostEqual(other["stats"]["benchmark_return"], 0)
+        self.assertEqual(paper.overview(self.root)["accounts"][0]["benchmark"], "SH000905")
+        with self.assertRaises(ValueError):
+            paper.history(key, self.root, "SH999999")
+
     def test_cli(self):
         track = self.track()
         with redirect_stdout(io.StringIO()):
@@ -422,6 +443,10 @@ class PaperTests(unittest.TestCase):
         post("advance", 400, key=1, to_rebalance=1)
         self.assertEqual(request("/api/paper/accounts/1/session?day=" + FIRST)["cash"], 100000)
         self.assertEqual(len(request("/api/paper/accounts/1/history")["curve"]), 2)
+        switched = request("/api/paper/accounts/1/history?benchmark=SH000300")
+        self.assertEqual(switched["benchmark"], "SH000300")
+        self.assertTrue(switched["curve"][0]["signal"]["targets"])
+        request("/api/paper/accounts/1/history?benchmark=BAD", expected=400)
         detail = request("/api/paper/accounts/1")
         self.assertEqual([d["day"] for d in detail["logs"]], [FIRST, NEXT])
         self.assertEqual([b["track_id"] for b in detail["bindings"]], [track])
