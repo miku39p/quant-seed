@@ -39,13 +39,48 @@ async function paperPage(current, mode, id){
       ${desk.tracks.length ? '' : `<section><div class="row"><p>还没有每日选股信号记录。模拟账户需要绑定一条信号记录。</p>
         <a class="btn" href="#signals">去每日选股</a></div></section>`}
       <section><div class="row"><h2>模拟账户</h2><span class="pill">${desk.accounts.length} 个账户</span></div>
-      ${table(['账户','绑定信号记录','已结算至','资产（元）','累计收益','待执行','下一信号日','进度'],
-        desk.accounts.map(a=>[`<a href="#paper/${a.id}">${esc(a.name)}</a>`,
-          `<a href="#signals/${a.track_id}">${esc(a.track_name)}</a>`,esc(a.day),money(a.equity),colored(a.net_return),
-          a.has_pending ? esc(a.pending || '待交易日历更新') : '—',
-          esc(a.next_signal || (a.until_signal ? `还需 ${a.until_signal} 个交易日` : '待日历更新')),
-          progress(a)]),
-        '还没有模拟账户。点击「新建模拟账户」，选择一条信号记录即可开始。')}</section>`;
+      ${desk.accounts.length ? `<div class="paperAccounts">${desk.accounts.map(a=>`<div class="swipe" data-account="${a.id}">
+        <button class="removeCase" data-paper-delete="${a.id}" tabindex="-1" aria-hidden="true">删除</button>
+        <div class="swipeSurface">
+          <a class="caseLink paperAccountLink" href="#paper/${a.id}"><div class="caseTitle"><h3>${esc(a.name)}</h3>
+            <small>绑定 <span>${esc(a.track_name)}</span> · <span class="nw">已结算至 ${esc(a.day)}</span></small>
+            <small><span class="nw">待执行 ${a.has_pending ? esc(a.pending || '待交易日历更新') : '—'}</span> ·
+            <span class="nw">下一信号日 ${esc(a.next_signal || (a.until_signal ? `还需 ${a.until_signal} 个交易日` : '待日历更新'))}</span></small></div>
+            <div class="caseReturn"><small>累计收益</small><strong>${colored(a.net_return)}</strong><small>资产 ${money(a.equity)}</small></div>
+            <span aria-hidden="true">›</span></a>
+          <div class="caseTools"><small>${progress(a)}</small>
+            <button class="subtle caseMore" aria-label="${esc(a.name)} 删除账户" data-paper-more="${a.id}">•••</button></div>
+        </div></div>`).join('')}</div>`
+        : '<p class="empty">还没有模拟账户。点击「新建模拟账户」，选择一条信号记录即可开始。</p>'}</section>`;
+    const dialog = $('caseOptions');
+    page.onclick = e => {
+      const b = e.target.closest('[data-paper-more],[data-paper-delete]');
+      if (!b) return;
+      const key = Number(b.dataset.paperMore ?? b.dataset.paperDelete);
+      const account = desk.accounts.find(a => a.id === key);
+      if (!account) return;
+      dialog.innerHTML = `<h2 id="optionTitle">删除模拟账户「${esc(account.name)}」？</h2>
+        <p>绑定信号记录：${esc(account.track_name)}</p>
+        <p class="deleteInfo">该账户的每日账本、净值曲线、操作日志和绑定历史将一并删除，绑定的信号记录会保留。删除后无法恢复。</p>
+        <p role="alert" class="error" id="deleteError"></p>
+        <div class="row"><button id="dismiss" autofocus>取消</button>
+        <button class="confirmDelete" id="removeResult">确认删除</button></div>`;
+      $('dismiss').onclick = () => dialog.close();
+      $('removeResult').onclick = async ev => {
+        const action = ev.currentTarget;
+        action.disabled = true;
+        try {
+          await api('paper', {action:'delete', key});
+          dialog.close();
+          if (live()) await navigate();
+        } catch (error) {
+          if (dialog.open) { $('deleteError').textContent = error.message; action.disabled = false; }
+          else notice(error.message);
+        }
+      };
+      reveal(b.closest('.swipe'), false);
+      dialog.showModal();
+    };
     return;
   }
 

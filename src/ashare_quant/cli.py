@@ -71,6 +71,7 @@ def parse_args(argv=None):
     logs.add_argument("--month", help="YYYY-MM")
     logs.add_argument("--day", help="YYYY-MM-DD")
     commands_paper.add_parser("pending", help="查看下一交易日待执行的买卖清单").add_argument("id", type=int)
+    commands_paper.add_parser("delete", help="删除模拟账户及其全部模拟记录").add_argument("id", type=int)
     for operation in ("sync", "history", "session", "compare"):
         sub = commands_paper.add_parser(operation)
         sub.add_argument("id", type=int, help="模拟账户编号")
@@ -620,6 +621,10 @@ def run_paper(args):
         result = paper.logs(args.id, args.month, args.day)
     elif op == "bind":
         result = paper.bind_track(args.id, args.track)
+    elif op == "delete":
+        from .web.jobs import engine_lock
+        with engine_lock():
+            result = paper.delete_account(args.id)
     elif op == "history":
         result = paper.history(args.id)
     elif op == "session":

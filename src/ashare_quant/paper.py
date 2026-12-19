@@ -208,6 +208,19 @@ def _account(db, key):
     return _get(db, "SELECT * FROM accounts WHERE id=?", key)
 
 
+def delete_account(key):
+    """Delete an account with its sessions, binding history and operation logs. Signal tracks are untouched."""
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        if not db.execute("SELECT 1 FROM accounts WHERE id=?", (key,)).fetchone():
+            raise ValueError("找不到模拟账户，可能已被删除")
+        db.execute("DELETE FROM logs WHERE account_id=?", (key,))
+        db.execute("DELETE FROM sessions WHERE account_id=?", (key,))
+        db.execute("DELETE FROM bindings WHERE account_id=?", (key,))
+        db.execute("DELETE FROM accounts WHERE id=?", (key,))
+    return dict(id=key, deleted=True)
+
+
 def toggle(key, enabled):
     if type(enabled) is not bool:
         raise ValueError("自动推进开关必须为布尔值")

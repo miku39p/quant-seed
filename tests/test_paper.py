@@ -409,6 +409,38 @@ class PaperTests(unittest.TestCase):
             self.assertEqual([d["day"] for d in run("logs", "1", "--month", "2025-01")["days"]], [FIRST, NEXT])
             self.assertIsNone(run("compare", "1")["first_difference"])
 
+    def counts(self):
+        with closing(sqlite3.connect(paper.DATABASE)) as db:
+            return {t: db.execute(f"SELECT count(*) FROM {t}").fetchone()[0]
+                    for t in ("accounts", "bindings", "sessions", "logs")}, \
+                   dict(db.execute("SELECT account_id, count(*) FROM sessions GROUP BY account_id"))
+
+    def test_delete_account_removes_only_that_account(self):
+        track = self.track()
+        other = self.track(start=NEXT, name="B")
+        first = paper.open_account(Path("."), name="甲", track_id=track, cash=100000, start=FIRST)["id"]
+        second = paper.open_account(Path("."), name="乙", track_id=track, cash=50000, start=FIRST)["id"]
+        paper.advance(Path("."), first, until=NEXT)
+        paper.advance(Path("."), second, until=NEXT)
+        paper.bind_track(first, other)
+        before, sessions = self.counts()
+        self.assertGreater(before["logs"], 2)
+        self.assertEqual(paper.delete_account(first), dict(id=first, deleted=True))
+        after, sessions = self.counts()
+        self.assertEqual((after["accounts"], after["bindings"], after["sessions"]), (1, 1, sessions[second]))
+        self.assertLess(after["logs"], before["logs"])
+        self.assertEqual(list(sessions), [second])
+        with closing(sqlite3.connect(paper.DATABASE)) as db:
+            for table in ("bindings", "logs"):
+                self.assertEqual(db.execute(f"SELECT DISTINCT account_id FROM {table}").fetchall(), [(second,)])
+        self.assertEqual(paper.detail(second)["account_name"], "乙")
+        with self.assertRaises(ValueError):
+            paper.detail(first)
+        self.assertIn(track, [t["id"] for t in paper.overview(Path("."))["tracks"]])
+        self.assertEqual(signal_tracks.bound_track(track)["id"], track)
+        with self.assertRaisesRegex(ValueError, "找不到模拟账户"):
+            paper.delete_account(first)
+
     def test_web_flow_and_guards(self):
         jobs.initialize()
         app = create_app(parse_args(["serve", "--data", "."]))
@@ -460,6 +492,21 @@ class PaperTests(unittest.TestCase):
         request("/api/paper/archives", expected=404)
         self.assertIsNone(post("compare", key=1)["first_difference"] if False else None)
         post("compare", 400, key=1)
+
+        second = post("open", name="b", cash=50000, track_id=track, start=FIRST)["id"]
+        post("advance", key=second, until=NEXT)
+        post("delete", 400, key=True)
+        post("delete", 400)
+        post("delete", 400, key=second, snapshot="x")
+        post("delete", 400, key=999)
+        with jobs.engine_lock():
+            post("delete", 409, key=second)
+        self.assertEqual(post("delete", key=second), dict(id=second, deleted=True))
+        request(f"/api/paper/accounts/{second}", expected=400)
+        request("/api/paper/accounts/1/history")
+        self.assertEqual([a["id"] for a in request()["accounts"]], [1])
+        post("delete", 400, key=second)
+        self.assertIn(track, [t["id"] for t in request()["tracks"]])
 
 
 if __name__ == "__main__":

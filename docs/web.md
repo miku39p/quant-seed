@@ -258,6 +258,8 @@ quant-seed signals --config configs/strategies/compare_universes.json --case mom
 
 「同区间重跑回测」按当前快照重新选股，使用所绑定信号记录的策略、账户初始资金和交易费用，按当前快照重新计算。账户切换过信号记录，或开始日期不是该信号记录的信号日时，无法与单一回测对照，按钮不可用并给出说明。偏差按模拟盘减回测计算。对照不会覆盖账本，也不写入常规回测历史。
 
+模拟账户列表与回测记录一样，可以在账户上向左滑后点「删除」，或点右下角「•••」，在确认框中删除账户。删除会一并移除该账户的每日账本、净值曲线、操作日志和绑定历史，绑定的信号记录和其他账户不受影响，删除后无法恢复。有回测或模拟盘操作正在运行时不能删除。命令行可用 `quant-seed paper delete <账户编号>` 删除。
+
 模拟账户、绑定历史、每日账本和操作日志存放在 `state/paper.db`，信号记录存放在 `state/signal-tracks.db`。旧版保存策略和信号档案的数据库结构不再兼容，打开旧 `paper.db` 时会按新结构重建。每个交易日将账本和下一次信号一起提交，失败时保留上一个已完成交易日。该数据库不参与回测目录清理。备份工作目录时请包含它，可使用 SQLite 在线备份。策略源码或交易规则版本发生变化时会拦截继续推进。
 
 ### 命令行
@@ -274,6 +276,7 @@ quant-seed paper logs 1 --month 2026-12
 quant-seed paper bind 1 --track 2
 quant-seed paper history 1
 quant-seed paper compare 1
+quant-seed paper delete 1
 ```
 
 `sync` 默认同步至最新本地行情，可用 `--until YYYY-MM-DD` 指定截止交易日。`session` 不填日期时查看最近一天。命令行新建账户默认手动推进，可从网页开启自动推进。

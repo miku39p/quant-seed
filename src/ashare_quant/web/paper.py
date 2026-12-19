@@ -46,6 +46,7 @@ def command(body, active):
         "compare": (paper.compare, {"key"}),
         "bind": (paper.bind_track, {"key", "track_id"}),
         "auto": (paper.toggle, {"key", "enabled"}),
+        "delete": (paper.delete_account, {"key"}),
     }
     if action not in commands:
         raise ValueError("未知的模拟盘操作")
@@ -57,6 +58,12 @@ def command(body, active):
         if values.keys() != fields:
             raise ValueError("请指定账户和自动推进状态")
         return handler(**values)
+    if action == "delete":
+        if values.keys() != {"key"} or type(values["key"]) is not int:
+            raise ValueError("请指定要删除的模拟账户")
+        # Serialize with advances and the background worker.
+        with jobs.engine_lock():
+            return paper.delete_account(values["key"])
     if action == "bind":
         if not fields <= values.keys():
             raise ValueError("请指定账户和要绑定的信号记录")
