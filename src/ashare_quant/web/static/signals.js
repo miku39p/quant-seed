@@ -210,6 +210,7 @@ async function signalsPage(current, id, event){
 }
 
 function renderPureSignalResult(res){
+  const runnersUp = (res.candidates || []).filter(c => !c.selected);
   const out = $('sigResult');
   if (!out) return;
   const cov = res.coverage;
@@ -250,18 +251,17 @@ function renderPureSignalResult(res){
           <td><small class="${t.status !== '正常' ? 'sig-note-warn' : ''}">${esc(t.status)}</small></td></tr>`).join('')}</tbody>
       </table></div>
     </section>
-    <details class="panel">
-      <summary><b>入选与候补（${res.candidates.length} 只）</b></summary>
+    ${runnersUp.length ? `<details class="panel">
+      <summary><b>候补（${runnersUp.length} 只）</b></summary>
       ${res.multi_strategy ? '<p>各策略独立选股，合并权重后按权重降序、代码升序排列。加权标准分仅用于展示和候补排序。</p>' : ''}
       <div class="tableWrap"><table class="sig-table">
-        <thead><tr><th>排名</th><th>代码</th><th>状态</th><th>打分</th><th>参考价</th><th>日涨跌</th><th>提示</th></tr></thead>
-        <tbody>${res.candidates.map(c => `<tr>
+        <thead><tr><th>排名</th><th>代码</th><th>打分</th><th>参考价</th><th>日涨跌</th><th>提示</th></tr></thead>
+        <tbody>${runnersUp.map(c => `<tr>
           <td>${c.rank}</td><td><b>${esc(c.instrument)}</b></td>
-          <td>${c.selected ? '<span class="sig-badge buy">已入选</span>' : '<span class="sig-badge hold">候补</span>'}</td>
           <td>${Number(c.score).toFixed(4)}</td><td>${c.reference_price.toFixed(2)}</td>
           <td>${fmtChg(c.daily_change)}</td><td><small>${esc(c.status)}</small></td></tr>`).join('')}</tbody>
       </table></div>
-    </details>`;
+    </details>` : ''}`;
   $('sigCopyBtn').onclick = async () => {
     const btn = $('sigCopyBtn');
     try {
@@ -371,10 +371,10 @@ function renderSignalResult(res){
     </tr>`;
   }).join('');
 
-  const candRowsHtml = res.candidates.map(c => `<tr>
+  const runnersUp = (res.candidates || []).filter(c => !c.selected);
+  const candRowsHtml = runnersUp.map(c => `<tr>
     <td>${c.rank}</td>
     <td><b>${esc(c.instrument)}</b></td>
-    <td>${c.selected ? '<span class="sig-badge buy">已入选</span>' : '<span class="sig-badge hold">候补</span>'}</td>
     <td>${Number(c.score).toFixed(4)}</td>
     <td>${c.reference_price.toFixed(2)}</td>
     <td>${fmtChg(c.daily_change)}</td>
@@ -412,16 +412,16 @@ function renderSignalResult(res){
         <tbody>${targetRowsHtml}</tbody>
       </table></div>
     </section>
-    <details class="panel">
-      <summary><b>入选与候补（${res.candidates.length} 只）</b></summary>
+    ${runnersUp.length ? `<details class="panel">
+      <summary><b>候补（${runnersUp.length} 只）</b></summary>
       ${res.multi_strategy ? '<p>各策略独立选股，合并权重后按权重降序、代码升序排列。加权标准分仅用于展示和候补排序。</p>' : ''}
       <div class="tableWrap"><table class="sig-table">
         <thead><tr>
-          <th>排名</th><th>代码</th><th>状态</th><th>打分</th><th>参考价</th><th>日涨跌</th><th>提示</th>
+          <th>排名</th><th>代码</th><th>打分</th><th>参考价</th><th>日涨跌</th><th>提示</th>
         </tr></thead>
         <tbody>${candRowsHtml}</tbody>
       </table></div>
-    </details>
+    </details>` : ''}
   `;
 
   $('sigCopyBtn').onclick = async () => {
