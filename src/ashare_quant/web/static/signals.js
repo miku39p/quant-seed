@@ -1,3 +1,8 @@
+// Older stored signals used longer status texts; show the short labels.
+const legacyStatus = {'当日涨停提示': '涨停', '当日跌停提示': '跌停',
+  '前收缺失，无法判断涨跌停': '缺失', '无法判断涨跌停': '缺失'};
+const signalStatus = value => value ? String(value).split(' · ').map(part => legacyStatus[part] ?? part).join(' · ') : '—';
+
 'use strict';
 
 const signalRecordsApi = 'signals/records';
@@ -244,22 +249,22 @@ function renderPureSignalResult(res){
     <section>
       <div class="row"><h2>目标仓位清单</h2><button type="button" id="sigCopyBtn">复制清单</button></div>
       <div class="tableWrap"><table class="sig-table">
-        <thead><tr><th>排名</th><th>代码</th><th>参考价</th><th>日涨跌</th><th>目标权重</th><th>打分</th><th>状态提示</th></tr></thead>
+        <thead><tr><th>排名</th><th>代码</th><th>参考价</th><th>日涨跌</th><th>分数</th><th>目标权重</th><th>状态</th></tr></thead>
         <tbody>${res.targets.map(t => `<tr>
           <td>${t.rank}</td><td><b>${esc(t.instrument)}</b></td><td>${t.reference_price.toFixed(2)}</td>
-          <td>${fmtChg(t.daily_change)}</td><td>${fmtWeight(t.target_weight)}</td><td>${Number(t.score).toFixed(4)}</td>
-          <td><small class="${t.status !== '正常' ? 'sig-note-warn' : ''}">${esc(t.status)}</small></td></tr>`).join('')}</tbody>
+          <td>${fmtChg(t.daily_change)}</td><td>${Number(t.score).toFixed(4)}</td><td>${fmtWeight(t.target_weight)}</td>
+          <td><small class="${signalStatus(t.status) !== '正常' ? 'sig-note-warn' : ''}">${esc(signalStatus(t.status))}</small></td></tr>`).join('')}</tbody>
       </table></div>
     </section>
     ${runnersUp.length ? `<details class="panel">
       <summary><b>候补（${runnersUp.length} 只）</b></summary>
       ${res.multi_strategy ? '<p>各策略独立选股，合并权重后按权重降序、代码升序排列。加权标准分仅用于展示和候补排序。</p>' : ''}
       <div class="tableWrap"><table class="sig-table">
-        <thead><tr><th>排名</th><th>代码</th><th>打分</th><th>参考价</th><th>日涨跌</th><th>提示</th></tr></thead>
+        <thead><tr><th>排名</th><th>代码</th><th>参考价</th><th>日涨跌</th><th>分数</th><th>状态</th></tr></thead>
         <tbody>${runnersUp.map(c => `<tr>
-          <td>${c.rank}</td><td><b>${esc(c.instrument)}</b></td>
-          <td>${Number(c.score).toFixed(4)}</td><td>${c.reference_price.toFixed(2)}</td>
-          <td>${fmtChg(c.daily_change)}</td><td><small>${esc(c.status)}</small></td></tr>`).join('')}</tbody>
+          <td>${c.rank}</td><td><b>${esc(c.instrument)}</b></td><td>${c.reference_price.toFixed(2)}</td>
+          <td>${fmtChg(c.daily_change)}</td><td>${Number(c.score).toFixed(4)}</td>
+          <td><small class="${signalStatus(c.status) !== '正常' ? 'sig-note-warn' : ''}">${esc(signalStatus(c.status))}</small></td></tr>`).join('')}</tbody>
       </table></div>
     </details>` : ''}`;
   $('sigCopyBtn').onclick = async () => {
@@ -367,7 +372,7 @@ function renderSignalResult(res){
       <td>${fmtWeight(t.target_weight)}</td>
       <td><b>${t.target_shares}</b></td>
       <td>${fmtMoney(t.estimated_value)}</td>
-      <td><span class="${noteCls}">${esc(t.note)}</span></td>
+      <td><span class="${noteCls}">${esc(signalStatus(t.note))}</span></td>
     </tr>`;
   }).join('');
 
@@ -375,10 +380,10 @@ function renderSignalResult(res){
   const candRowsHtml = runnersUp.map(c => `<tr>
     <td>${c.rank}</td>
     <td><b>${esc(c.instrument)}</b></td>
-    <td>${Number(c.score).toFixed(4)}</td>
     <td>${c.reference_price.toFixed(2)}</td>
     <td>${fmtChg(c.daily_change)}</td>
-    <td><small>${esc(c.status)}</small></td>
+    <td>${Number(c.score).toFixed(4)}</td>
+    <td><small class="${signalStatus(c.status) !== '正常' ? 'sig-note-warn' : ''}">${esc(signalStatus(c.status))}</small></td>
   </tr>`).join('');
 
   out.innerHTML = `
@@ -407,7 +412,7 @@ function renderSignalResult(res){
       </div>
       <div class="tableWrap"><table class="sig-table">
         <thead><tr>
-          <th>排名</th><th>代码</th><th>参考价</th><th>日涨跌</th><th>目标权重</th><th>预计股数</th><th>收盘市值</th><th>状态提示</th>
+          <th>排名</th><th>代码</th><th>参考价</th><th>日涨跌</th><th>目标权重</th><th>预计股数</th><th>收盘市值</th><th>状态</th>
         </tr></thead>
         <tbody>${targetRowsHtml}</tbody>
       </table></div>
@@ -417,7 +422,7 @@ function renderSignalResult(res){
       ${res.multi_strategy ? '<p>各策略独立选股，合并权重后按权重降序、代码升序排列。加权标准分仅用于展示和候补排序。</p>' : ''}
       <div class="tableWrap"><table class="sig-table">
         <thead><tr>
-          <th>排名</th><th>代码</th><th>打分</th><th>参考价</th><th>日涨跌</th><th>提示</th>
+          <th>排名</th><th>代码</th><th>参考价</th><th>日涨跌</th><th>分数</th><th>状态</th>
         </tr></thead>
         <tbody>${candRowsHtml}</tbody>
       </table></div>

@@ -157,18 +157,18 @@ def parse_positions(raw) -> list[dict]:
 
 def _limit_status(code: str, signal_day: date, raw_close: float, prev_adj: float, factor: float) -> str:
     if not (math.isfinite(prev_adj) and prev_adj > 0 and math.isfinite(factor) and factor > 0):
-        return "前收缺失，无法判断涨跌停"
+        return "缺失"
     try:
         rule = rule_for(code, signal_day)
         lo_adj, hi_adj = price_bounds(prev_adj, factor, rule.limit_pct)
     except ValueError:
-        return "无法判断涨跌停"
+        return "缺失"
     lo_raw = round(lo_adj / factor, 2)
     hi_raw = round(hi_adj / factor, 2)
     if raw_close >= hi_raw - 1e-6:
-        return "当日涨停提示"
+        return "涨停"
     if raw_close <= lo_raw + 1e-6:
-        return "当日跌停提示"
+        return "跌停"
     return "正常"
 
 

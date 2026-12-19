@@ -133,7 +133,7 @@ class SignalEngineTests(unittest.TestCase):
         by_code = {t["instrument"]: t for t in res["targets"]}
         # SH600010 rose 10.0 -> 11.0 (+10%) on signal_date => flagged limit-up
         self.assertIn("SH600010", by_code)
-        self.assertEqual(by_code["SH600010"]["note"], "当日涨停提示")
+        self.assertEqual(by_code["SH600010"]["note"], "涨停")
 
         # Check board-lot rules across SH60 (100/100), SZ30 (100/100), SH688 (200/1), BJ (100/1)
         for code, row in by_code.items():
