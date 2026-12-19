@@ -385,6 +385,8 @@ def bound_track(key):
         if row is None:
             raise FileNotFoundError("信号记录不存在或已删除")
         name, status = _refresh_source(db, row)
+        if status != "ready":
+            raise ValueError("信号记录来源回测已删除或不可用")
         return dict(id=row["id"], name=name, status=status, start=row["start"], case_key=row["case_key"],
                     spec=json.loads(row["spec"]))
 
@@ -397,6 +399,8 @@ def track_choices():
         choices = []
         for row in db.execute("SELECT * FROM tracks ORDER BY id DESC").fetchall():
             name, status = _refresh_source(db, row)
+            if status != "ready":
+                continue
             spec = json.loads(row["spec"])
             choices.append(dict(id=row["id"], name=name, status=status, start=row["start"],
                                 universe=spec["portfolio"]["universe"], exposure=spec["portfolio"]["exposure"],

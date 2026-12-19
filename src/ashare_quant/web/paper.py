@@ -25,10 +25,10 @@ def _read(request, active):
         code = request.query_params.get("benchmark")
         if code is None:
             return JSONResponse(paper.history(key))
-        with manager.lock("snapshot.lock", shared=True, wait=True):
+        with manager.lock("snapshot.lock", shared=True, wait=True), jobs.engine_lock():
             return JSONResponse(paper.history(key, active(), code))
     if path.endswith("/pending"):
-        with manager.lock("snapshot.lock", shared=True, wait=True):
+        with manager.lock("snapshot.lock", shared=True, wait=True), jobs.engine_lock():
             return JSONResponse(paper.pending(active(), key))
     if path.endswith("/session"):
         return JSONResponse(paper.session(key, request.query_params.get("day")))
@@ -68,7 +68,8 @@ def command(body, active):
         if not fields <= values.keys():
             raise ValueError("请指定账户和要绑定的信号记录")
         values.pop("snapshot", None)
-        return handler(**values)
+        with manager.lock("snapshot.lock", shared=True, wait=True), jobs.engine_lock():
+            return handler(**values)
     with manager.lock("snapshot.lock", shared=True, wait=True), jobs.engine_lock():
         data = active(values)
         return handler(data, **values)

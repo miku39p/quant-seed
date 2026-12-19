@@ -3,6 +3,7 @@
 import asyncio
 import io
 import json
+import shutil
 import sqlite3
 import tempfile
 import unittest
@@ -13,7 +14,7 @@ from unittest.mock import patch
 import numpy as np
 
 from ashare_quant import paper
-from ashare_quant.cli import parse_args, run_paper
+from ashare_quant.cli import parse_args, run_paper, write_json
 from ashare_quant.config import TRADING_DEFAULTS
 from ashare_quant.web import jobs, signal_tracks
 from ashare_quant.web import paper as desk
@@ -33,14 +34,27 @@ class PaperTests(unittest.TestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(chdir(self.root))
         snapshot(self.root)
+        self.track_number = 0
 
     def track(self, start=FIRST, interval=2, count=1, name="动量", exposure=.8, **trading):
         spec = dict(portfolio=dict(universe="csi300", exposure=exposure, interval=interval),
                     strategies=[dict(name="momentum", weight=1, count=count, params=dict(lookback=2))],
                     cash=100000, trading=TRADING_DEFAULTS | trading)
+        self.track_number += 1
+        run_id = f"backtest-20250101T000000{self.track_number:06d}Z"
+        root = Path("runs") / run_id
+        (root / "cases" / "case1").mkdir(parents=True)
+        write_json(root / "config.json", dict(version=1, run_id=run_id, cash=spec["cash"],
+                                               cases={"case1": {"portfolio": spec["portfolio"],
+                                                                "strategies": spec["strategies"]}},
+                                               **spec["trading"]))
+        write_json(root / "manifest.json", dict(status="success",
+                                                 cases={"case1": {"status": "success"}}))
+        write_json(root / "cases" / "case1" / "metrics.json", {})
+        write_json(root / "notes.json", {"name": name, "note": ""})
         with signal_tracks.database() as db:
             return db.execute("INSERT INTO tracks(run_id,case_key,name,spec,start) VALUES(?,?,?,?,?)",
-                              ("run", "case1", name, json.dumps(spec), start)).lastrowid
+                              (run_id, "case1", name, json.dumps(spec), start)).lastrowid
 
     def create(self, auto=False, track=None, start=FIRST, cash=100000, name="账户"):
         track = self.track() if track is None else track
@@ -86,6 +100,14 @@ class PaperTests(unittest.TestCase):
         self.assertIn("target_weight", signal["targets"][0])
         a, = paper.overview(self.root)["accounts"]
         self.assertEqual((a["track_id"], a["has_pending"], a["pending"]), (track, True, NEXT))
+
+    def test_deleted_track_cannot_open_or_bind(self):
+        track = self.track()
+        root = next(Path("runs").iterdir())
+        shutil.rmtree(root)
+        with self.assertRaisesRegex(ValueError, "来源回测已删除"):
+            self.create(track=track)
+        self.assertEqual(signal_tracks.track_choices(), [])
 
     def test_start_between_signal_days_waits_for_next_signal(self):
         track = self.track(start=FIRST, interval=2)
@@ -479,6 +501,8 @@ class PaperTests(unittest.TestCase):
         self.assertTrue(post("auto", key=1, enabled=True)["auto"])
         self.assertTrue(request("/api/paper/accounts/1/pending")["has_pending"])
         with jobs.engine_lock():
+            request("/api/paper/accounts/1/pending", expected=409)
+        with jobs.engine_lock():
             post("advance", 409, key=1)
         self.assertEqual(post("advance", key=1, until=NEXT)["day"], NEXT)
         post("advance", 400, key=1, to_rebalance=True, until=NEXT)
@@ -495,6 +519,8 @@ class PaperTests(unittest.TestCase):
         request("/api/paper/accounts/1/logs", expected=404)
         request("/api/paper/accounts/1/bindings", expected=404)
         post("bind", 400, key=1, track_id=track)
+        with jobs.engine_lock():
+            post("bind", 409, key=1, track_id=other)
         self.assertEqual(post("bind", key=1, track_id=other)["track_id"], other)
         detail = request("/api/paper/accounts/1")
         self.assertEqual([b["track_id"] for b in detail["bindings"]], [track, other])
