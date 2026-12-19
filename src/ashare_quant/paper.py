@@ -150,6 +150,11 @@ def _signal(data, binding, spec, day):
         if k in result})
 
 
+def _with_remaining(orders, positions):
+    """Each order with the shares still held in that instrument after the day's trades."""
+    return [dict(o, remaining_shares=positions.get(o["instrument"], {}).get("shares", 0)) for o in orders]
+
+
 def _log(db, key, day, kind, detail):
     db.execute("INSERT INTO logs(account_id,day,kind,created,detail) VALUES(?,?,?,?,?)",
                (key, day, kind, _now(), _json(detail)))
@@ -340,7 +345,8 @@ def advance(data, key, *, until=None, to_rebalance=False, automatic=False, limit
                     signal_date=pending["signal_date"] if pending else None,
                     track_id=pending.get("track_id") if pending else None,
                     track_name=pending.get("track_name") if pending else None,
-                    orders=book["orders"], fee=book["fee"], cash=book["cash"], equity=book["equity"]))
+                    orders=_with_remaining(book["orders"], book["positions"]),
+                    fee=book["fee"], cash=book["cash"], equity=book["equity"]))
             if book["actions"]:
                 _log(db, key, days[j], "分红送转", dict(actions=book["actions"], cash=book["cash"]))
             db.execute("UPDATE accounts SET error=NULL WHERE id=?", (key,))
@@ -486,10 +492,18 @@ def detail(key):
         account = _account(db, key)
         rows = db.execute("SELECT * FROM logs WHERE account_id=? ORDER BY day, id", (key,)).fetchall()
         history = [dict(b, spec=json.loads(b["spec"])) for b in _bindings(db, key)]
-    grouped = {}
-    for r in rows:
-        grouped.setdefault(r["day"], []).append(dict(id=r["id"], day=r["day"], kind=r["kind"],
-                                                     created=r["created"], detail=json.loads(r["detail"])))
+        grouped = {}
+        books = {}
+        for r in rows:
+            detail = json.loads(r["detail"])
+            if r["kind"] == "调仓" and any("remaining_shares" not in o for o in detail.get("orders", [])):
+                # Logs written before remaining_shares existed: read the day's stored closing positions.
+                if r["day"] not in books:
+                    row = db.execute("SELECT book FROM sessions WHERE account_id=? AND day=?", (key, r["day"])).fetchone()
+                    books[r["day"]] = json.loads(row["book"])["positions"] if row else {}
+                detail["orders"] = _with_remaining(detail["orders"], books[r["day"]])
+            grouped.setdefault(r["day"], []).append(dict(id=r["id"], day=r["day"], kind=r["kind"],
+                                                         created=r["created"], detail=detail))
     return dict(account_id=key, account_name=account["name"],
                 logs=[dict(day=d, kinds=sorted({e["kind"] for e in items}, key=LOG_KINDS.index), entries=items)
                       for d, items in grouped.items()],

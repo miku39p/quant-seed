@@ -124,7 +124,7 @@ async function paperPage(current, mode, id){
   if(!account) throw Error('找不到模拟账户');
   const key = account.id;
   const base = `paper/accounts/${key}/`;
-  const [{curve,stats}, plan, {logs, bindings: bound}] = await Promise.all([api(base+'history'), api(base+'pending'), api(`paper/accounts/${key}`)]);
+  const [{curve,stats}, {logs, bindings: bound}] = await Promise.all([api(base+'history'), api(`paper/accounts/${key}`)]);
   if(!live()) return;
   if(curve.at(-1).day !== account.day) return navigate();
   const benchmark = esc(desk.benchmarks[account.benchmark]);
@@ -165,17 +165,6 @@ async function paperPage(current, mode, id){
       <div class="tools"><button id="paperStep" ${account.remaining?'':'disabled'}>推进至下一调仓日</button>
       <button id="paperSync" class="primary" ${account.remaining?'':'disabled'}>同步至最新</button></div></div>
       <progress id="paperProgress" hidden></progress><small id="paperState" role="status"></small>
-    </section>
-    <section><div class="row"><h2>待执行买卖清单</h2>${plan.has_pending?`<span class="pill">${esc(plan.signal_date)} 信号 · ${esc(plan.execution_date||'待日历更新')} 开盘</span>`:''}</div>
-      ${plan.has_pending ? `<p>按账户当前现金 ${amount(plan.account_state.cash)} 和持仓，以信号日收盘价估算；实际成交以执行日开盘为准，先卖后买。</p>
-      <h3 class="title">信号目标</h3>${table(['证券','目标权重','参考价','状态'], plan.targets.map(t=>[
-        esc(t.instrument), weight(t.target_weight), money(t.reference_price), esc(t.status)]),'本次信号没有入选股票')}
-      <h3 class="title">建议买卖（先卖后买）</h3>${table(['操作','证券','当前股数','预计股数','变动','估算价','预估金额','预估费用','说明'], plan.orders.map(o=>[
-        esc(o.action), esc(o.instrument), num(o.current_shares), num(o.target_shares),
-        (o.delta_shares>0?'+':'')+num(o.delta_shares), o.estimated_price==null?'—':money(o.estimated_price),
-        money(o.estimated_value), money(o.estimated_fee), esc(o.note)]),'无需调整')}
-      ${plan.estimate?`<p>预计剩余现金 ${amount(plan.estimate.cash_left)} · 预计费用 ${amount(plan.estimate.fees)}</p>`:''}`
-      : `<p class="empty">${account.cancelled_signal?'切换信号记录后，原待执行信号已取消。':''}当前没有待执行信号，下一信号日 ${esc(account.next_signal||'待日历更新')}。</p>`}
     </section>
     <section><div class="row"><h2>操作日志</h2><div class="tools"><button id="logPrev">上月</button>
       <strong id="logMonth"></strong><button id="logNext">下月</button></div></div>
@@ -233,15 +222,15 @@ async function paperPage(current, mode, id){
     if(!entries.length) return '<p class="empty">当天没有操作记录。</p>';
     return entries.map(e => {
       const d = e.detail;
-      const time = `<small>${esc(new Date(e.created).toLocaleString('zh-CN'))}</small>`;
-      if(e.kind === '开户') return `<h3 class="title">开户 ${time}</h3><p>初始资金 ${amount(d.initial)} · 绑定信号记录 ${esc(d.track_name)}${d.signal?' · 当日收盘生成信号':''}</p>`;
-      if(e.kind === '切换信号') return `<h3 class="title">切换信号 ${time}</h3><p>${esc(d.old_track_name)} → ${esc(d.track_name)}，自 ${esc(d.effective_after)} 之后生效，等到新信号记录的下一个正常信号日。${
+      if(e.kind === '开户') return `<h3 class="title">开户</h3><p>初始资金 ${amount(d.initial)} · 绑定信号记录 ${esc(d.track_name)}${d.signal?' · 当日收盘生成信号':''}</p>`;
+      if(e.kind === '切换信号') return `<h3 class="title">切换信号</h3><p>${esc(d.old_track_name)} → ${esc(d.track_name)}，自 ${esc(d.effective_after)} 之后生效，等到新信号记录的下一个正常信号日。${
         d.cancelled_signal ? `已取消 ${esc(d.cancelled_signal.signal_date)} 尚未执行的旧信号。` : ''}</p>`;
-      if(e.kind === '分红送转') return `<h3 class="title">分红送转 ${time}</h3>${table(['证券','原持股','现持股','分红','零股折现'],
+      if(e.kind === '分红送转') return `<h3 class="title">分红送转</h3>${table(['证券','原持股','现持股','分红','零股折现'],
         d.actions.map(a=>[esc(a.instrument),num(a.shares_before),num(a.shares_after),money(a.dividend_cash),money(a.lieu_cash)]),'')}`;
-      return `<h3 class="title">调仓 ${time}</h3><p>信号日 ${esc(d.signal_date||'—')}${d.track_name?' · '+esc(d.track_name):''} · 费用 ${amount(d.fee)} · 收盘现金 ${amount(d.cash)}</p>
-        ${table(['证券','方向','委托股数','成交股数','成交价','成交额','费用','结果'], d.orders.map(o=>[esc(o.instrument),
-          o.side==='BUY'?'买入':'卖出',num(o.requested_shares),num(o.filled_shares),money(o.price_cny),money(o.value),money(o.cost),
+      return `<h3 class="title">调仓</h3><p>信号日 ${esc(d.signal_date||'—')}${d.track_name?' · '+esc(d.track_name):''} · 费用 ${amount(d.fee)} · 收盘现金 ${amount(d.cash)}</p>
+        ${table(['证券','方向','委托股数','成交股数','剩余股数','成交价','成交额','费用','结果'], d.orders.map(o=>[esc(o.instrument),
+          o.side==='BUY'?'买入':'卖出',num(o.requested_shares),num(o.filled_shares),
+          o.remaining_shares==null?'—':num(o.remaining_shares),money(o.price_cny),money(o.value),money(o.cost),
           (o.status==='reduced'?'部分成交 · ':o.status==='unfilled'?'未成交 · ':'')+esc(reason[o.reason]||o.reason)]),'')}`;
     }).join('');
   }
@@ -279,7 +268,7 @@ async function paperPage(current, mode, id){
   const dates = curve.map(c=>c.day);
   const signalDays = curve.map((c,i)=>c.signal?i:-1).filter(i=>i>=0);
   let comparison = null, benchCode = account.benchmark, benchNav = curve.map(c=>c.benchmark_nav);
-  let removeChart = null, cursor = null, dayIndex = curve.length-1, bookRequest = 0;
+  let removeChart = null, cursor = null, shownSignal = null, closedSignal = null, dayIndex = curve.length-1, bookRequest = 0;
   const previousDispose = dispose;
   dispose = () => { previousDispose?.(); removeChart?.(); };
 
@@ -299,8 +288,9 @@ async function paperPage(current, mode, id){
   }
 
   function showSignal(i){
-    const row = curve[i], sig = row.signal;
+    const row = curve[i], sig = row?.signal;
     if(!sig) return;
+    shownSignal = i;
     const box = $('paperSignal');
     box.innerHTML = `<section class="panel"><div class="row"><h3>信号详情 · ${esc(sig.signal_date)}</h3><button class="subtle" id="paperSignalClose">收起</button></div>
       <p>${esc(sig.track_name || '')} · 计划执行日 ${esc(sig.execution_date || '待日历更新')}${sig.execution_date_estimated?'（估算）':''}${
@@ -310,10 +300,24 @@ async function paperPage(current, mode, id){
         t.rank ?? '—', esc(t.instrument), weight(t.target_weight), money(t.reference_price),
         t.score == null ? '—' : Number(t.score).toFixed(2), esc(t.status)]), '本次信号没有入选股票')}
       <button class="subtle" data-daily="${i}">查看 ${esc(sig.signal_date)} 每日账户</button></section>`;
-    $('paperSignalClose').onclick = () => box.replaceChildren();
+    $('paperSignalClose').onclick = () => { closedSignal = i; shownSignal = null; box.replaceChildren(); };
     box.querySelector('[data-daily]').onclick = () => selectDay(i);
-    box.scrollIntoView({block:'nearest'});
   }
+
+  // Follow the chart cursor: any move onto a signal day shows that day's stored signal at once.
+  function followSignal(){
+    const i = Number($('timeline').value);
+    if(i !== closedSignal) closedSignal = null;
+    if(i >= 0 && curve[i]?.signal){
+      if(i !== closedSignal && shownSignal !== i) showSignal(i);
+    }else if(shownSignal !== null || $('paperSignal').childElementCount){
+      shownSignal = null;
+      $('paperSignal').replaceChildren();
+    }
+  }
+  $('timeline').addEventListener('input', followSignal);
+  // mountChart writes the cursor date into #stamp on every hover, tap, drag and slider move.
+  new MutationObserver(followSignal).observe($('stamp'), {childList: true, characterData: true, subtree: true});
 
   drawChart();
   $('benchmark').onchange = async e => {

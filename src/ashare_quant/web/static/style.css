@@ -669,7 +669,8 @@ a.runDates{min-height:32px;color:var(--green)}
 .log-calendar button.log-day.selected{border-color:#0c6855;box-shadow:0 0 0 1px #0c6855 inset}
 .signalDot{cursor:pointer}.signalDot:hover{stroke:#0c6855}
 
-.paperAccounts{margin:0 -22px;--inset:22px}
+.paperAccounts{margin:0 -22px -22px;--inset:22px;overflow:hidden;border-radius:0 0 15px 15px}
+@media(max-width:560px){.paperAccounts{margin:0 -15px -15px;--inset:15px;border-radius:0 0 12px 12px}}
 .paperAccounts .paperAccountLink small span{color:var(--green)}
 .paperAccounts .caseTools small{font-size:13px;color:var(--quiet)}
 .paperAccounts .caseTools .caseMore{margin-left:auto}
