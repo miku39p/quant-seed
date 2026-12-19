@@ -39,8 +39,8 @@ class PaperTests(unittest.TestCase):
                     strategies=[dict(name="momentum", weight=1, count=count, params=dict(lookback=2))],
                     cash=100000, trading=TRADING_DEFAULTS | trading)
         with signal_tracks.database() as db:
-            return db.execute("INSERT INTO tracks(run_id,case_key,name,spec,start,positions) VALUES(?,?,?,?,?,?)",
-                              ("run", "case1", name, json.dumps(spec), start, "[]")).lastrowid
+            return db.execute("INSERT INTO tracks(run_id,case_key,name,spec,start) VALUES(?,?,?,?,?)",
+                              ("run", "case1", name, json.dumps(spec), start)).lastrowid
 
     def create(self, auto=False, track=None, start=FIRST, cash=100000, name="账户"):
         track = self.track() if track is None else track

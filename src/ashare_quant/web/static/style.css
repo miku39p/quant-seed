@@ -674,3 +674,27 @@ a.runDates{min-height:32px;color:var(--green)}
 .paperAccounts .caseTools small{font-size:13px;color:var(--quiet)}
 .paperAccounts .caseTools .caseMore{margin-left:auto}
 .paperAccounts .nw{white-space:nowrap}
+
+/* 每日选股：统一目标仓位清单与候补的列宽 */
+.signal-source-link{margin-top:12px}
+.signal-list{table-layout:fixed;width:100%;min-width:600px;font-variant-numeric:tabular-nums}
+.signal-list .c-rank{width:8%}
+.signal-list .c-code{width:16%}
+.signal-list .c-status{width:12%}
+.signal-list col:not([class]){width:16%}
+.signal-list .c-gap{width:16%}
+.signal-list th,.signal-list td{padding:9px 12px;text-align:right}
+.signal-list th:nth-child(1),.signal-list td:nth-child(1),.signal-list th:nth-child(2),.signal-list td:nth-child(2){text-align:left}
+.signal-list th:last-child,.signal-list td:last-child{text-align:left;padding-left:24px}
+.signal-list th:first-child,.signal-list td:first-child{padding-left:10px}
+.signal-swipe{border:1px solid var(--line);border-radius:12px;margin-top:12px}
+.signal-swipe .swipeSurface{padding:0}
+.signal-swipe .signal-record{border:0;border-radius:0;margin:0}
+.signal-swipe.revealed .swipeSurface{padding-left:76px}
+.signal-swipe .removeCase{border-radius:0 12px 12px 0}
+@media(max-width:580px){
+  .signal-list{min-width:540px;font-size:13px}
+  .signal-list th,.signal-list td{padding:8px 8px}
+  .signal-list th:last-child,.signal-list td:last-child{padding-left:14px}
+}
+.signal-swipe .signal-record-link{user-select:none;-webkit-user-drag:none}

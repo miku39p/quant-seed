@@ -19,6 +19,20 @@ from . import jobs, results
 
 DATABASE = Path("state/signal-tracks.db")
 EVENT_PAGE_SIZE = 25
+SCHEMA_VERSION = 2
+SCHEMA = """
+            CREATE TABLE IF NOT EXISTS tracks (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL, case_key TEXT NOT NULL,
+                name TEXT NOT NULL, spec TEXT NOT NULL, start TEXT NOT NULL,
+                auto INTEGER NOT NULL DEFAULT 0, error TEXT,
+                UNIQUE(run_id,case_key,start));
+            CREATE TABLE IF NOT EXISTS events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, track_id INTEGER NOT NULL REFERENCES tracks ON DELETE CASCADE,
+                day TEXT NOT NULL, snapshot TEXT NOT NULL, created TEXT NOT NULL, result TEXT NOT NULL,
+                UNIQUE(track_id,day));
+"""
+
+
 
 
 @contextmanager
@@ -27,17 +41,13 @@ def database():
     with closing(sqlite3.connect(DATABASE)) as db, db:
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys=ON")
-        db.executescript("""
-            CREATE TABLE IF NOT EXISTS tracks (
-                id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL, case_key TEXT NOT NULL,
-                name TEXT NOT NULL, spec TEXT NOT NULL, start TEXT NOT NULL, positions TEXT NOT NULL,
-                auto INTEGER NOT NULL DEFAULT 0, error TEXT,
-                UNIQUE(run_id,case_key,start,positions));
-            CREATE TABLE IF NOT EXISTS events (
-                id INTEGER PRIMARY KEY AUTOINCREMENT, track_id INTEGER NOT NULL REFERENCES tracks ON DELETE CASCADE,
-                day TEXT NOT NULL, snapshot TEXT NOT NULL, created TEXT NOT NULL, result TEXT NOT NULL,
-                UNIQUE(track_id,day));
-        """)
+        if db.execute("PRAGMA user_version").fetchone()[0] < SCHEMA_VERSION:
+            # Signal records created before pure signals are not migrated: rebuild from scratch.
+            db.execute("PRAGMA foreign_keys=OFF")
+            db.executescript("DROP TABLE IF EXISTS events; DROP TABLE IF EXISTS tracks;")
+            db.executescript(SCHEMA)
+            db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+            db.execute("PRAGMA foreign_keys=ON")
         yield db
 
 
@@ -115,7 +125,8 @@ def _sources():
                 except (OSError, ValueError, KeyError, TypeError, AttributeError):
                     continue
                 group = f"第 {key[1:]} 组" if manifest.get("batch") else key
-                options.append(dict(option, name=name, group=group,
+                kind = "batch" if manifest.get("batch") else "periods" if "periods" in config else "case"
+                options.append(dict(option, name=name, group=group, kind=kind,
                                     start=config.get("actual_start"), end=config.get("actual_end")))
     return options
 
@@ -225,7 +236,6 @@ def create(data, *, run_id, case_key, start):
         raise ValueError("信号开始日期必须是已有行情的交易日")
     with archive_lock(), database() as db:
         source = _source(run_id, case_key)
-        # Legacy rows may carry manual holdings; the oldest record for a source and start is reused.
         existing = db.execute("SELECT * FROM tracks WHERE run_id=? AND case_key=? AND start=? ORDER BY id LIMIT 1",
                               (run_id, case_key, start)).fetchone()
         if existing:
@@ -235,8 +245,8 @@ def create(data, *, run_id, case_key, start):
         current = _source(run_id, case_key)
         if current["spec"] != source["spec"]:
             raise jobs.Busy("回测方案已变化，请刷新后重试")
-        key = db.execute("INSERT INTO tracks(run_id,case_key,name,spec,start,positions) VALUES (?,?,?,?,?,?)",
-                         (run_id, case_key, current["name"], _json(source["spec"]), start, "[]")).lastrowid
+        key = db.execute("INSERT INTO tracks(run_id,case_key,name,spec,start) VALUES (?,?,?,?,?)",
+                         (run_id, case_key, current["name"], _json(source["spec"]), start)).lastrowid
         _save(db, key, result)
         return _summary(db, _track(db, key), days, schedule)
 
@@ -381,7 +391,7 @@ def track_choices():
 
 
 def stored_signal(key, day):
-    """Return the archived pure signal for a track day, or None."""
+    """Return the archived signal for a track day, or None."""
     if not DATABASE.is_file():
         return None
     with database() as db:
@@ -389,11 +399,11 @@ def stored_signal(key, day):
     if row is None:
         return None
     result = json.loads(row["result"])
-    return result if result.get("pure") else None
+    return result
 
 
 def track_signal(data, track, day):
-    """Use the archived signal when it is capital-free, otherwise recompute it from the frozen spec."""
+    """Use the archived signal, otherwise recompute it from the frozen spec."""
     stored = stored_signal(track["id"], day)
     if stored is not None:
         return stored
