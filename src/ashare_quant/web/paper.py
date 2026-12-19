@@ -23,15 +23,12 @@ def _read(request, active):
     path = request.url.path
     if path.endswith("/history"):
         return JSONResponse(paper.history(key))
-    if path.endswith("/logs"):
-        query = request.query_params
-        return JSONResponse(paper.logs(key, query.get("month"), query.get("day")))
     if path.endswith("/pending"):
         with manager.lock("snapshot.lock", shared=True, wait=True):
             return JSONResponse(paper.pending(active(), key))
-    if path.endswith("/bindings"):
-        return JSONResponse(paper.bindings(key))
-    return JSONResponse(paper.session(key, request.query_params.get("day")))
+    if path.endswith("/session"):
+        return JSONResponse(paper.session(key, request.query_params.get("day")))
+    return JSONResponse(paper.detail(key))
 
 
 def command(body, active):

@@ -89,7 +89,7 @@ async function paperPage(current, mode, id){
   if(!account) throw Error('找不到模拟账户');
   const key = account.id;
   const base = `paper/accounts/${key}/`;
-  const [{curve,stats}, plan, bound] = await Promise.all([api(base+'history'), api(base+'pending'), api(base+'bindings')]);
+  const [{curve,stats}, plan, {logs, bindings: bound}] = await Promise.all([api(base+'history'), api(base+'pending'), api(`paper/accounts/${key}`)]);
   if(!live()) return;
   if(curve.at(-1).day !== account.day) return navigate();
   const benchmark = esc(desk.benchmarks[account.benchmark]);
@@ -192,12 +192,10 @@ async function paperPage(current, mode, id){
           (o.status==='reduced'?'部分成交 · ':o.status==='unfilled'?'未成交 · ':'')+esc(reason[o.reason]||o.reason)]),'')}`;
     }).join('');
   }
-  async function showMonth(){
-    const data = await api(base + 'logs?month=' + month);
-    if(!live()) return;
-    month = data.month;
+  function showMonth(){
+    const days = logs.filter(d => d.day.startsWith(month));
     $('logMonth').textContent = `${month.slice(0,4)} 年 ${Number(month.slice(5))} 月`;
-    const active = Object.fromEntries(data.days.map(d=>[d.day,d]));
+    const active = Object.fromEntries(days.map(d=>[d.day,d]));
     const [y,m] = month.split('-').map(Number);
     const lead = (new Date(Date.UTC(y, m-1, 1)).getUTCDay() + 6) % 7;
     const count = new Date(Date.UTC(y, m, 0)).getUTCDate();
@@ -211,7 +209,7 @@ async function paperPage(current, mode, id){
         : `<span class="log-day">${d}</span>`;
     }
     $('logCalendar').innerHTML = cells;
-    const pick = selectedDay && selectedDay.startsWith(month) ? selectedDay : data.days.length ? data.days.at(-1).day : null;
+    const pick = selectedDay && selectedDay.startsWith(month) ? selectedDay : days.length ? days.at(-1).day : null;
     selectedDay = pick;
     $('logDetail').innerHTML = pick ? `<h3>${esc(pick)}</h3>` + logEntries(active[pick].entries)
       : '<p class="empty">本月没有操作记录。</p>';
@@ -219,12 +217,11 @@ async function paperPage(current, mode, id){
   }
   $('logCalendar').onclick = e => {
     const btn = e.target.closest('[data-day]');
-    if(btn){ selectedDay = btn.dataset.day; showMonth().catch(err=>notice(err.message)); }
+    if(btn){ selectedDay = btn.dataset.day; showMonth(); }
   };
-  $('logPrev').onclick = () => { month = shift(month,-1); selectedDay = null; showMonth().catch(err=>notice(err.message)); };
-  $('logNext').onclick = () => { month = shift(month,1); selectedDay = null; showMonth().catch(err=>notice(err.message)); };
-  await showMonth();
-  if(!live()) return;
+  $('logPrev').onclick = () => { month = shift(month,-1); selectedDay = null; showMonth(); };
+  $('logNext').onclick = () => { month = shift(month,1); selectedDay = null; showMonth(); };
+  showMonth();
 
   function plot(comparison){
     const lines=[['模拟盘','#0c6855',curve.map(c=>c.nav)],[benchmark,'#6475c4',curve.map(c=>c.benchmark_nav)]];
