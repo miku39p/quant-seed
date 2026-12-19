@@ -9,7 +9,7 @@ from starlette.responses import JSONResponse
 from .. import paper
 from ..data import manager
 from ..quality import calendar
-from . import jobs
+from . import jobs, signal_tracks
 
 
 def read(request):
@@ -54,7 +54,8 @@ def command(body, active):
 
 
 def tick(active, policy):
-    if not paper.DATABASE.is_file() or jobs.has_pending():
+    tracking = signal_tracks.has_automatic()
+    if (not paper.DATABASE.is_file() and not tracking) or jobs.has_pending():
         return
     free = jobs.available_mb()
     if free is not None and free < max(policy.min_available_memory_mb, policy.memory_reserve_mb):
@@ -63,10 +64,14 @@ def tick(active, policy):
         return
     with manager.lock("snapshot.lock", shared=True):
         data = active()
-        due = paper.due_accounts(calendar(data)[-1])
-        if not due:
+        due = paper.due_accounts(calendar(data)[-1]) if paper.DATABASE.is_file() else []
+        if not due and not tracking:
             return
         with jobs.engine_lock():
+            if tracking:
+                signal_tracks.tick(data)
+            if not due:
+                return
             try:
                 paper.advance(data, due[0], automatic=True, limit=1)
             except jobs.Busy:

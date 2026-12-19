@@ -302,7 +302,8 @@ def _rebalance(rows, quotes, holdings, cash, day, costs):
 
 def generate_signals(data: Path, *, universe=None, requested_date=None, topk=None, cash=100_000.0,
                      exposure=None, strategy=None, params=None, strategy_specs=None, config_path=None,
-                     case_key=None, positions=None, trading_overrides=None, interval=None) -> dict:
+                     case_key=None, positions=None, trading_overrides=None, interval=None,
+                     backtest_case=None) -> dict:
     data = Path(data)
     if type(cash) not in (int, float) or not 0 <= cash <= (2**53 - 1) / 100:
         raise ValueError("可用资金必须是能精确到分的非负有限数")
@@ -311,8 +312,12 @@ def generate_signals(data: Path, *, universe=None, requested_date=None, topk=Non
     dates = resolve_dates(data, requested_date)
     signal = pd.Timestamp(dates["signal_date"])
     execution = pd.Timestamp(dates["execution_date"])
-    case, key = build_case(universe=universe, topk=topk, exposure=exposure, strategy=strategy,
-                           params=params, strategy_specs=strategy_specs, config_path=config_path, case_key=case_key)
+    if backtest_case is None:
+        case, key = build_case(universe=universe, topk=topk, exposure=exposure, strategy=strategy,
+                               params=params, strategy_specs=strategy_specs, config_path=config_path,
+                               case_key=case_key)
+    else:
+        case, key = backtest_case
     if interval is None:
         interval = case.interval
     if type(interval) is not int or not 1 <= interval <= 2**31 - 1:

@@ -1308,7 +1308,7 @@ async function navigate(){
   }
   if(route==='factor')return factorPage(current);
   if(route==='paper')return paperPage(current,id,key);
-  if(route==='signals')return signalsPage(current);
+  if(route==='signals')return signalsPage(current,id,key);
   if(route==='new'&&!id)return buildForm();
   if(route==='retry'){
     const p=await api('jobs/'+encodeURIComponent(id)+'/options');

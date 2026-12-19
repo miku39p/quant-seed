@@ -1,0 +1,160 @@
+"""Backtest-bound signal records and their automated lifecycle."""
+
+import asyncio
+import json
+import tempfile
+import unittest
+from contextlib import chdir
+from pathlib import Path
+from unittest.mock import patch
+
+from ashare_quant.cli import parse_args, write_json
+from ashare_quant.config import TRADING_DEFAULTS
+from ashare_quant.web import jobs, paper, results, signal_tracks
+from ashare_quant.web.app import create_app
+from ashare_quant.web.resources import Resources
+from tests.test_signals import make_snapshot
+from tests.test_web import RUN, http
+
+
+class SignalTrackTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(chdir(self.root))
+        self.days = list(make_snapshot(self.root))
+        self.case = dict(portfolio=dict(universe="csi300", exposure=0.8, interval=2),
+                         strategies=[dict(name="momentum", weight=0.75, count=2, params={"lookback": 3}),
+                                     dict(name="reversal", weight=0.25, count=1, params={"lookback": 2})])
+        self.costs = TRADING_DEFAULTS | dict(open_cost=0.002, close_cost=0.003,
+                                             min_cost=7.1, slippage_bps=12, max_participation=0.05)
+        self.archive = results.RUNS / RUN
+        self.config = dict(run_id=RUN, cash=43210, cases={"case1": self.case}, **self.costs)
+        self.manifest = dict(status="success", cases={"case1": dict(status="success")})
+        self.app = create_app(parse_args(["serve", "--data", str(self.root)]))
+        self.policy = Resources(min_free_disk_mb=0, min_available_memory_mb=0, memory_reserve_mb=0)
+        jobs.initialize()
+
+    def write_archive(self):
+        self.archive.mkdir(parents=True, exist_ok=True)
+        write_json(self.archive / "config.json", self.config)
+        write_json(self.archive / "manifest.json", self.manifest)
+        if not self.manifest.get("batch"):
+            out = self.archive / "cases/case1"
+            out.mkdir(parents=True, exist_ok=True)
+            write_json(out / "metrics.json", {"fills": 1})
+
+    def request(self, url="", body=None, code=200, **kwargs):
+        status, raw = asyncio.run(http(self.app, "/api/signals/records" + url, body, **kwargs))
+        self.assertEqual(status, code, raw)
+        if status != 403:
+            return json.loads(raw)
+
+    def create(self, **kwargs):
+        return self.request(body=dict(action="create", run_id=RUN, case_key="case1", start=self.days[4], **kwargs))
+
+    def test_inherits_backtest_configuration_and_saves_details_once(self):
+        self.assertEqual(self.request()["sources"], [])
+        self.write_archive()
+        source = self.request()["sources"][0]
+        self.assertEqual(source["spec"]["cash"], 43210)
+        self.assertEqual(source["spec"]["portfolio"], self.case["portfolio"])
+        self.assertEqual(source["spec"]["trading"], self.costs)
+        command = dict(action="create", run_id=RUN, case_key="case1", start=self.days[4])
+        self.request(body=command | dict(cash=1), code=400)
+        self.request(body=command | dict(start="2025-01-12"), code=400)
+        self.request(body=command | dict(case_key="future"), code=404)
+        self.request(body=command, code=403, origin="http://elsewhere.example")
+        record = self.create(positions="SZ000001 100")
+        self.assertEqual(self.create(positions={"SZ000001": 100})["id"], record["id"])
+        self.assertFalse(record["auto"])
+        self.assertEqual(record["next_date"], self.days[6])
+        self.assertEqual(self.request("?records=1"), dict(records=[record]))
+        detail = self.request(f"/{record['id']}")
+        result = detail["result"]
+        self.assertEqual(result["trading"], self.costs)
+        self.assertEqual(result["case_key"], "case1")
+        self.assertEqual(result["strategies"], self.case["strategies"])
+        self.assertEqual(result["interval"], 2)
+        self.assertEqual(result["exposure"], 0.8)
+        self.assertEqual(result["summary"]["input_cash"], 43210)
+        self.assertIn("SZ000001", [order["instrument"] for order in result["rebalance_orders"]])
+        self.assertEqual(len(detail["history"]), 1)
+
+    def test_calendar_schedule_background_worker_and_delivery_cursor(self):
+        self.write_archive()
+        calendar_path = self.root / "calendars/day.txt"
+        full = calendar_path.read_text()
+        calendar_path.write_text("\n".join(self.days[:6]) + "\n")
+        record = self.create(positions="SZ000001 100")
+        key = record["id"]
+        self.request(body=dict(action="auto", key=key, enabled=True))
+        paper.tick(lambda: self.root, self.policy)
+        self.assertEqual(len(self.request(f"/{key}/events")["items"]), 1)
+        calendar_path.write_text(full)
+        paper.tick(lambda: self.root, self.policy)
+        paper.tick(lambda: self.root, self.policy)
+        paper.tick(lambda: self.root, self.policy)
+        detail = self.request(f"/{key}")
+        self.assertEqual([row["day"] for row in detail["history"]], self.days[4:9:2][::-1])
+        self.assertEqual(detail["result"]["rebalance_orders"], [])
+        self.assertIsNone(detail["track"]["next_date"])
+        with patch.object(signal_tracks, "EVENT_PAGE_SIZE", 2):
+            feed = self.request(f"/{key}/events")
+            self.assertEqual(feed["version"], 1)
+            self.assertTrue(feed["more"])
+            self.assertEqual([item["day"] for item in feed["items"]], self.days[4:8:2])
+            next_feed = self.request(f"/{key}/events?after={feed['after']}")
+            self.assertFalse(next_feed["more"])
+            self.assertEqual([item["day"] for item in next_feed["items"]], [self.days[8]])
+        first = feed["items"][0]
+        self.assertEqual(self.request(f"/{key}/events/{first['id']}")["result"]["signal_date"], self.days[4])
+        self.request(body=dict(action="auto", key=key, enabled=False))
+        self.assertFalse(signal_tracks.has_automatic())
+
+    def test_renames_immediately_and_cannot_archive_after_source_removal(self):
+        self.write_archive()
+        record = self.create()
+        key = record["id"]
+        self.request(body=dict(action="auto", key=key, enabled=True))
+        results.annotate(RUN, {"name": "新名称"})
+        self.assertEqual(self.request()["records"][0]["name"], "新名称")
+        results.annotate(RUN, {"name": ""})
+        self.assertEqual(self.request()["records"][0]["name"], "沪深 300 · 组合策略")
+        results.annotate(RUN, {"name": "删前改名"})
+        generate = signal_tracks._generate
+
+        def remove_after_generation(*args, **kwargs):
+            result = generate(*args, **kwargs)
+            results.delete_case(RUN, "case1", ["case1"])
+            return result
+
+        with patch.object(signal_tracks, "_generate", side_effect=remove_after_generation):
+            paper.tick(lambda: self.root, self.policy)
+        self.assertFalse(signal_tracks.has_automatic())
+        detail = self.request(f"/{key}")
+        self.assertEqual(detail["track"]["name"], "删前改名")
+        self.assertEqual(detail["track"]["status"], "deleted")
+        self.assertFalse(detail["track"]["auto"])
+        self.assertIsNone(detail["track"]["next_date"])
+        self.assertEqual(len(detail["history"]), 1)
+        self.assertEqual(self.request()["sources"], [])
+        self.request(body=dict(action="auto", key=key, enabled=True), code=400)
+        self.request(body=dict(action="delete", key=key))
+        self.request(f"/{key}/events", code=404)
+        self.request(f"/{key}", code=404)
+
+    def test_batch_only_offers_successful_concrete_parameter_combinations(self):
+        self.config.update(cases={"g1": self.case,
+                                  "g2": self.case | {"portfolio": self.case["portfolio"] | {"interval": 3}}},
+                           periods=[dict(start=self.days[3], end=self.days[8])],
+                           batch=dict(base={"case1": self.case}, labels={"interval": "调仓间隔"}))
+        success = dict(status="success", metrics={"net_return": 0.1})
+        self.manifest.update(status="incomplete", batch=True, cases={
+            "g1": dict(status="failed", periods=[dict(status="failed")]),
+            "g2": dict(status="success", periods=[success])})
+        self.write_archive()
+        sources = self.request()["sources"]
+        self.assertEqual([(s["case_key"], s["group"]) for s in sources], [("g2", "第 2 组")])
+        record = self.request(body=dict(action="create", run_id=RUN, case_key="g2", start=self.days[4]))
+        self.assertEqual(record["spec"]["portfolio"]["interval"], 3)
+        self.assertEqual(record["next_date"], self.days[7])

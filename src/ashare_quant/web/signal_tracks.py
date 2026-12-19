@@ -1,0 +1,353 @@
+"""Scheduled stock-selection records backed by completed backtest cases."""
+
+import json
+import logging
+import math
+import sqlite3
+from bisect import bisect_left
+from contextlib import closing, contextmanager
+from datetime import date, datetime, timezone
+from pathlib import Path
+
+from .. import strategies
+from ..cleanup import archive_lock
+from ..config import TRADING_DEFAULTS, UNIVERSES, _trading_value, parse_config
+from ..data import manager
+from ..quality import calendar
+from ..strategy_display import strategy_display
+from . import jobs, results
+
+DATABASE = Path("state/signal-tracks.db")
+EVENT_PAGE_SIZE = 25
+
+
+@contextmanager
+def database():
+    DATABASE.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with closing(sqlite3.connect(DATABASE)) as db, db:
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA foreign_keys=ON")
+        db.executescript("""
+            CREATE TABLE IF NOT EXISTS tracks (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL, case_key TEXT NOT NULL,
+                name TEXT NOT NULL, spec TEXT NOT NULL, start TEXT NOT NULL, positions TEXT NOT NULL,
+                auto INTEGER NOT NULL DEFAULT 0, error TEXT,
+                UNIQUE(run_id,case_key,start,positions));
+            CREATE TABLE IF NOT EXISTS events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, track_id INTEGER NOT NULL REFERENCES tracks ON DELETE CASCADE,
+                day TEXT NOT NULL, snapshot TEXT NOT NULL, created TEXT NOT NULL, result TEXT NOT NULL,
+                UNIQUE(track_id,day));
+        """)
+        yield db
+
+
+def _json(value):
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, allow_nan=False)
+
+
+def source_name(root, config):
+    notes = results.read(root, "notes.json") if (root / "notes.json").is_file() else {}
+    if notes.get("name"):
+        return notes["name"]
+    cases = list((config.get("batch", {}).get("base") or config["cases"]).values())
+    pools = {case["portfolio"]["universe"] for case in cases}
+    if len(pools) > 1:
+        return "跨股票池 · 方案对比"
+    pool = UNIVERSES[next(iter(pools))]
+    if len(cases) > 1:
+        return f"{pool} · 方案对比"
+    models = cases[0]["strategies"]
+    if len(models) > 1:
+        return f"{pool} · 组合策略"
+    name = models[0]["name"]
+    try:
+        title = strategy_display(name, strategies.load(name).parameters)["title"]
+    except (AttributeError, ImportError, ValueError):
+        title = name
+    return f"{pool} · {title if len(title) <= 8 else title[:7] + '…'}"
+
+
+def _case_source(root, config, manifest, key):
+    state = manifest["cases"].get(key, {})
+    if manifest.get("status") not in ("success", "incomplete") or state.get("status") != "success":
+        raise FileNotFoundError("回测方案已删除或未成功完成")
+    if manifest.get("batch"):
+        if not state.get("periods") or any(part.get("status") != "success" or not part.get("metrics")
+                                           for part in state["periods"]):
+            raise FileNotFoundError("批量回测组合尚未通过")
+    else:
+        case_dir = results.folder(root, key)
+        for label in (f"p{i}" for i in range(1, len(config.get("periods", [])) + 1)):
+            results.child(results.child(case_dir, label), "metrics.json")
+        if "periods" not in config:
+            results.child(case_dir, "metrics.json")
+    case = config["cases"][key]
+    cash = config["cash"]
+    if type(cash) not in (int, float) or not math.isfinite(cash) or cash <= 0:
+        raise ValueError("回测初始资金无效")
+    # Older archives predate optional trading controls. Use their documented defaults,
+    # independently of current runtime trading settings.
+    trading = {name: _trading_value(name, config.get(name, default), f"回测档案 {name}")
+               for name, default in TRADING_DEFAULTS.items()}
+    return dict(run_id=config["run_id"], case_key=key,
+                spec=dict(portfolio=case["portfolio"], strategies=case["strategies"], cash=cash, trading=trading))
+
+
+def _source(run_id, case_key):
+    if not isinstance(run_id, str) or not isinstance(case_key, str) or not results.CASE.fullmatch(case_key):
+        raise ValueError("请选择已完成的回测方案")
+    root, config, manifest = results.load(run_id)
+    return dict(_case_source(root, config, manifest, case_key), name=source_name(root, config))
+
+
+def _sources():
+    options = []
+    if results.RUNS.is_dir() and not results.RUNS.is_symlink():
+        for path in sorted(results.RUNS.iterdir(), reverse=True):
+            try:
+                root, config, manifest = results.load(path.name)
+                name = source_name(root, config)
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                continue
+            for key in config["cases"]:
+                try:
+                    option = _case_source(root, config, manifest, key)
+                except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                    continue
+                group = f"第 {key[1:]} 组" if manifest.get("batch") else key
+                options.append(dict(option, name=name, group=group,
+                                    start=config.get("actual_start"), end=config.get("actual_end")))
+    return options
+
+
+def _track(db, key):
+    row = db.execute("SELECT * FROM tracks WHERE id=?", (key,)).fetchone()
+    if row is None:
+        raise FileNotFoundError("信号记录已删除")
+    return row
+
+
+def _latest(db, key):
+    return db.execute("SELECT id,track_id,day,snapshot,created FROM events WHERE track_id=? "
+                      "ORDER BY day DESC LIMIT 1", (key,)).fetchone()
+
+
+def _calendar(data):
+    if not (data / "calendars/day.txt").is_file():
+        return [], []
+    days = calendar(data)
+    path = data / "calendars/day_future.txt"
+    future = path.read_text().split() if path.is_file() else []
+    try:
+        valid = future[:len(days)] == days and all(
+            prev < item and date.fromisoformat(item).isoformat() == item
+            for prev, item in zip(future[len(days) - 1:], future[len(days):]))
+    except ValueError:
+        valid = False
+    return days, future if valid else days
+
+
+def _due_date(schedule, last, interval):
+    offset = bisect_left(schedule, last)
+    if offset == len(schedule) or schedule[offset] != last:
+        return None
+    i = offset + interval
+    return schedule[i] if i < len(schedule) else None
+
+
+def _metadata(row):
+    return {key: row[key] for key in ("id", "track_id", "day", "snapshot", "created")}
+
+
+def _refresh_source(db, row):
+    try:
+        source = _source(row["run_id"], row["case_key"])
+    except FileNotFoundError:
+        db.execute("UPDATE tracks SET auto=0 WHERE id=? AND auto=1", (row["id"],))
+        return row["name"], "deleted"
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        db.execute("UPDATE tracks SET auto=0 WHERE id=? AND auto=1", (row["id"],))
+        return row["name"], "invalid"
+    name = source["name"]
+    if name != row["name"]:
+        db.execute("UPDATE tracks SET name=? WHERE id=?", (name, row["id"]))
+    if source["spec"] != json.loads(row["spec"]):
+        db.execute("UPDATE tracks SET auto=0 WHERE id=? AND auto=1", (row["id"],))
+        return name, "changed"
+    return name, "ready"
+
+
+def _summary(db, row, days, schedule):
+    spec = json.loads(row["spec"])
+    latest = _latest(db, row["id"])
+    name, status = _refresh_source(db, row)
+    return dict(id=row["id"], run_id=row["run_id"], case_key=row["case_key"], name=name,
+                status=status, auto=bool(row["auto"]) and status == "ready", error=row["error"],
+                start=row["start"], spec=spec, last=_metadata(latest),
+                next_date=_due_date(schedule, latest["day"], spec["portfolio"]["interval"])
+                if status == "ready" and latest["day"] in days else None)
+
+
+def overview(data, *, include_sources=True):
+    days, schedule = _calendar(data)
+    with archive_lock():
+        records = []
+        if DATABASE.is_file():
+            with database() as db:
+                records = [_summary(db, row, days, schedule)
+                           for row in db.execute("SELECT * FROM tracks ORDER BY id DESC").fetchall()]
+        if not include_sources:
+            return dict(records=records)
+        sources = _sources()
+    return dict(records=records, sources=sources, snapshot=data.resolve().name, universes=UNIVERSES,
+                first=days[0] if days else None, latest=days[-1] if days else None)
+
+
+def _generate(data, spec, key, start, positions=None):
+    from ..signals import generate_signals
+
+    _, cases = parse_config(_json(dict(version=1, cases={
+        key: dict(portfolio=spec["portfolio"], strategies=spec["strategies"])})))
+    return generate_signals(data, requested_date=start, positions=positions,
+                            cash=spec["cash"], trading_overrides=spec["trading"],
+                            backtest_case=(cases[key], key))
+
+
+def _save(db, key, result):
+    db.execute("INSERT INTO events(track_id,day,snapshot,created,result) VALUES (?,?,?,?,?)", (
+        key, result["signal_date"], result["snapshot"], datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        _json(result)))
+
+
+def create(data, *, run_id, case_key, start, positions=None):
+    from ..signals import parse_positions
+
+    days, schedule = _calendar(data)
+    if not isinstance(start, str) or start not in days:
+        raise ValueError("信号开始日期必须是已有行情的交易日")
+    raw = _json(parse_positions(positions))
+    with archive_lock(), database() as db:
+        source = _source(run_id, case_key)
+        existing = db.execute("SELECT * FROM tracks WHERE run_id=? AND case_key=? AND start=? AND positions=?",
+                              (run_id, case_key, start, raw)).fetchone()
+        if existing:
+            return _summary(db, existing, days, schedule)
+    result = _generate(data, source["spec"], case_key, start, json.loads(raw))
+    with archive_lock(), database() as db:
+        current = _source(run_id, case_key)
+        if current["spec"] != source["spec"]:
+            raise jobs.Busy("回测方案已变化，请刷新后重试")
+        key = db.execute("INSERT INTO tracks(run_id,case_key,name,spec,start,positions) VALUES (?,?,?,?,?,?)",
+                         (run_id, case_key, current["name"], _json(source["spec"]), start, raw)).lastrowid
+        _save(db, key, result)
+        return _summary(db, _track(db, key), days, schedule)
+
+
+def toggle(key, enabled):
+    if type(enabled) is not bool:
+        raise ValueError("自动生成开关必须为布尔值")
+    with archive_lock(), database() as db:
+        _, status = _refresh_source(db, _track(db, key))
+        if status == "ready" or not enabled:
+            db.execute("UPDATE tracks SET auto=?,error=NULL WHERE id=?", (enabled, key))
+    if status != "ready" and enabled:
+        raise ValueError("来源回测已删除或不可用")
+    return dict(auto=enabled)
+
+
+def delete(key):
+    with archive_lock(), database() as db:
+        if not db.execute("DELETE FROM tracks WHERE id=?", (key,)).rowcount:
+            raise FileNotFoundError("信号记录已删除")
+    return dict(ok=True)
+
+
+def renamed(run_id, name):
+    # The archive lock is already held by the caller.
+    if DATABASE.is_file():
+        with database() as db:
+            db.execute("UPDATE tracks SET name=? WHERE run_id=?", (name, run_id))
+
+
+def events(key, *, after=0):
+    """A versioned, ordered feed for future delivery clients. Fetch full details by event ID."""
+    if type(after) is not int or not 0 <= after <= 2**63 - 1:
+        raise ValueError("无效的信号游标")
+    with database() as db:
+        _track(db, key)
+        rows = db.execute("SELECT id,track_id,day,snapshot,created FROM events WHERE track_id=? AND id>? "
+                          "ORDER BY id LIMIT ?", (key, after, EVENT_PAGE_SIZE + 1)).fetchall()
+        items = [_metadata(row) for row in rows[:EVENT_PAGE_SIZE]]
+    return dict(version=1, items=items, after=items[-1]["id"] if items else after, more=len(rows) > EVENT_PAGE_SIZE)
+
+
+def detail(data, key, event_id=None):
+    days, schedule = _calendar(data)
+    with archive_lock(), database() as db:
+        track = _summary(db, _track(db, key), days, schedule)
+        event = db.execute("SELECT * FROM events WHERE track_id=? AND id=?",
+                           (key, track["last"]["id"] if event_id is None else event_id)).fetchone()
+        if event is None:
+            raise FileNotFoundError("找不到信号")
+        history = [dict(row) for row in db.execute(
+            "SELECT id,day FROM events WHERE track_id=? ORDER BY day DESC", (key,))]
+        return dict(version=1, track=track, signal=_metadata(event), history=history, result=json.loads(event["result"]))
+
+
+def has_automatic():
+    if not DATABASE.is_file():
+        return False
+    with database() as db:
+        return db.execute("SELECT 1 FROM tracks WHERE auto=1 LIMIT 1").fetchone() is not None
+
+
+def tick(data):
+    """Advance one due record per poll. The caller holds the Qlib and snapshot locks."""
+    days, schedule = _calendar(data)
+    with archive_lock(), database() as db:
+        due = []
+        for row in db.execute("SELECT * FROM tracks WHERE auto=1").fetchall():
+            item = _summary(db, row, days, schedule)
+            if item["auto"] and item["next_date"] and item["next_date"] <= days[-1]:
+                due.append(item)
+    if not due:
+        return False
+    item = min(due, key=lambda x: (x["next_date"], x["id"]))
+    key = item["id"]
+    result = None
+    try:
+        # Holdings are supplied at creation only. Automatic signals have no fills to reconcile.
+        result = _generate(data, item["spec"], item["case_key"], item["next_date"])
+    except Exception as exc:
+        logging.exception("信号记录 %s 在 %s 自动生成失败", key, item["next_date"])
+        error = (str(exc) or type(exc).__name__)[:350]
+    with archive_lock(), database() as db:
+        row = db.execute("SELECT * FROM tracks WHERE id=? AND auto=1", (key,)).fetchone()
+        if row:
+            current = _summary(db, row, days, schedule)
+            if current["auto"] and current["next_date"] == item["next_date"]:
+                if result is None:
+                    db.execute("UPDATE tracks SET auto=0,error=? WHERE id=?", (error, key))
+                else:
+                    _save(db, key, result)
+    return True
+
+
+def command(body, active):
+    if not isinstance(body, dict):
+        raise ValueError("无效的信号操作")
+    args = dict(body)
+    action = args.pop("action", None)
+    if action == "create":
+        if args.keys() - {"run_id", "case_key", "start", "positions", "snapshot"}:
+            raise ValueError("信号的策略参数和资金由回测方案决定")
+        if not {"run_id", "case_key", "start"} <= args.keys():
+            raise ValueError("请选择回测方案并填写信号开始日期")
+        with manager.lock("snapshot.lock", shared=True, wait=True), jobs.engine_lock():
+            return create(active(args), **args)
+    if type(args.get("key")) is int:
+        if action == "auto" and args.keys() == {"key", "enabled"}:
+            return toggle(**args)
+        if action == "delete" and args.keys() == {"key"}:
+            return delete(**args)
+    raise ValueError("无效的信号操作")

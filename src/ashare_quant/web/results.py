@@ -175,7 +175,7 @@ def annotate(run_id, data):
     if "favorite" in data and type(data["favorite"]) is not bool:
         raise ValueError("收藏状态无效")
     with _index_lock, archive_lock():
-        root, _, _ = load(run_id)
+        root, config, _ = load(run_id)
         marker = root / ".keep"
         if any(p.is_symlink() for p in (marker, root / "notes.json", root / "notes.tmp")):
             raise ValueError("无法编辑链接文件")
@@ -183,6 +183,10 @@ def annotate(run_id, data):
         if data.keys() & {"name", "note"}:
             before = _summary(run_id)
             write_json(root / "notes.json", {k: data.get(k, before[k]).strip() for k in ("name", "note")})
+            if "name" in data:
+                from . import signal_tracks
+                if signal_tracks.DATABASE.is_file():
+                    signal_tracks.renamed(run_id, signal_tracks.source_name(root, config))
         if data.get("favorite"):
             marker.touch(exist_ok=True)
         elif data.get("favorite") is False and marker.exists():

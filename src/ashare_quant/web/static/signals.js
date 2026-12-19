@@ -1,218 +1,219 @@
 'use strict';
 
-async function signalsPage(current){
-  const cat = await api('signals/catalog');
-  if (current !== version) return;
-  if (!cat.signal_date) {
-    page.innerHTML = '<section>暂无可用行情，请先到<a href="#data">数据管理</a>更新快照。</section>';
-    return;
-  }
-  const modelNames = Object.keys(cat.models || {});
-  if (!modelNames.length) {
-    page.innerHTML = '<section class="empty">当前没有可用策略，请先检查策略目录。</section>';
-    return;
-  }
+const signalRecordsApi = 'signals/records';
+const signalTitle = record => record.name + '的信号';
+const signalRecordLink = record => '#signals/' + record.id;
+const signalSourceStatus = record =>
+  ({deleted:'回测记录已删除', invalid:'来源回测不可用', changed:'来源回测方案已变化'}[record.status]);
 
-  let stratRows = [{
-    name: modelNames.includes('momentum') ? 'momentum' : modelNames[0],
-    weight: 100,
-    params: {},
-  }];
-  function clearResult(){
-    $('sigResult').replaceChildren();
-    $('sigError').textContent = '';
-  }
-
-  function readRows(){
-    document.querySelectorAll('.sig-strat-row').forEach((el, i) => {
-      const row = stratRows[i];
-      row.params = readParams(el, cat.models[row.name]);
-      row.weight = Number(el.querySelector('[data-sig-weight]')?.value ?? 100);
-    });
-  }
-
-  function renderStratRows(){
-    const multi = stratRows.length > 1;
-    const container = $('sigStrategies');
-    if (!container) return;
-    container.innerHTML = stratRows.map((row, idx) => {
-      const meta = cat.models[row.name] || {};
-      const options = modelNames.map(name => option(name, cat.models[name].title || name, row.name)).join('');
-      const paramInputs = params(row.name, row.params, meta);
-      const weightInput = multi ? `<label>权重（%）
-        <input type="number" min="1" max="99" step="1" required data-sig-idx="${idx}" data-sig-weight="1" value="${esc(row.weight)}">
-      </label>` : '';
-      return `<div class="signal sig-strat-row">
-        <div class="row">
-          <b>${multi ? '子策略 ' + (idx + 1) : '选股策略'}</b>
-          ${multi ? `<button type="button" class="subtle danger" data-sig-remove="${idx}">移除</button>` : ''}
-        </div>
-        <div class="fields">
-          <label>策略名称
-            <select data-sig-idx="${idx}" data-sig-name="1">${options}</select>
-          </label>
-          ${weightInput}
-          ${paramInputs}
-        </div>
-        ${meta.description ? `<small>${esc(meta.description)}</small>` : ''}
-      </div>`;
-    }).join('');
-    const addBtn = $('sigAddStrat');
-    if (addBtn) addBtn.disabled = stratRows.length >= (cat.max_strategies || 8);
-  }
-
-  const universeOptions = Object.entries(cat.universes || {}).map(([k, label]) =>
-    `<option value="${esc(k)}"${k === (cat.default_universe || 'csi300') ? ' selected' : ''}>${esc(label)}（${esc(k)}）</option>`
-  ).join('');
-
-  page.innerHTML = `
-    <div class="row">
-      <div>
-        <h1>每日选股与信号生成</h1>
-        <p>严格按信号日收盘及之前可用行情打分，按板块手数规则与交易成本折算目标股数。</p>
-      </div>
-      <span class="pill">快照 ${esc(cat.snapshot || '未就绪')}</span>
+function signalRecordCard(record){
+  const status = signalSourceStatus(record);
+  const name = esc(signalTitle(record));
+  return `<article class="signal-record${status ? ' inactive' : ''}">
+    <a class="signal-record-link" id="signal-link-${record.id}" href="${signalRecordLink(record)}">
+      <div><strong>${name}</strong><small>最近信号 ${esc(record.last.day)}</small></div>
+      <span aria-hidden="true">›</span>
+    </a>
+    <div class="signal-record-actions">
+      ${status ? `<small class="pill">${status}</small>` :
+        `<small>下个信号日期 <time>${esc(record.next_date || '待更新交易日历')}</time></small>`}
+      <label class="signal-auto">
+        <input type="checkbox" id="signal-auto-${record.id}" data-signal-auto="${record.id}" aria-label="${name} 自动生成"
+          ${record.auto ? 'checked' : ''} ${status ? 'disabled' : ''}> 自动生成
+      </label>
+      <button type="button" class="subtle caseMore" id="signal-menu-${record.id}" data-signal-delete="${record.id}"
+        aria-label="${name} 更多操作" aria-haspopup="dialog">···</button>
     </div>
+    ${record.error && !status ? `<p class="error" role="status">${esc(record.error)}</p>` : ''}
+  </article>`;
+}
+
+function signalSourceSummary(source, universes){
+  const {portfolio, strategies, cash, trading} = source.spec;
+  const rate = n => Number((n * 100).toFixed(6)) + '%';
+  const fields = [
+    ['股票池', universes[portfolio.universe] || portfolio.universe],
+    [strategies.length === 1 ? '选股数量' : '各策略选股数量', strategies.map(s => s.count + ' 只').join(' / ')],
+    ['调仓间隔', portfolio.interval + ' 个交易日'],
+    ['可用资金', '¥' + num(cash)],
+    ['目标仓位', rate(portfolio.exposure)],
+    ['手续费', `买 ${rate(trading.open_cost)} / 卖 ${rate(trading.close_cost)}，最低 ¥${num(trading.min_cost)}`],
+    ['滑点', trading.slippage_bps + ' bps，至少 ' + trading.min_slippage_ticks + ' 个价位'],
+    ['成交容量限制', trading.max_participation ? rate(trading.max_participation) : '关闭'],
+  ];
+  return `<dl class="signal-source">${fields.map(([label, value]) => `<div><dt>${label}</dt><dd>${esc(value)}</dd></div>`).join('')}</dl>`;
+}
+
+async function signalsPage(current, id, event){
+  if (id) {
+    const key = encodeURIComponent(id);
+    const url = signalRecordsApi + '/' + key + (event ? '/events/' + encodeURIComponent(event) : '');
+    const {track, signal, history, result} = await api(url);
+    if (current !== version) return;
+    const status = signalSourceStatus(track);
+    page.innerHTML = `
+      <a class="back" href="#signals">← 每日选股</a>
+      <div class="row"><h1>${esc(signalTitle(track))}</h1>${status ? `<span class="pill">${status}</span>` : ''}</div>
+      ${history.length > 1 ? `<label class="signal-history">信号日期
+        <select id="signalEvent">${history.map(item => option(item.id, item.day, signal.id)).join('')}</select>
+      </label>` : ''}
+      <div id="sigResult"></div>`;
+    const historySelect = $('signalEvent');
+    if (historySelect) historySelect.onchange = () => { location.hash = signalRecordLink(track) + '/' + historySelect.value; };
+    renderSignalResult(result);
+    return;
+  }
+
+  const data = await api(signalRecordsApi);
+  if (current !== version) return;
+  let records = data.records;
+  let pending = false;
+  page.innerHTML = `
+    <h1>每日选股</h1>
     <section>
-      ${cat.warnings?.length ? `<p class="error">${esc(cat.warnings.join(' '))}</p>` : ''}
-      <form id="sigForm"><fieldset>
-        <div id="sigStrategies"></div>
-        <div class="row" style="margin-bottom:14px">
-          <button type="button" id="sigAddStrat">＋ 添加组合策略</button>
-          <small>支持单策略或多策略加权组合（权重之和须为 100%）</small>
-        </div>
-        <div class="fields">
-          <label>股票池
-            <select id="sigUniverse">${universeOptions}</select>
-          </label>
-          <label>信号日期
-            <input type="date" id="sigDate" value="${esc(cat.signal_date || '')}"${cat.calendar_first ? ` min="${esc(cat.calendar_first)}"` : ''}${cat.calendar_last ? ` max="${esc(cat.calendar_last)}"` : ''}>
-          </label>
-          <label>每个策略选股数量
-            <input type="number" id="sigTopk" required min="1" max="500" step="1" value="${esc(cat.default_topk || 10)}">
-          </label>
-          <label>目标仓位（%）
-            <input type="number" id="sigExposure" required min="0.01" max="100" step="0.01" value="100">
-          </label>
-          <label>调仓间隔（交易日）<input type="number" id="sigInterval" min="1" step="1" value="1" required></label>
-          <label>可用资金（元）
-            <input type="number" id="sigCash" required min="0" step="0.01" value="${esc(cat.default_cash || 100000)}">
+      ${data.sources.length ? `<form id="sigForm"><fieldset ${data.latest ? '' : 'disabled'}>
+        <div class="fields signal-fields">
+          <label>回测方案<select id="sigSource" required>
+            ${data.sources.map((s, i) => `<option value="${i}">${esc(s.name)} · ${esc(s.group)}${s.start && s.end ?
+              ` · ${esc(s.start)} 至 ${esc(s.end)}` : ''} · ${created(s.run_id)}</option>`).join('')}
+          </select></label>
+          <label>信号开始日期
+            <input type="date" id="sigDate" required value="${esc(data.latest)}" min="${esc(data.first)}" max="${esc(data.latest)}">
           </label>
         </div>
+        <div id="sigSourceSummary"></div>
         <details class="sig-pos-box">
-          <summary>现有持仓（可选，用于生成先卖后买调仓单）</summary>
-          <label style="margin-top:10px">每行一只股票与股数（如 <code>SH600519 100</code> 或 <code>SZ000001:500</code>）
-            <textarea id="sigPositions" rows="4" placeholder="SH600519 100&#10;SZ000001 500"></textarea>
+          <summary>现有持仓（选填）</summary>
+          <label>仅用于首次调仓试算，每行填写一只股票代码和股数
+            <textarea id="sigPositions" rows="3" placeholder="SH600519 100&#10;SZ000001 500"></textarea>
           </label>
         </details>
-        <div class="row list">
-          <label>保存为策略（选填）<input id="sigSave" maxlength="64" placeholder="如 中证500动量"></label>
-          <small>填写名称后，生成时保存策略及本次信号、现金和持仓。留空仅试算。<a href="#paper">使用已有策略</a></small>
-        </div>
-        <div id="sigError" class="error" role="alert" style="margin-top:10px"></div>
-        <div class="row" style="margin-top:16px">
-          <button type="submit" class="primary" id="sigSubmit">生成信号</button>
-          <small>估算已计入手续费（买 ${(cat.trading.open_cost * 100).toFixed(2)}% / 卖 ${(cat.trading.close_cost * 100).toFixed(2)}%，最低 ¥${cat.trading.min_cost}）与滑点（${cat.trading.slippage_bps} bps）</small>
-        </div>
-      </fieldset></form>
+        <div class="row signal-submit"><button type="submit" class="primary">生成信号</button></div>
+      </fieldset></form>` : '<div class="row"><p>没有已完成的回测方案，请先新建并完成一次回测。</p><a class="btn primary" href="#new">新建回测</a></div>'}
+      ${data.sources.length && !data.latest ? '<p>暂无可用行情，请先到<a href="#data">数据管理</a>更新。</p>' : ''}
+      <p id="sigError" class="error" role="alert" hidden></p>
     </section>
-    <div id="sigResult"></div>
-  `;
+    <section>
+      <h2>信号记录</h2>
+      <div id="signalRecords"></div>
+      <p id="signalRecordError" class="error" role="alert" hidden></p>
+    </section>`;
 
-  renderStratRows();
-
-  $('sigForm').addEventListener('input', clearResult);
-  $('sigStrategies').addEventListener('change', e => {
-    if (!e.target.dataset.sigName) return;
-    clearResult();
-    readRows();
-    const row = stratRows[Number(e.target.dataset.sigIdx)];
-    row.name = e.target.value;
-    row.params = {};
-    renderStratRows();
-  });
-
-  $('sigStrategies').addEventListener('click', e => {
-    const btn = e.target.closest('button[data-sig-remove]');
-    if (!btn || stratRows.length <= 1) return;
-    clearResult();
-    readRows();
-    stratRows.splice(Number(btn.dataset.sigRemove), 1);
-    if (stratRows.length === 1) stratRows[0].weight = 100;
-    renderStratRows();
-  });
-
-  $('sigAddStrat').onclick = () => {
-    if (stratRows.length >= (cat.max_strategies || 8)) return;
-    clearResult();
-    readRows();
-    const used = new Set(stratRows.map(r => r.name));
-    const nextName = modelNames.find(n => !used.has(n)) || modelNames[0];
-    stratRows.push({
-      name: nextName,
-      weight: 50,
-      params: {},
-    });
-    const even = Math.floor(100 / stratRows.length);
-    stratRows.forEach((r, i) => { r.weight = i === 0 ? 100 - even * (stratRows.length - 1) : even; });
-    renderStratRows();
+  const list = $('signalRecords');
+  const dialog = $('caseOptions');
+  const showError = (el, message = '') => {
+    el.textContent = message;
+    el.hidden = !message;
   };
+  const renderRecords = () => {
+    const focused = list.contains(document.activeElement) ? document.activeElement.id : null;
+    list.innerHTML = records.map(signalRecordCard).join('') || '<p>生成信号后，记录会显示在这里。</p>';
+    if (focused) $(focused)?.focus({preventScroll:true});
+  };
+  renderRecords();
 
-  $('sigForm').onsubmit = async e => {
-    e.preventDefault();
-    const errEl = $('sigError');
-    const submitBtn = $('sigSubmit');
-    clearResult();
-    readRows();
-    const fieldset = e.currentTarget.querySelector('fieldset');
-    const topk = Number($('sigTopk').value);
-    const cash = Number($('sigCash').value);
-    const universe = $('sigUniverse').value;
-    const signal_date = $('sigDate').value || null;
-    const posText = $('sigPositions').value.trim();
-
-    const payload = {
-      universe,
-      signal_date,
-      topk,
-      cash,
-      exposure: Number($('sigExposure').value) / 100,
-      snapshot: cat.snapshot,
+  const sourceSelect = $('sigSource');
+  if (sourceSelect) {
+    sourceSelect.onchange = () => {
+      $('sigSourceSummary').innerHTML = signalSourceSummary(data.sources[Number(sourceSelect.value)], data.universes);
     };
-    payload.interval = Number($('sigInterval').value);
-    const name = $('sigSave').value.trim();
-    if (name) payload.save_as = name;
-    if (posText) payload.positions = posText;
-
-    if (stratRows.length === 1) {
-      payload.strategy = stratRows[0].name;
-      payload.params = stratRows[0].params;
-    } else {
-      const totalW = stratRows.reduce((acc, r) => acc + (Number(r.weight) || 0), 0);
-      if (Math.abs(totalW - 100) > 0.01) {
-        errEl.textContent = `多策略权重之和必须为 100%（当前为 ${totalW}%）`;
-        return;
+    sourceSelect.onchange();
+    $('sigForm').onsubmit = async e => {
+      e.preventDefault();
+      if (pending) return;
+      const fieldset = e.currentTarget.querySelector('fieldset');
+      const submit = fieldset.querySelector('button[type="submit"]');
+      const err = $('sigError');
+      const {run_id, case_key} = data.sources[Number(sourceSelect.value)];
+      showError(err);
+      pending = fieldset.disabled = true;
+      submit.textContent = '正在生成…';
+      try {
+        const record = await api(signalRecordsApi, {action:'create', run_id, case_key, start:$('sigDate').value,
+          positions:$('sigPositions').value, snapshot:data.snapshot});
+        if (current !== version) return;
+        records = [record, ...records.filter(item => item.id !== record.id)].sort((a,b) => b.id - a.id);
+        renderRecords();
+        list.querySelector(`a[href="${signalRecordLink(record)}"]`)?.focus();
+      } catch (error) {
+        showError(err, error.message);
+      } finally {
+        pending = fieldset.disabled = false;
+        submit.textContent = '生成信号';
       }
-      payload.strategies = stratRows.map(r => ({
-        name: r.name,
-        weight: Number(r.weight) / 100,
-        count: topk,
-        params: r.params,
-      }));
-    }
+    };
+  }
 
-    fieldset.disabled = true;
-    submitBtn.textContent = '正在计算信号…';
+  const recordError = $('signalRecordError');
+  list.onchange = async e => {
+    const control = e.target;
+    if (!control.dataset.signalAuto) return;
+    const key = Number(control.dataset.signalAuto);
+    const enabled = control.checked;
+    if (pending) { control.checked = !enabled; return; }
+    showError(recordError);
+    pending = control.disabled = true;
     try {
-      const res = await api('signals/generate', payload);
-      if (current === version && fieldset.isConnected) renderSignalResult(res);
-    } catch (err) {
-      errEl.textContent = err.message || '信号生成失败';
+      await api(signalRecordsApi, {action:'auto', key, enabled});
+      records = records.map(record => record.id === key ? {...record, auto:enabled, error:null} : record);
+      if (current === version) {
+        renderRecords();
+        list.querySelector(`[data-signal-auto="${key}"]`)?.focus();
+      }
+    } catch (error) {
+      control.checked = !enabled;
+      showError(recordError, error.message);
     } finally {
-      fieldset.disabled = false;
-      submitBtn.textContent = '生成信号';
+      pending = control.disabled = false;
     }
   };
+
+  list.onclick = e => {
+    const button = e.target.closest('[data-signal-delete]');
+    if (!button || pending) return;
+    const record = records.find(item => item.id === Number(button.dataset.signalDelete));
+    dialog.innerHTML = `<h2 id="optionTitle">删除信号记录？</h2>
+      <p>${esc(signalTitle(record))}</p><p>这条记录下的历史信号将一并删除。</p>
+      <p class="error" id="signalDeleteError" role="alert" hidden></p>
+      <div class="row"><button id="cancelSignalDelete" autofocus>取消</button>
+      <button class="confirmDelete" id="confirmSignalDelete">确认删除</button></div>`;
+    $('cancelSignalDelete').onclick = () => dialog.close();
+    $('confirmSignalDelete').onclick = async e => {
+      const confirm = e.currentTarget;
+      const err = $('signalDeleteError');
+      pending = confirm.disabled = true;
+      showError(err);
+      try {
+        await api(signalRecordsApi, {action:'delete', key:record.id});
+        if (current !== version) return;
+        dialog.close();
+        records = records.filter(item => item.id !== record.id);
+        renderRecords();
+      } catch (error) {
+        showError(err, error.message);
+      } finally {
+        pending = confirm.disabled = false;
+      }
+    };
+    dialog.showModal();
+  };
+
+  const refreshRecords = async () => {
+    if (pending || document.hidden || dialog.open) return;
+    const previous = records;
+    try {
+      const latest = await api(signalRecordsApi + '?records=1');
+      if (current === version && !pending && !dialog.open && records === previous &&
+          JSON.stringify(records) !== JSON.stringify(latest.records)) {
+        records = latest.records;
+        renderRecords();
+      }
+    } catch (error) {
+      if (current === version) showError(recordError, error.message);
+    }
+  };
+  const timer = setInterval(refreshRecords, 30000);
+  dispose = () => clearInterval(timer);
 }
 
 function renderSignalResult(res){

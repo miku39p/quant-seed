@@ -18,7 +18,7 @@ from ..config import (BENCHMARKS, DEFAULT_BENCHMARK, TRADING_DEFAULTS, UNIVERSES
                       benchmark_code, parse_config, trading_options)
 from ..data import manager, snapshot
 from ..periods import PeriodError, resolve_periods
-from . import jobs, results
+from . import jobs, results, signal_tracks
 from . import paper as desk
 from .models import catalog
 from .resources import load_resources
@@ -81,6 +81,17 @@ def create_app(args):
         if isinstance(body, dict) and body.pop("snapshot", tag) != tag:
             raise ValueError("行情版本已更新，请刷新后确认区间")
         return data
+
+    @manager.lock("snapshot.lock", shared=True, wait=True)
+    def tracked_signals(request):
+        params = request.path_params
+        if "key" in params:
+            return JSONResponse(signal_tracks.detail(active(), **params))
+        return JSONResponse(signal_tracks.overview(active(), include_sources="records" not in request.query_params))
+
+    def signal_events(request):
+        return JSONResponse(signal_tracks.events(request.path_params["key"],
+                                                 after=int(request.query_params.get("after", "0"))))
 
     def archived(run_id):
         _, config, _ = results.load(run_id)
@@ -247,6 +258,8 @@ def create_app(args):
             return JSONResponse(await run_in_threadpool(desk.command, body, active))
         if request.url.path == "/api/signals/generate":
             return JSONResponse(await run_in_threadpool(run_signals_api, body))
+        if request.url.path == "/api/signals/records":
+            return JSONResponse(await run_in_threadpool(signal_tracks.command, body, active))
         if "key" in request.path_params:
             if not isinstance(body, dict) or set(body) != {"cases"} or not isinstance(body["cases"], list):
                 raise ValueError("请确认要删除的方案")
@@ -338,6 +351,11 @@ def create_app(args):
         Route("/api/paper/accounts/{account_id:int}/session", desk.read),
         Route("/api/signals/catalog", signals_catalog),
         Route("/api/signals/generate", submit, methods=["POST"]),
+        Route("/api/signals/records", tracked_signals),
+        Route("/api/signals/records", submit, methods=["POST"]),
+        Route("/api/signals/records/{key:int}", tracked_signals),
+        Route("/api/signals/records/{key:int}/events", signal_events),
+        Route("/api/signals/records/{key:int}/events/{event_id:int}", tracked_signals),
         Route("/api/models", lambda r: JSONResponse(catalog())),
         Route("/api/runs", lambda r: JSONResponse(results.history())),
         Route("/api/runs/reindex", lambda r: JSONResponse(results.history(force=True)), methods=["POST"]),
