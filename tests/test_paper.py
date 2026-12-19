@@ -177,18 +177,6 @@ class PaperTests(unittest.TestCase):
         self.assertEqual((buy["side"], buy["remaining_shares"]), ("BUY", 7500))
         later = {(o["instrument"], o["side"]): o["remaining_shares"] for o in logged["2025-01-13"]}
         self.assertEqual(later, {("SH600001", "SELL"): 0, ("SH600002", "BUY"): 8000})
-        # Logs saved before remaining_shares existed are filled from that day's stored positions.
-        import json
-        with paper.database() as db:
-            for row in db.execute("SELECT id, detail FROM logs WHERE kind='调仓'").fetchall():
-                detail = json.loads(row["detail"])
-                for order in detail["orders"]:
-                    order.pop("remaining_shares", None)
-                db.execute("UPDATE logs SET detail=? WHERE id=?", (json.dumps(detail), row["id"]))
-        old = {d["day"]: [o for e in d["entries"] if e["kind"] == "调仓" for o in e["detail"]["orders"]]
-               for d in paper.detail(key)["logs"]}
-        self.assertEqual([o["remaining_shares"] for o in old[NEXT]], [7500])
-        self.assertEqual(sorted(o["remaining_shares"] for o in old["2025-01-13"]), [0, 8000])
 
     def test_limited_open_not_filled_or_reissued(self):
         self.quote("open", 3, 11.66)

@@ -230,7 +230,7 @@ async function paperPage(current, mode, id){
       return `<h3 class="title">调仓</h3><p>信号日 ${esc(d.signal_date||'—')}${d.track_name?' · '+esc(d.track_name):''} · 费用 ${amount(d.fee)} · 收盘现金 ${amount(d.cash)}</p>
         ${table(['证券','方向','委托股数','成交股数','剩余股数','成交价','成交额','费用','结果'], d.orders.map(o=>[esc(o.instrument),
           o.side==='BUY'?'买入':'卖出',num(o.requested_shares),num(o.filled_shares),
-          o.remaining_shares==null?'—':num(o.remaining_shares),money(o.price_cny),money(o.value),money(o.cost),
+          num(o.remaining_shares),money(o.price_cny),money(o.value),money(o.cost),
           (o.status==='reduced'?'部分成交 · ':o.status==='unfilled'?'未成交 · ':'')+esc(reason[o.reason]||o.reason)]),'')}`;
     }).join('');
   }

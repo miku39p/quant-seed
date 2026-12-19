@@ -493,17 +493,9 @@ def detail(key):
         rows = db.execute("SELECT * FROM logs WHERE account_id=? ORDER BY day, id", (key,)).fetchall()
         history = [dict(b, spec=json.loads(b["spec"])) for b in _bindings(db, key)]
         grouped = {}
-        books = {}
         for r in rows:
-            detail = json.loads(r["detail"])
-            if r["kind"] == "调仓" and any("remaining_shares" not in o for o in detail.get("orders", [])):
-                # Logs written before remaining_shares existed: read the day's stored closing positions.
-                if r["day"] not in books:
-                    row = db.execute("SELECT book FROM sessions WHERE account_id=? AND day=?", (key, r["day"])).fetchone()
-                    books[r["day"]] = json.loads(row["book"])["positions"] if row else {}
-                detail["orders"] = _with_remaining(detail["orders"], books[r["day"]])
             grouped.setdefault(r["day"], []).append(dict(id=r["id"], day=r["day"], kind=r["kind"],
-                                                         created=r["created"], detail=detail))
+                                                         created=r["created"], detail=json.loads(r["detail"])))
     return dict(account_id=key, account_name=account["name"],
                 logs=[dict(day=d, kinds=sorted({e["kind"] for e in items}, key=LOG_KINDS.index), entries=items)
                       for d, items in grouped.items()],
