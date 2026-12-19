@@ -63,14 +63,17 @@ class StrategyTests(unittest.TestCase):
         from ashare_quant.research import validate_expressions
         from ashare_quant.web.models import catalog
 
-        names = ["double_ma", "low_volatility", "momentum", "multi_factor", "reversal", "volume_momentum"]
+        names = ["amplitude", "double_ma", "low_volatility", "ma_deviation", "momentum", "multi_factor",
+                 "reversal", "volume_momentum", "volume_ratio"]
         self.assertTrue(set(names).issubset(strategies.available()))
         models = catalog()["models"]
         self.assertEqual(catalog()["warnings"], [])
         for name in names:
-            for field in ("title", "description", "style", "logic", "risk"):
+            for field in ("title", "description", "style", "logic", "formula", "risk"):
                 self.assertIsInstance(models[name].get(field), str, f"{name}.{field}")
                 self.assertTrue(models[name][field].strip(), f"{name}.{field}")
+            for parameter in models[name]["parameters"].values():
+                self.assertTrue(parameter["description"].strip(), name)
             cls = strategies.load(name)
             args = SimpleNamespace(count=2, **{k: v["default"] for k, v in models[name]["parameters"].items()})
             self.assertGreaterEqual(cls.history(args), 1)

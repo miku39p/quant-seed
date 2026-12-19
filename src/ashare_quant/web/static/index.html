@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#113b35">
-<title>Quant Seed · 回测工作台</title>
+<title>Quant Seed · 量化工作台</title>
 <link rel="stylesheet" href="/static/style.css">
 <script defer src="/static/report.js"></script>
 <script defer src="/static/benchmark.js"></script>
@@ -19,11 +19,33 @@
 </head>
 <body>
 <header><div class="wrap bar">
-  <a class="brand" href="#home" aria-label="Quant Seed 首页">
+  <a class="brand" id="homeLink" href="#home" aria-label="Quant Seed 总览">
     <svg width="32" height="32" viewBox="0 0 32 32" fill="none" aria-hidden="true"><rect width="32" height="32" rx="9" fill="#116955"/><path d="M9 23V15M16 23V10M23 23V6" stroke="#c3f5bb" stroke-width="3.7"/></svg>
     Quant Seed
   </a>
-  <nav><a href="#home">工作台</a><a href="#factor">因子研究</a><a href="#signals">每日选股</a><a href="#paper">模拟盘</a><a href="#history">历史回测</a><a href="#jobs">任务队列</a><a href="#data">数据管理</a></nav>
+  <nav id="primaryNav" aria-label="主导航">
+    <details>
+      <summary>研究</summary>
+      <div class="navLinks">
+        <a href="#factor">因子研究</a>
+        <a href="#history">回测记录</a>
+      </div>
+    </details>
+    <details>
+      <summary>选股与模拟</summary>
+      <div class="navLinks">
+        <a href="#signals">每日选股</a>
+        <a href="#paper">模拟盘</a>
+      </div>
+    </details>
+    <details>
+      <summary>管理</summary>
+      <div class="navLinks">
+        <a href="#jobs">任务队列</a>
+        <a href="#data">数据管理</a>
+      </div>
+    </details>
+  </nav>
   <a class="btn primary" href="#new">＋ 新建回测</a>
 </div></header>
 <div id="notice" role="alert" hidden></div>

@@ -37,9 +37,7 @@ async function signalsPage(current){
     if (!container) return;
     container.innerHTML = stratRows.map((row, idx) => {
       const meta = cat.models[row.name] || {};
-      const options = modelNames.map(n =>
-        `<option value="${esc(n)}"${n === row.name ? ' selected' : ''}>${esc(cat.models[n].title || n)}（${esc(n)}）</option>`
-      ).join('');
+      const options = modelNames.map(name => option(name, cat.models[name].title || name, row.name)).join('');
       const paramInputs = params(row.name, row.params, meta);
       const weightInput = multi ? `<label>权重（%）
         <input type="number" min="1" max="99" step="1" required data-sig-idx="${idx}" data-sig-weight="1" value="${esc(row.weight)}">

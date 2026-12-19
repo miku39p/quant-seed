@@ -286,10 +286,10 @@ function historyPage(id){
     if(id==='multi'||id==='normal')filter.multi=id==='multi';
     else if(filter.multi===null)filter.multi=runs.length>0&&runs.every(isMulti);
   }
-  page.innerHTML=`<h1>历史回测</h1>
+  page.innerHTML=`<h1>回测记录</h1>
     ${single?'<a href="#history">查看全部回测 →</a>':`<div id="historyTabs" role="group" aria-label="回测类型">
-      <button id="normalRuns" aria-controls="list">普通回测 <span></span></button>
-      <button id="multiRuns" aria-controls="list">多区间回测 <span></span></button>
+      <button id="normalRuns" aria-controls="list">普通回测</button>
+      <button id="multiRuns" aria-controls="list">多区间回测</button>
     </div>`}
     <div class="tools filters"><input class="search" type="search" id="search" placeholder="搜索名称、备注、方案、基准或日期" aria-label="筛选回测">
     <label class="check"><input type="checkbox" id="favorites">只看收藏</label>
@@ -308,11 +308,8 @@ function historyPage(id){
       return;
     }
     const list=matched.filter(r=>isMulti(r)===filter.multi);
-    const multiCount=filter.multi?list.length:matched.length-list.length;
     $('normalRuns').setAttribute('aria-pressed',String(!filter.multi));
     $('multiRuns').setAttribute('aria-pressed',String(filter.multi));
-    $('normalRuns').querySelector('span').textContent=matched.length-multiCount;
-    $('multiRuns').querySelector('span').textContent=multiCount;
     const empty=q||filter.favorite?'没有匹配的回测':filter.multi?'暂无多区间回测':'暂无普通回测';
     $('list').innerHTML=list.length?historyCards(list):`<div class="empty">${empty}</div>`;
   }
@@ -625,6 +622,7 @@ function strategyMeta(name){
   const m=opts.models[name];
   if(!m)return '';
   return [m.style?'<span class="pill">'+esc(m.style)+'</span> ':'',esc(m.description||''),
+    m.formula?'<br><strong>评分公式</strong> <code>'+esc(m.formula)+'</code>':'',
     m.logic?'<br>'+esc(m.logic):'',m.risk?'<br>风险提示：'+esc(m.risk):''].join('');
 }
 function signal(s){
@@ -1289,8 +1287,12 @@ async function navigate(){
   const [name,id,key,group]=location.hash.slice(1).split('/');
   route=name||'home';
   $('pickBar').hidden=true;
-  const tab=['compare','run','periods','batch'].includes(route)?'history':route;
-  for(const a of document.querySelectorAll('nav a'))a.classList.toggle('active',a.hash==='#'+tab);
+  const tab=['compare','run','periods','batch','case'].includes(route)?'history':route;
+  for(const link of document.querySelectorAll('#homeLink, #primaryNav a')){
+    const isCurrent=link.hash==='#'+tab;
+    if(isCurrent)link.setAttribute('aria-current',route===tab?'page':'location');
+    else link.removeAttribute('aria-current');
+  }
   page.innerHTML='正在加载…';
   if(['data','factor','new','retry','split'].includes(route)){
     const next=await api('options');
@@ -1455,8 +1457,26 @@ page.addEventListener('click',async e=>{
     await poll(true);
   }
 });
+const navGroups=[...$('primaryNav').querySelectorAll('details')];
+document.addEventListener('click',e=>{
+  const summary=e.target.closest('#primaryNav summary');
+  for(const group of navGroups){
+    if(group!==summary?.parentElement)group.open=false;
+  }
+});
+$('primaryNav').addEventListener('keydown',e=>{
+  const group=e.target.closest('details[open]');
+  if(e.key==='Escape'&&group){
+    e.preventDefault();
+    group.open=false;
+    group.querySelector('summary').focus();
+  }
+});
 window.addEventListener('unhandledrejection',e=>notice(e.reason.message));
-window.addEventListener('hashchange',navigate);
+window.addEventListener('hashchange',()=>{
+  for(const group of navGroups)group.open=false;
+  return navigate();
+});
 (async()=>{
   opts=await api('options');
   await poll();

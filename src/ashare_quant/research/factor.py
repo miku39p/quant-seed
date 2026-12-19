@@ -11,8 +11,8 @@ from jsonschema import Draft202012Validator
 
 from .. import strategies
 from ..config import UNIVERSES
-from ..quality import calendar, membership, quotes
-from ..strategy_display import strategy_display
+from ..quality import calendar, membership
+from ..strategy_display import strategy_catalog, strategy_display
 from ..strategies._expressions import validate_expressions
 from .labels import DEFAULT_HORIZONS, MAX_HORIZON, ENTRY_RULE, forward_returns, parse_horizons
 
@@ -26,218 +26,11 @@ MIN_CROSS_SECTION = 3
 BLOCK_CELLS = 500_000
 
 
-def _rolling(values, window, *, std=False):
-    # Avoid copying a separate window for every stock and day.
-    rolling = pd.DataFrame(values).rolling(window, min_periods=window)
-    result = rolling.std(ddof=1) if std else rolling.mean()
-    return result.to_numpy()[window - 1:]
-
-
-def _compute_momentum(arrays, left, signal_left, signal_right, params):
-    n = params["lookback"]
-    close = arrays["close"]
-    offset = signal_left - left
-    count = signal_right - signal_left
-    now = close[offset:offset + count]
-    prev = close[offset - n:offset - n + count]
-    valid = np.isfinite(now) & (now > 0) & np.isfinite(prev) & (prev > 0)
-    with np.errstate(divide="ignore", invalid="ignore"):
-        out = np.where(valid, now / prev - 1.0, np.nan)
-    return np.where(np.isfinite(out), out, np.nan)
-
-
-def _compute_reversal(arrays, left, signal_left, signal_right, params):
-    return -_compute_momentum(arrays, left, signal_left, signal_right, params)
-
-
-def _compute_low_volatility(arrays, left, signal_left, signal_right, params):
-    n = params["lookback"]
-    close = arrays["close"]
-    offset = signal_left - left
-    count = signal_right - signal_left
-    # Need n daily returns ending at each signal index -> n + 1 closes.
-    c_slice = close[offset - n:offset + count]
-    c_prev = c_slice[:-1]
-    c_curr = c_slice[1:]
-    valid_ret = np.isfinite(c_curr) & (c_curr > 0) & np.isfinite(c_prev) & (c_prev > 0)
-    with np.errstate(divide="ignore", invalid="ignore"):
-        rets = np.where(valid_ret, c_curr / c_prev - 1.0, np.nan)
-    return -_rolling(rets, n, std=True)
-
-
-def _compute_volume_ratio(arrays, left, signal_left, signal_right, params):
-    n = params["lookback"]
-    short = 5
-    vol = arrays["volume"]
-    offset = signal_left - left
-    count = signal_right - signal_left
-    v_slice = vol[offset - n + 1:offset + count]
-    valid_v = np.isfinite(v_slice) & (v_slice > 0)
-    clean_v = np.where(valid_v, v_slice, np.nan)
-    long_mean = _rolling(clean_v, n)
-    short_mean = _rolling(clean_v[n - short:], short)
-    ok = long_mean > 0
-    with np.errstate(divide="ignore", invalid="ignore"):
-        ratio = np.where(ok, short_mean / long_mean, np.nan)
-    return np.where(np.isfinite(ratio), ratio, np.nan)
-
-
-def _compute_ma_deviation(arrays, left, signal_left, signal_right, params):
-    n = params["lookback"]
-    close = arrays["close"]
-    offset = signal_left - left
-    count = signal_right - signal_left
-    c_slice = close[offset - n + 1:offset + count]
-    valid_c = np.isfinite(c_slice) & (c_slice > 0)
-    clean_c = np.where(valid_c, c_slice, np.nan)
-    mean_c = _rolling(clean_c, n)
-    curr_c = clean_c[n - 1:]
-    ok = (mean_c > 0) & (curr_c > 0)
-    with np.errstate(divide="ignore", invalid="ignore"):
-        dev = np.where(ok, curr_c / mean_c - 1.0, np.nan)
-    return np.where(np.isfinite(dev), dev, np.nan)
-
-
-def _compute_amplitude(arrays, left, signal_left, signal_right, params):
-    n = params["lookback"]
-    high = arrays["high"]
-    low = arrays["low"]
-    close = arrays["close"]
-    offset = signal_left - left
-    count = signal_right - signal_left
-    h_slice = high[offset - n + 1:offset + count]
-    l_slice = low[offset - n + 1:offset + count]
-    prev_c = close[offset - n:offset + count - 1]
-    valid = (np.isfinite(h_slice) & np.isfinite(l_slice) & np.isfinite(prev_c)
-             & (prev_c > 0) & (l_slice > 0) & (h_slice >= l_slice))
-    with np.errstate(divide="ignore", invalid="ignore"):
-        amp = np.where(valid, (h_slice - l_slice) / prev_c, np.nan)
-    return -_rolling(amp, n)
-
-
-BUILTIN_FACTORS = {
-    "momentum": {
-        "title": "动量",
-        "description": "过去 N 个交易日累计涨跌幅，衡量中期趋势延续性。",
-        "direction": "分数越高表示过去涨幅越大（正向动量）",
-        "expression": "$close / Ref($close, {lookback}) - 1",
-        "fields": ("close",),
-        "warmup": lambda p: p["lookback"],
-        "compute": _compute_momentum,
-        "parameters": {
-            "lookback": {
-                "type": "integer", "minimum": 1, "maximum": 250, "default": 20,
-                "title": "回看交易日", "description": "计算涨幅的回看窗口长度",
-            },
-        },
-    },
-    "reversal": {
-        "title": "短期反转",
-        "description": "过去 N 个交易日涨跌幅的相反数，衡量超跌反弹效应。",
-        "direction": "分数越高表示过去跌幅越大（反转看多）",
-        "expression": "-($close / Ref($close, {lookback}) - 1)",
-        "fields": ("close",),
-        "warmup": lambda p: p["lookback"],
-        "compute": _compute_reversal,
-        "parameters": {
-            "lookback": {
-                "type": "integer", "minimum": 1, "maximum": 250, "default": 5,
-                "title": "回看交易日", "description": "计算短期反转的回看窗口长度",
-            },
-        },
-    },
-    "low_volatility": {
-        "title": "低波动",
-        "description": "过去 N 个交易日日收益率标准差的相反数，衡量价格稳定性。",
-        "direction": "分数越高表示历史波动率越低（低波优先）",
-        "expression": "-Std($close / Ref($close, 1) - 1, {lookback})",
-        "fields": ("close",),
-        "warmup": lambda p: p["lookback"],
-        "compute": _compute_low_volatility,
-        "parameters": {
-            "lookback": {
-                "type": "integer", "minimum": 2, "maximum": 250, "default": 20,
-                "title": "波动窗口", "description": "计算日收益标准差的交易日数",
-            },
-        },
-    },
-    "volume_ratio": {
-        "title": "量比",
-        "description": "近 5 日平均成交量与过去 N 日平均成交量之比，衡量交投活跃度变化。",
-        "direction": "分数越高表示近期相对放量",
-        "expression": "Mean($volume, 5) / Mean($volume, {lookback})",
-        "fields": ("volume",),
-        "warmup": lambda p: p["lookback"] - 1,
-        "compute": _compute_volume_ratio,
-        "parameters": {
-            "lookback": {
-                "type": "integer", "minimum": 6, "maximum": 250, "default": 20,
-                "title": "基准均量窗口", "description": "作为对比基准的长期均量交易日数（至少 6 日）",
-            },
-        },
-    },
-    "ma_deviation": {
-        "title": "均线偏离",
-        "description": "收盘价相对 N 日均线的偏离幅度，衡量价格相对均线的位置。",
-        "direction": "分数越高表示收盘价高于均线越多",
-        "expression": "$close / Mean($close, {lookback}) - 1",
-        "fields": ("close",),
-        "warmup": lambda p: p["lookback"] - 1,
-        "compute": _compute_ma_deviation,
-        "parameters": {
-            "lookback": {
-                "type": "integer", "minimum": 2, "maximum": 250, "default": 20,
-                "title": "均线周期", "description": "移动平均线的交易日窗口长度",
-            },
-        },
-    },
-    "amplitude": {
-        "title": "低振幅",
-        "description": "过去 N 日日内振幅 (最高-最低)/昨收 均值的相反数，衡量日内震荡幅度。",
-        "direction": "分数越高表示日内平均振幅越小（低振幅优先）",
-        "expression": "-Mean(($high - $low) / Ref($close, 1), {lookback})",
-        "fields": ("high", "low", "close"),
-        "warmup": lambda p: p["lookback"],
-        "compute": _compute_amplitude,
-        "parameters": {
-            "lookback": {
-                "type": "integer", "minimum": 1, "maximum": 250, "default": 20,
-                "title": "振幅窗口", "description": "计算平均日内振幅的交易日数",
-            },
-        },
-    },
-}
-
-
 def factor_catalog():
-    """Return built-in factors and available strategy signals with display metadata."""
-    builtin = {}
-    for key, spec in BUILTIN_FACTORS.items():
-        builtin[key] = {
-            "key": key,
-            "title": spec["title"],
-            "description": spec["description"],
-            "direction": spec["direction"],
-            "expression": spec["expression"],
-            "parameters": spec["parameters"],
-        }
-    strategy_models, warnings = {}, []
-    for name in strategies.available():
-        try:
-            cls = strategies.load(name)
-            meta = strategy_display(name, cls.parameters, warnings)
-            strategy_models[name] = {
-                "key": name,
-                "title": meta.get("title", name),
-                "description": meta.get("description", ""),
-                **{k: meta[k] for k in ("style", "logic", "risk") if k in meta},
-                "parameters": meta.get("parameters", {}),
-            }
-        except Exception:
-            warnings.append(f"策略 {name} 无法加载，已跳过")
+    """Every strategy score is available for factor research."""
+    models = strategy_catalog()
     return {
-        "builtin": builtin,
-        "strategies": strategy_models,
+        "signals": models["models"],
         "universes": UNIVERSES,
         "default_universe": "csi300",
         "default_horizons": list(DEFAULT_HORIZONS),
@@ -246,7 +39,7 @@ def factor_catalog():
         "max_groups": MAX_GROUPS,
         "max_horizon": MAX_HORIZON,
         "entry_rule": ENTRY_RULE,
-        "warnings": warnings,
+        "warnings": models["warnings"],
     }
 
 
@@ -312,33 +105,7 @@ def _member_matrix(spans, codes, signal_left, signal_right):
     return mask
 
 
-def _compute_builtin_matrix(data, days, codes, signal_left, signal_right, key, params):
-    spec = BUILTIN_FACTORS[key]
-    warmup = spec["warmup"](params)
-    if signal_left < warmup:
-        raise ValueError(f"信号起始日 {days[signal_left]} 之前不足 {warmup} 个交易日预热，请延后开始日期或减小窗口参数")
-    left = signal_left - warmup
-    arrays = {}
-    for field in spec["fields"]:
-        mat = np.full((signal_right - left, len(codes)), np.nan, dtype=np.float64)
-        for col, code in enumerate(codes):
-            mat[:, col] = quotes(data, code, field, left, signal_right, len(days))
-        arrays[field] = mat
-    scores = spec["compute"](arrays, left, signal_left, signal_right, params)
-    expr = spec["expression"].format(**params)
-    meta = {
-        "source": "builtin",
-        "key": key,
-        "title": spec["title"],
-        "description": spec["description"],
-        "direction": spec["direction"],
-        "expression": expr,
-        "params": params,
-    }
-    return scores, meta
-
-
-def _compute_strategy_matrix(data, days, codes, universe, signal_left, signal_right, name, params):
+def _score_matrix(data, days, codes, spans, signal_left, signal_right, name, params):
     import qlib
     from qlib.constant import REG_CN
     from qlib.data import D
@@ -354,7 +121,15 @@ def _compute_strategy_matrix(data, days, codes, universe, signal_left, signal_ri
     qlib.init(provider_uri=str(Path(data).resolve()), region=REG_CN, kernels=1, logging_level=40)
     validate_expressions(field_map.values())
     signal_dates = pd.DatetimeIndex(days[signal_left:signal_right])
-    members = D.list_instruments(D.instruments(universe), signal_dates[0], signal_dates[-1])
+    # Reuse the validated membership intervals for coverage and scoring. Pass
+    # explicit spans so Qlib does not parse the stock list a second time.
+    members = {}
+    for code in codes:
+        window = [(signal_dates[max(start, signal_left) - signal_left],
+                   signal_dates[min(end, signal_right) - signal_left - 1])
+                  for start, end in spans[code] if max(start, signal_left) < min(end, signal_right)]
+        if window:
+            members[code] = window
 
     qlib_fields = list(dict.fromkeys(["$close", *field_map.values()]))
     chunks = []
@@ -391,7 +166,6 @@ def _compute_strategy_matrix(data, days, codes, universe, signal_left, signal_ri
 
     desc = cls.description(args) if hasattr(cls, "description") else meta_disp.get("description", "")
     meta = {
-        "source": "strategy",
         "key": name,
         "title": meta_disp.get("title", name),
         "description": desc,
@@ -612,7 +386,6 @@ def _blocks(spans, codes, left, right):
 def evaluate_factor(
     data,
     *,
-    source="builtin",
     key,
     universe="csi300",
     start,
@@ -623,8 +396,6 @@ def evaluate_factor(
 ):
     """Run single-factor cross-sectional evaluation on a local Qlib snapshot."""
     data = Path(data)
-    if source not in ("builtin", "strategy"):
-        raise ValueError("因子来源必须为 builtin 或 strategy")
     if not isinstance(universe, str) or universe not in UNIVERSES:
         raise ValueError(f"不支持的股票池：{universe}")
     if type(groups) is not int or not (MIN_GROUPS <= groups <= MAX_GROUPS):
@@ -636,9 +407,9 @@ def evaluate_factor(
     t_count = len(signal_dates)
     total_constituent_days = factor_valid_days = 0
     samples = {h: _Horizon(groups) for h in horizons}
-    item = dict(source=source, key=key, params=params)
+    item = dict(key=key, params=params)
     for a, b, members in _blocks(spans, codes, left, right):
-        factor_mat, meta = _item_scores(data, days, codes, universe, a, b, item)
+        factor_mat, meta = _item_scores(data, days, codes, spans, a, b, item)
         labels = forward_returns(data, days, codes, a, b, horizons)
         total_constituent_days += int(members.sum())
         factor_valid_days += int((members & np.isfinite(factor_mat)).sum())
@@ -681,34 +452,20 @@ DEFAULT_CORR_THRESHOLD = 0.7
 
 def _parse_corr_item(item):
     if isinstance(item, str):
-        text = item.strip()
-        if text.startswith("strategy:"):
-            return {"source": "strategy", "key": text[len("strategy:"):].strip(), "params": None}
-        return {"source": "builtin", "key": text, "params": None}
+        return {"key": item.strip(), "params": None}
     if isinstance(item, dict):
-        unknown = set(item) - {"source", "key", "params"}
+        unknown = set(item) - {"key", "params"}
         if unknown:
             raise ValueError(f"相关性项目包含不支持的字段：{', '.join(sorted(unknown))}")
-        return {"source": item.get("source", "builtin"), "key": item.get("key"), "params": item.get("params")}
+        return {"key": item.get("key"), "params": item.get("params")}
     raise ValueError("相关性项目格式无效")
 
 
-def _item_scores(data, days, codes, universe, left, right, item):
-    source, key, params = item["source"], item["key"], item["params"]
-    if not isinstance(key, str) or not key:
-        raise ValueError("请指定有效的因子或策略名")
-    if source == "builtin":
-        if key not in BUILTIN_FACTORS:
-            raise ValueError(f"未知内置因子：{key}")
-        resolved = _validate_params(BUILTIN_FACTORS[key]["parameters"], params)
-        scores, meta = _compute_builtin_matrix(data, days, codes, left, right, key, resolved)
-    elif source == "strategy":
-        if key not in strategies.available():
-            raise ValueError(f"未知策略：{key}")
-        scores, meta = _compute_strategy_matrix(data, days, codes, universe, left, right, key, params)
-    else:
-        raise ValueError("因子来源必须为 builtin 或 strategy")
-    return scores, meta
+def _item_scores(data, days, codes, spans, left, right, item):
+    key = item["key"]
+    if not isinstance(key, str) or key not in strategies.available():
+        raise ValueError(f"未知评分信号：{key}")
+    return _score_matrix(data, days, codes, spans, left, right, key, item["params"])
 
 
 def evaluate_correlation(data, *, items, universe="csi300", start, end, threshold=DEFAULT_CORR_THRESHOLD):
@@ -741,7 +498,7 @@ def evaluate_correlation(data, *, items, universe="csi300", start, end, threshol
         total += int(members.sum())
         matrices = []
         for i, item in enumerate(parsed):
-            scores, meta = _item_scores(data, days, codes, universe, a, b, item)
+            scores, meta = _item_scores(data, days, codes, spans, a, b, item)
             scores[~members] = np.nan
             matrices.append(scores)
             valid_counts[i] += np.isfinite(scores).sum()
@@ -749,7 +506,7 @@ def evaluate_correlation(data, *, items, universe="csi300", start, end, threshol
                 label = meta["title"]
                 if any(m["label"] == label for m in metas):
                     label += f"（{i + 1}）"
-                metas.append(dict(source=meta["source"], key=meta["key"], label=label,
+                metas.append(dict(key=meta["key"], label=label,
                                   title=meta["title"], params=meta["params"]))
 
         for i in range(n):

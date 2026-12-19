@@ -91,6 +91,27 @@
                 {
                   "properties": {
                     "name": {
+                      "const": "amplitude"
+                    },
+                    "params": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "lookback"
+                      ],
+                      "properties": {
+                        "lookback": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 250
+                        }
+                      }
+                    }
+                  }
+                },
+                {
+                  "properties": {
+                    "name": {
                       "const": "double_ma"
                     },
                     "params": {
@@ -128,6 +149,27 @@
                         "lookback": {
                           "type": "integer",
                           "minimum": 2
+                        }
+                      }
+                    }
+                  }
+                },
+                {
+                  "properties": {
+                    "name": {
+                      "const": "ma_deviation"
+                    },
+                    "params": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "lookback"
+                      ],
+                      "properties": {
+                        "lookback": {
+                          "type": "integer",
+                          "minimum": 2,
+                          "maximum": 250
                         }
                       }
                     }
@@ -213,6 +255,27 @@
                         "short_window": {
                           "type": "integer",
                           "minimum": 1
+                        }
+                      }
+                    }
+                  }
+                },
+                {
+                  "properties": {
+                    "name": {
+                      "const": "volume_ratio"
+                    },
+                    "params": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "lookback"
+                      ],
+                      "properties": {
+                        "lookback": {
+                          "type": "integer",
+                          "minimum": 6,
+                          "maximum": 250
                         }
                       }
                     }

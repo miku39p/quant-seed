@@ -23,7 +23,7 @@
 
 网页每次新建回测最多 6 个方案，每个方案最多 8 个策略。直接新建回测或复用历史参数，填写回测名称或留空自动命名，编辑组合策略和成本，查看进度、取消或重试任务。历史回测支持改名、备注和收藏。勾选方案可对比指标与参数差异，点击方案名可按日查看持仓和交易记录。网页与命令行共用回测引擎，同一工作目录串行执行。关闭网页后，已提交任务继续在服务端运行。
 
-点击「历史回测 → 方案名 → 个股盈亏」，可查看总盈亏、已实现与期末浮动盈亏、完整交易胜率、盈亏比和平均持有时间。排行按全区间的含费盈亏金额排序，可搜索证券代码，查看加仓、减仓、清仓、分红和送转明细。分析复用已有整数股归档，无需重跑或额外保存结果。详见[交易分析口径](docs/web.md#个股盈亏)。
+点击「回测记录 → 方案名 → 个股盈亏」，可查看总盈亏、已实现与期末浮动盈亏、完整交易胜率、盈亏比和平均持有时间。排行按全区间的含费盈亏金额排序，可搜索证券代码，查看加仓、减仓、清仓、分红和送转明细。分析复用已有整数股归档，无需重跑或额外保存结果。详见[交易分析口径](docs/web.md#个股盈亏)。
 
 组合方案可在「策略贡献」查看每个策略的累计盈亏、收益贡献、持仓重合度和入选股票明细。分析复用历史归档。点「生成独立对比方案」可比较完整原组合与各单策略的表现，每次最多带入 5 个单策略，超过时分组提交。详见[策略贡献](docs/web.md#策略贡献)。
 
@@ -139,6 +139,9 @@ uv run --locked quant-seed backtest --config configs/strategies/compare.json \
 | `double_ma` | 短均线除以长均线再减一，要求长窗口内收盘价齐全。按强度排序，不要求发生金叉 |
 | `low_volatility` | 日收益率样本标准差的相反数 |
 | `volume_momentum` | 上涨时将涨幅乘以短期均量与回看期均量之比，下跌时沿用原收益率 |
+| `volume_ratio` | 近 5 日均量除以长期均量 |
+| `ma_deviation` | 收盘价除以长期均线再减一 |
+| `amplitude` | 回看期内日振幅均值的相反数 |
 | `multi_factor` | 对动量、低波动和均线偏离的当日截面排名百分位取等权平均 |
 
 新增等权选股策略时，在 [strategies](src/ashare_quant/strategies/) 下复制 `momentum.py` 并改名为 `my_signal.py`，在配置的 `strategies` 中填写 `"name": "my_signal"`。文件名采用 Python 标识符，以下划线开头的辅助模块会被忽略。
@@ -147,7 +150,7 @@ uv run --locked quant-seed backtest --config configs/strategies/compare.json \
 2. 用 `fields(args)` 声明额外的 Qlib 表达式。框架提供 `close`，选股只能引用信号日及之前的数据。
 3. 在 `score(sample, args)` 返回以股票代码为索引的分数序列。分数越大越优先，缺失或非有限分数会被剔除。并列时按代码排序。
 4. 默认继承正整数参数 `lookback`。要换参数与预热期，参考 [double_ma.py](src/ashare_quant/strategies/double_ma.py) 的 `parameters` 和 `history`。
-5. 运行时自动发现策略。用 `uv run python -m ashare_quant.config > docs/config/config.schema.json` 同步编辑器 Schema。
+5. 运行时自动发现策略。在「因子研究」或通过 `quant-seed factor --signal my_signal` 检验同一评分。用 `uv run python -m ashare_quant.config > docs/config/config.schema.json` 同步编辑器 Schema。
 
 ### 工作台自动生成参数表单
 
@@ -157,17 +160,18 @@ uv run --locked quant-seed backtest --config configs/strategies/compare.json \
 {
   "title": "动量",
   "description": "优先买入回看期内涨幅最大的股票。",
+  "formula": "得分 = 信号日收盘价 / N 个交易日前收盘价 − 1",
   "parameters": {
     "lookback": {"title": "回看天数", "default": 20}
   }
 }
 ```
 
-顶层可设置 `title`、`description`、`style`、`logic` 和 `risk`，每个参数可设置 `title`、`description` 和 `default`。工作台和新生成的回测报告共用顶层 `title`。省略展示文件或名称留空时，显示文件名去掉扩展名后的策略标识，例如 `momentum`。已归档的报告保留回测时的名称。JSON 中的默认值须符合 Python 的参数约束，提交后按实际填写的值保存。命令行的 [回测配置](configs/strategies/) 仍要填写完整参数。
+顶层可设置 `title`、`description`、`style`、`logic`、`formula` 和 `risk`，每个参数可设置 `title`、`description` 和 `default`。`formula` 是用于展示的公式文本。计算仍使用 Python 的 `score()`。工作台和新生成的回测报告共用顶层 `title`。省略展示文件或名称留空时，显示文件名去掉扩展名后的策略标识，例如 `momentum`。已归档的报告保留回测时的名称。JSON 中的默认值须符合 Python 的参数约束，提交后按实际填写的值保存。命令行的 [回测配置](configs/strategies/) 仍要填写完整参数。
 
 「新建回测」和修改参数页面打开时读取策略，页面可见时每 5 秒检查一次。添加或修改策略文件和展示 JSON 后无需重启网页服务。修改共用基类或导入的依赖后需重启服务。只在策略目录放置可信代码，加载列表时会导入 Python 模块。
 
-六种策略共用调仓、成交、账户和报告流程。改变权重或下单规则时，需相应扩展 [交易逻辑](src/ashare_quant/portfolio.py)。开发环境下执行 `uv run --frozen python -m unittest discover -s tests -v` 可运行无需行情的测试。
+所有策略共用调仓、成交、账户和报告流程。改变权重或下单规则时，需相应扩展 [交易逻辑](src/ashare_quant/portfolio.py)。开发环境下执行 `uv run --frozen python -m unittest discover -s tests -v` 可运行无需行情的测试。
 
 ## 构建发布包
 

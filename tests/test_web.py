@@ -241,8 +241,8 @@ class WebTests(unittest.TestCase):
         status, body = self.request("/api/factor/catalog")
         self.assertEqual(status, 200)
         cat = json.loads(body)
-        self.assertIn("momentum", cat["builtin"])
-        self.assertIn("double_ma", cat["strategies"])
+        self.assertIn("momentum", cat["signals"])
+        self.assertIn("double_ma", cat["signals"])
         self.assertEqual(self.request("/static/factor.js")[0], 200)
 
         # Create 15 trading days and 5 synthetic stocks in the test snapshot
@@ -266,7 +266,7 @@ class WebTests(unittest.TestCase):
             for field, arr in (("open", close * 0.999), ("close", close)):
                 np.asarray([0.0, *arr], dtype="<f4").tofile(folder / f"{field}.day.bin")
 
-        query = dict(source="builtin", key="momentum", universe="csi300",
+        query = dict(key="momentum", universe="csi300",
                      start=days[4], end=days[10], horizons="1,2", groups=5, params={"lookback": 2})
         self.assertEqual(self.request("/api/factor/run", query, origin="https://other.test")[0], 403)
         for bad in ({"key": "unknown"}, {"universe": "bad"}, {"groups": 2}, {"horizons": "99"}, {"extra": 1}):
@@ -275,7 +275,7 @@ class WebTests(unittest.TestCase):
         with jobs.engine_lock():
             self.assertEqual(self.request("/api/factor/run", query)[0], 409)
         status, body = self.request("/api/factor/run", query)
-        self.assertEqual(status, 200)
+        self.assertEqual(status, 200, body)
         res = json.loads(body)
         self.assertEqual(res["factor"]["key"], "momentum")
         self.assertAlmostEqual(res["results"]["1"]["rank_ic_mean"], 1.0, places=5)
@@ -284,8 +284,8 @@ class WebTests(unittest.TestCase):
     def test_factor_correlation_api_and_strategy_library(self):
         status, body = self.request("/api/factor/catalog")
         cat = json.loads(body)
-        for name in ("low_volatility", "volume_momentum", "multi_factor"):
-            self.assertIn(name, cat["strategies"])
+        for name in ("low_volatility", "volume_momentum", "multi_factor", "volume_ratio", "ma_deviation", "amplitude"):
+            self.assertTrue(cat["signals"][name]["formula"])
         status, body = self.request("/api/models")
         models = json.loads(body)["models"]
         for name in ("double_ma", "momentum", "reversal", "low_volatility", "volume_momentum", "multi_factor"):
@@ -314,7 +314,7 @@ class WebTests(unittest.TestCase):
                 np.asarray([0.0, *arr], dtype="<f4").tofile(folder / f"{field}.day.bin")
 
         query = dict(items=[{"key": "momentum", "params": {"lookback": 2}}, {"key": "reversal", "params": {"lookback": 2}},
-                            {"source": "strategy", "key": "momentum", "params": {"lookback": 2}}],
+                            {"key": "momentum", "params": {"lookback": 3}}],
                      universe="csi300", start=days[4], end=days[10])
         self.assertEqual(self.request("/api/factor/corr", query, origin="https://other.test")[0], 403)
         for bad in ({"items": ["momentum"]}, {"items": ["unknown", "momentum"]}, {"items": "momentum"},

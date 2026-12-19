@@ -108,7 +108,7 @@ def create_app(args):
     def run_factor(body):
         if not isinstance(body, dict):
             raise ValueError("请求格式无效")
-        allowed = {"source", "key", "universe", "start", "end", "horizons", "groups", "params", "snapshot"}
+        allowed = {"key", "universe", "start", "end", "horizons", "groups", "params", "snapshot"}
         unknown = set(body) - allowed
         if unknown:
             raise ValueError(f"包含不支持的字段：{', '.join(sorted(unknown))}")
@@ -118,7 +118,6 @@ def create_app(args):
             from ..research import evaluate_factor
             return evaluate_factor(
                 data,
-                source=payload.get("source", "builtin"),
                 key=payload.get("key"),
                 universe=payload.get("universe", "csi300"),
                 start=payload.get("start"),

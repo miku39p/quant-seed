@@ -92,12 +92,11 @@ def parse_args(argv=None):
     costs.add_argument("--max-participation", type=float, help="前一交易日成交额占比上限，默认 0（关闭）")
     factor = commands.add_parser("factor", help="单因子截面检验与持有期衰减分析", allow_abbrev=False)
     modes = factor.add_mutually_exclusive_group(required=True)
-    modes.add_argument("--list", action="store_true", help="列出可用的内置因子与策略信号")
+    modes.add_argument("--list", action="store_true", help="列出可用的评分信号")
     modes.add_argument("--corr", metavar="ITEMS",
-                        help="多因子相关性：逗号分隔的内置因子或 strategy:策略名，例如 momentum,low_volatility,strategy:double_ma")
+                        help="多个评分信号，以逗号分隔，例如 momentum,low_volatility,double_ma")
     factor.add_argument("--threshold", type=float, default=0.7, help="高相关提醒阈值，默认 0.7")
-    modes.add_argument("--factor", dest="factor_key", help="内置因子名称（与 --strategy 二选一）")
-    modes.add_argument("--strategy", dest="strategy_key", help="已有策略名称（与 --factor 二选一）")
+    modes.add_argument("--signal", help="待检验的评分信号名称")
     factor.add_argument("--universe", choices=UNIVERSES, default="csi300", help="股票池（默认 csi300）")
     factor.add_argument("--start", type=iso_date, help="开始日期 YYYY-MM-DD")
     factor.add_argument("--end", type=iso_date, help="结束日期 YYYY-MM-DD")
@@ -358,14 +357,10 @@ def _fmt_num(val, digits=4, signed=False):
 
 
 def print_factor_catalog(cat):
-    print("内置因子 (--factor):")
-    for key, item in cat["builtin"].items():
-        defaults = ", ".join(f"{k}={v.get('default')}" for k, v in item["parameters"].items())
-        print(f"  {key:<16} {item['title']}（{defaults}）— {item['description']}")
-    print("\n已有策略信号 (--strategy):")
-    for key, item in cat["strategies"].items():
+    print("可用评分信号")
+    for key, item in cat["signals"].items():
         defaults = ", ".join(f"{k}={v.get('default', '?')}" for k, v in item["parameters"].items())
-        print(f"  {key:<16} {item['title']}（{defaults}）— {item.get('description') or '策略打分'}")
+        print(f"  {key:<16} {item['title']}（{defaults or '无参数'}）{item.get('description', '')}")
 
 
 def run_corr_cli(args):
@@ -387,8 +382,7 @@ def run_corr_cli(args):
           f"区间: {result['actual_start']} 至 {result['actual_end']} | 快照: {result['snapshot']}")
     for n, item in enumerate(result["items"], 1):
         params_text = ", ".join(f"{k}={v}" for k, v in item["params"].items()) or "无"
-        kind = "内置因子" if item["source"] == "builtin" else "策略信号"
-        print(f"  {n}. {item['label']}（{kind}: {item['key']}，参数: {params_text}，有效率 {item['valid_ratio'] * 100:.2f}%）")
+        print(f"  {n}. {item['label']}（{item['key']}，参数 {params_text}，有效率 {item['valid_ratio'] * 100:.2f}%）")
     for title, key in (("Rank 相关（Spearman，逐日截面平均）", "rank_corr"), ("Pearson 相关（逐日截面平均）", "pearson_corr")):
         print(f"\n{title}:")
         print(" " * width + "".join(f"{n:>8d}" for n in range(1, len(labels) + 1)))
@@ -425,12 +419,9 @@ def run_factor_cli(args):
         return cat
     if args.corr is not None:
         return run_corr_cli(args)
-    source = "builtin" if args.factor_key else "strategy"
-    key = args.factor_key or args.strategy_key
     result = evaluate_factor(
         args.data,
-        source=source,
-        key=key,
+        key=args.signal,
         universe=args.universe,
         start=args.start,
         end=args.end,
@@ -448,9 +439,8 @@ def run_factor_cli(args):
 
     f = result["factor"]
     cov = result["coverage"]
-    src_label = "内置因子" if f["source"] == "builtin" else "策略信号"
     params_text = ", ".join(f"{k}={v}" for k, v in f["params"].items()) or "无"
-    print(f"单因子检验 · {f['title']}（{src_label}: {f['key']}，参数: {params_text}）")
+    print(f"单因子检验 · {f['title']}（{f['key']}，参数 {params_text}）")
     print(f"股票池: {result['universe_title']} ({result['universe']}) | 区间: {result['actual_start']} 至 {result['actual_end']} | 快照: {result['snapshot']}")
     print(f"口径: {result['entry_rule']}")
     print(f"样本覆盖: {cov['trading_days']} 个交易日，日均成分 {cov['avg_constituents']} 只，"

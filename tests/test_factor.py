@@ -111,7 +111,6 @@ class FactorResearchTests(unittest.TestCase):
         # Evaluate momentum (lookback=5) on signal dates [10..29] with horizons [1, 5] and 5 groups
         res = evaluate_factor(
             self.data,
-            source="builtin",
             key="momentum",
             universe="csi300",
             start=self.days[10],
@@ -137,7 +136,6 @@ class FactorResearchTests(unittest.TestCase):
         # Reversal must have exact -1.0 Rank IC and descending monotonicity
         rev = evaluate_factor(
             self.data,
-            source="builtin",
             key="reversal",
             universe="csi300",
             start=self.days[10],
@@ -170,7 +168,6 @@ class FactorResearchTests(unittest.TestCase):
 
         res = evaluate_factor(
             self.data,
-            source="builtin",
             key="momentum",
             universe="csi300",
             start=self.days[10],
@@ -187,7 +184,7 @@ class FactorResearchTests(unittest.TestCase):
         self.assertGreater(h1["missing_count"], 0)
         self.assertLess(h1["paired_valid_ratio"], 1.0)
 
-    def test_all_builtin_factors_and_strategy_signals(self):
+    def test_every_signal_uses_the_shared_catalog_and_evaluator(self):
         # Add stock-specific oscillation and volume acceleration so low_volatility & volume_ratio vary cross-sectionally
         t = np.arange(len(self.days), dtype=np.float64)
         for k, code in enumerate(self.codes, 1):
@@ -198,38 +195,48 @@ class FactorResearchTests(unittest.TestCase):
             self._write_field(code, "high", close * (1.0 + 0.004 * k))
             self._write_field(code, "low", close * (1.0 - 0.004 * k))
             self._write_field(code, "volume", 1000.0 * ((1.0 + 0.01 * k) ** t))
-        cat = factor_catalog()
-        for key in cat["builtin"]:
-            params = {"lookback": 8}
-            res = evaluate_factor(
-                self.data,
-                source="builtin",
-                key=key,
-                universe="csi300",
-                start=self.days[10],
-                end=self.days[25],
-                horizons=(1, 5),
-                groups=5,
-                params=params,
-            )
-            self.assertEqual(res["factor"]["key"], key)
-            self.assertEqual(res["results"]["1"]["evaluated_days"], 16)
+        from ashare_quant.web.models import catalog
 
-        # Strategy signal evaluation (double_ma)
-        strat = evaluate_factor(
-            self.data,
-            source="strategy",
-            key="double_ma",
-            universe="csi300",
-            start=self.days[12],
-            end=self.days[25],
-            horizons=(1, 5),
-            groups=5,
-            params={"fast": 3, "slow": 6},
-        )
-        self.assertEqual(strat["factor"]["source"], "strategy")
-        self.assertEqual(strat["factor"]["key"], "double_ma")
-        self.assertGreater(strat["results"]["1"]["rank_ic_mean"], 0.9)
+        signals = factor_catalog()["signals"]
+        self.assertEqual(signals, catalog()["models"])
+        self.assertTrue({"momentum", "reversal", "low_volatility", "volume_ratio", "ma_deviation",
+                         "amplitude", "double_ma", "volume_momentum", "multi_factor"} <= signals.keys())
+        for key, model in signals.items():
+            params = {"lookback": 8}
+            if "short_window" in model["parameters"]:
+                params["short_window"] = 3
+            if key == "double_ma":
+                params = {"fast": 3, "slow": 6}
+            with self.subTest(key=key):
+                result = evaluate_factor(self.data, key=key, start=self.days[10], end=self.days[25],
+                                         horizons=(1, 5), groups=5, params=params)
+                self.assertEqual(result["factor"]["key"], key)
+                self.assertEqual(result["results"]["1"]["evaluated_days"], 16)
+
+    def test_research_and_backtest_use_the_same_scores(self):
+        import pandas as pd
+
+        from ashare_quant.backtest import Period, make_plan
+        from ashare_quant.config import parse_config
+        from ashare_quant.quality import membership
+
+        index = 12
+        spans = membership(self.data, "csi300", self.days)
+        for name in ("momentum", "volume_ratio", "multi_factor"):
+            with self.subTest(name=name):
+                params = {"lookback": 8}
+                scores, _ = factor._score_matrix(self.data, self.days, self.codes, spans,
+                                                 index, index + 1, name, params)
+                _, cases = parse_config(json.dumps({"version": 1, "cases": {
+                    "comparison": {"portfolio": {"universe": "csi300", "exposure": 1, "interval": 1},
+                                   "strategies": [{"name": name, "weight": 1, "count": len(self.codes),
+                                                   "params": params}]},
+                }}))
+                period = Period(pd.DatetimeIndex([self.days[index + 1]]), pd.Timestamp(self.days[index]),
+                                index, pd.Series(dtype=float))
+                _, contributions, *_ = make_plan(cases["comparison"], period)
+                ranked = {row["instrument"]: row["score"] for row in contributions}
+                np.testing.assert_array_equal(scores[0], [ranked[code] for code in self.codes])
 
     def test_cli_factor_command(self):
         buf = io.StringIO()
@@ -241,7 +248,7 @@ class FactorResearchTests(unittest.TestCase):
         buf = io.StringIO()
         with redirect_stdout(buf):
             run_factor_cli(parse_args([
-                "factor", "--factor", "momentum", "--universe", "csi300",
+                "factor", "--signal", "momentum", "--universe", "csi300",
                 "--start", self.days[10], "--end", self.days[25],
                 "--horizons", "1,5", "--groups", "5", "--lookback", "5",
                 "--data", str(self.data), "--json",
@@ -254,7 +261,7 @@ class FactorResearchTests(unittest.TestCase):
         buf = io.StringIO()
         with redirect_stdout(buf):
             run_factor_cli(parse_args([
-                "factor", "--strategy", "double_ma", "--universe", "csi300",
+                "factor", "--signal", "double_ma", "--universe", "csi300",
                 "--start", self.days[12], "--end", self.days[25],
                 "--horizons", "1", "--param", "fast=3", "--param", "slow=6",
                 "--data", str(self.data), "--json", str(out_file),
@@ -264,15 +271,15 @@ class FactorResearchTests(unittest.TestCase):
 
     def test_correlation_matrix_and_high_correlation_pairs(self):
         common = dict(universe="csi300", start=self.days[10], end=self.days[25])
-        res = evaluate_correlation(self.data, items=[{"source": "builtin", "key": "momentum", "params": {"lookback": 5}}, {"source": "builtin", "key": "reversal", "params": {"lookback": 5}}, {"source": "strategy", "key": "momentum", "params": {"lookback": 5}}], **common)
-        labels = [item["key"] for item in res["items"]]
-        self.assertEqual(labels, ["momentum", "reversal", "momentum"])
-        self.assertEqual([item["source"] for item in res["items"]], ["builtin", "builtin", "strategy"])
+        items = [dict(key=key, params={"lookback": n})
+                 for key, n in (("momentum", 5), ("reversal", 5), ("momentum", 8))]
+        res = evaluate_correlation(self.data, items=items, **common)
+        self.assertEqual([item["key"] for item in res["items"]], ["momentum", "reversal", "momentum"])
         rank = res["rank_corr"]
         for i in range(3):
             self.assertAlmostEqual(rank[i][i], 1.0, places=6)
             self.assertEqual(rank[i], [rank[j][i] for j in range(3)])
-        # reversal is the negative of momentum, the momentum strategy scores the same return.
+        # Reversal negates momentum at the same lookback.
         self.assertAlmostEqual(rank[0][1], -1.0, places=6)
         self.assertAlmostEqual(rank[0][2], 1.0, places=6)
         self.assertAlmostEqual(res["pearson_corr"][0][1], -1.0, places=6)
@@ -289,7 +296,7 @@ class FactorResearchTests(unittest.TestCase):
         json.dumps(res, allow_nan=False)
 
         for bad in (["momentum"], ["momentum"] * 11, ["unknown", "momentum"], ["strategy:none", "momentum"],
-                    [{"source": "builtin", "key": "momentum", "extra": 1}, "reversal"], [1, 2]):
+                    [{"key": "momentum", "extra": 1}, "reversal"], [1, 2]):
             with self.assertRaises(ValueError):
                 evaluate_correlation(self.data, items=bad, **common)
         with self.assertRaises(ValueError):
@@ -327,7 +334,7 @@ class FactorResearchTests(unittest.TestCase):
         parsed = json.loads(buf.getvalue())
         self.assertAlmostEqual(parsed["rank_corr"][0][1], -1.0, places=6)
         with self.assertRaises(SystemExit):
-            parse_args(["factor", "--corr", "momentum,reversal", "--factor", "momentum",
+            parse_args(["factor", "--corr", "momentum,reversal", "--signal", "momentum",
                         "--start", self.days[22], "--end", self.days[25]])
 
     def test_parse_horizons_validation(self):
@@ -380,7 +387,7 @@ class FactorResearchTests(unittest.TestCase):
         listing.write_text(listing.read_text().replace(self.codes[0] + "\t" + self.days[0],
                                                         self.codes[0] + "\t" + self.days[23]))
         options = dict(start=self.days[20], end=self.days[38])
-        items = ["momentum", "low_volatility", "strategy:multi_factor"]
+        items = ["momentum", "low_volatility", "multi_factor"]
         expected = evaluate_correlation(self.data, items=items, **options)
         single = evaluate_factor(self.data, key="low_volatility", **options)
         with patch.object(factor, "BLOCK_CELLS", 50):
@@ -390,13 +397,13 @@ class FactorResearchTests(unittest.TestCase):
     def test_volatility_requires_two_returns(self):
         for key in ("low_volatility", "multi_factor"):
             with self.subTest(key=key), self.assertRaisesRegex(ValueError, "lookback"):
-                evaluate_factor(self.data, source="strategy", key=key, start=self.days[5],
+                evaluate_factor(self.data, key=key, start=self.days[5],
                                 end=self.days[20], params={"lookback": 1})
 
     def test_catalog_json_and_exclusive_modes(self):
         buf = io.StringIO()
         with redirect_stdout(buf):
             run_factor_cli(parse_args(["factor", "--list", "--json"]))
-        self.assertIn("multi_factor", json.loads(buf.getvalue())["strategies"])
+        self.assertIn("multi_factor", json.loads(buf.getvalue())["signals"])
         with self.assertRaises(SystemExit):
             parse_args(["factor", "--list", "--corr", "momentum,reversal"])

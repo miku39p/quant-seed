@@ -1,5 +1,8 @@
 'use strict';
 
+const CORR_MIN_SIGNALS = 2;
+const CORR_MAX_SIGNALS = 10;
+
 function factorFmt(v, digits = 4, signed = true) {
   if (v == null || !Number.isFinite(v)) return '—';
   const s = Number(v).toFixed(digits);
@@ -139,7 +142,7 @@ function renderFactorResult(result, activeHorizon) {
   return `<section>
     <div class="row">
       <div>
-        <h2>${esc(f.title)} <small>（${f.source === 'builtin' ? '内置因子' : '策略信号'} · ${esc(paramStr)}）</small></h2>
+        <h2>${esc(f.title)} <small>（${esc(paramStr)}）</small></h2>
         <p>${esc(result.universe_title)} · ${esc(result.actual_start)} 至 ${esc(result.actual_end)} · 快照 ${esc(result.snapshot)}</p>
       </div>
       <span class="pill">当前展示：持有 ${activeHorizon} 日</span>
@@ -226,6 +229,14 @@ async function factorPage(current) {
   const endYear = Number(endDay.slice(0, 4));
   const candidateStart = `${endYear - 1}-${endDay.slice(5) === '02-29' ? '02-28' : endDay.slice(5)}`;
   const startDay = candidateStart < opts.first ? opts.first : (candidateStart > endDay ? opts.first : candidateStart);
+  // The running server may have loaded the previous API before the static assets changed.
+  const models = cat.signals ?? {...cat.builtin, ...cat.strategies};
+  const requestItem = key => cat.signals ? {key} : {
+    key, source: Object.hasOwn(cat.strategies, key) ? 'strategy' : 'builtin',
+  };
+  const entries = Object.entries(models);
+  const factorOptions = entries.map(([key, model]) =>
+    option(key, model.title || key, 'momentum')).join('');
 
   page.innerHTML = `<h1>因子研究</h1>
     <p>先检验因子本身的截面预测力与持有期衰减，再决定是否进入交易回测。</p>
@@ -235,14 +246,10 @@ async function factorPage(current) {
       <button type="button" data-mode="library" aria-pressed="false">策略库说明</button>
     </div>
     <div id="factorSingle">
-    <div id="factorSourceTabs" role="group" aria-label="因子来源">
-      <button type="button" data-source="builtin" aria-pressed="true">内置因子</button>
-      <button type="button" data-source="strategy" aria-pressed="false">已有策略信号</button>
-    </div>
     <section id="factorSettings">
       <form id="factorForm">
         <div class="fields">
-          <label>选择因子<select name="key" id="factorKey"></select></label>
+          <label>检验对象<select id="factorKey" required>${factorOptions || '<option value="">暂无可检验的因子或信号</option>'}</select></label>
           <label>股票池<select name="universe">${choices(cat.universes, cat.default_universe)}</select></label>
           <label>开始日期<input name="start" type="date" required min="${esc(opts.first)}" max="${esc(opts.last)}" value="${esc(startDay)}"></label>
           <label>结束日期<input name="end" type="date" required min="${esc(opts.first)}" max="${esc(opts.last)}" value="${esc(endDay)}"></label>
@@ -265,64 +272,71 @@ async function factorPage(current) {
     </div>
     <div id="factorCorr" hidden>
       <section id="corrSettings"><form id="corrForm">
-        <p>勾选 2 至 10 个内置因子或策略信号，按每日历史成分计算截面相关性并逐日平均。</p>
-        <div class="corrChoices"><h3>内置因子</h3><div class="corrGrid">
-          ${Object.entries(cat.builtin).map(([k, v]) => corrChoice('builtin', k, v)).join('')}</div>
-          <h3>策略信号</h3><div class="corrGrid">
-          ${Object.entries(cat.strategies).map(([k, v]) => corrChoice('strategy', k, v)).join('')}</div></div>
+        <p>勾选 ${CORR_MIN_SIGNALS} 至 ${CORR_MAX_SIGNALS} 个评分信号，按每日历史成分计算截面相关性并逐日平均。</p>
+        <details class="corrPicker" id="corrPicker">
+          <summary aria-controls="corrPanel">
+            <span id="corrSummary">选择评分信号</span><small id="corrCount" role="status"></small>
+          </summary>
+          <div class="corrPanel" id="corrPanel">
+            <label class="corrSearch">搜索评分信号
+              <input type="search" id="corrSearch" placeholder="输入名称或代码" aria-controls="corrChoices">
+            </label>
+            <div class="corrSelected" id="corrSelected" role="group" aria-label="已选评分信号" hidden></div>
+            <div class="corrGrid" id="corrChoices" role="group" aria-label="可选评分信号">
+              ${entries.map(([key, model]) => corrChoice(key, model)).join('')}</div>
+            <p id="corrNoMatches" class="muted" role="status" hidden>没有匹配的评分信号。</p>
+          </div>
+        </details>
         <div class="fields">
           <label>股票池<select name="universe">${choices(cat.universes, cat.default_universe)}</select></label>
+          <label>高相关阈值<input name="threshold" type="number" min="0" max="1" step="any" value="0.7" required></label>
           <label>开始日期<input name="start" type="date" required min="${esc(opts.first)}" max="${esc(opts.last)}" value="${esc(startDay)}"></label>
           <label>结束日期<input name="end" type="date" required min="${esc(opts.first)}" max="${esc(opts.last)}" value="${esc(endDay)}"></label>
-          <label>高相关阈值<input name="threshold" type="number" min="0" max="1" step="any" value="0.7" required></label>
         </div>
-        <div class="row list"><small id="corrCount">已选 0 项</small><button class="primary" type="submit">计算相关性</button></div>
+        <div class="row list">
+          <button class="primary" id="corrRun" type="submit">计算相关性</button></div>
       </form></section>
       <div id="corrOutput" aria-live="polite"></div>
     </div>
-    <div id="factorLibrary" hidden>${strategyLibrary(cat.strategies)}</div>`;
+    <div id="factorLibrary" class="strategyLibrary" hidden>
+      ${factorOptions ? `<label class="strategyLibraryPicker">选择策略
+        <select id="strategyLibraryKey" aria-controls="strategyLibraryDetails">${factorOptions}</select>
+      </label>
+      <div id="strategyLibraryDetails" aria-live="polite"></div>` : '<section class="empty">暂无可用策略。</section>'}
+    </div>`;
 
-  let source = 'builtin';
   const form = $('factorForm');
   const keySelect = $('factorKey');
   const paramsBox = $('factorParams');
   const hintBox = $('factorHint');
   const output = $('factorOutput');
-  const tabs = [...$('factorSourceTabs').querySelectorAll('button')];
-
-  function populateKeys() {
-    const pool = source === 'builtin' ? cat.builtin : cat.strategies;
-    const entries = Object.entries(pool);
-    keySelect.innerHTML = entries.map(([k, v]) => `<option value="${esc(k)}">${esc(v.title)} (${esc(k)})</option>`).join('');
-    renderParams();
+  const libraryKey = $('strategyLibraryKey');
+  if (libraryKey) {
+    const libraryDetails = $('strategyLibraryDetails');
+    libraryKey.onchange = () => {
+      libraryDetails.innerHTML = renderStrategyDetails(models[libraryKey.value]);
+    };
+    libraryKey.onchange();
   }
 
   function renderParams() {
-    const pool = source === 'builtin' ? cat.builtin : cat.strategies;
-    const item = pool[keySelect.value];
-    if (!item) {
+    const key = keySelect.value;
+    const model = models[key];
+    if (!model) {
       paramsBox.innerHTML = '';
       hintBox.textContent = '';
       return;
     }
-    paramsBox.innerHTML = params(keySelect.value, {}, item);
-    const parts = [item.style ? `风格：${item.style}` : '', item.description, item.logic,
-      item.direction, item.expression ? `公式：${item.expression}` : '',
-      item.risk ? `风险提示：${item.risk}` : ''].filter(Boolean);
+    paramsBox.innerHTML = params(key, {}, model);
+    const formula = model.formula || model.expression;
+    const parts = [model.style, model.description, formula ? `评分公式 ${formula}` : '', model.logic,
+      model.direction,
+      model.risk ? `风险提示：${model.risk}` : ''].filter(Boolean);
     hintBox.textContent = parts.join(' · ');
   }
 
-  tabs.forEach(tab => {
-    tab.onclick = () => {
-      if (tab.dataset.source === source) return;
-      source = tab.dataset.source;
-      tabs.forEach(t => t.setAttribute('aria-pressed', String(t === tab)));
-      populateKeys();
-      output.innerHTML = '';
-    };
-  });
   keySelect.onchange = () => { renderParams(); output.innerHTML = ''; };
-  populateKeys();
+  renderParams();
 
   function showResult(result, chosenHorizon) {
     const primary = chosenHorizon || result.horizons.find(h => h === 5 && result.results[String(h)]?.evaluated_days > 0)
@@ -342,16 +356,17 @@ async function factorPage(current) {
     modeTabs.forEach(t => t.setAttribute('aria-pressed', String(t === tab)));
     for (const [mode, panel] of Object.entries(panels)) panel.hidden = mode !== tab.dataset.mode;
   });
-  bindCorrelation(modeTabs);
+  dispose = bindCorrelation(modeTabs, requestItem);
   form.oninput = () => { output.innerHTML = ''; };
 
   form.onsubmit = async e => {
     e.preventDefault();
+    const key = keySelect.value;
+    const model = models[key];
+    if (!model) return;
     const fd = new FormData(form);
-    const model = (source === 'builtin' ? cat.builtin : cat.strategies)[keySelect.value];
     const payload = {
-      source,
-      key: fd.get('key'),
+      ...requestItem(key),
       universe: fd.get('universe'),
       start: fd.get('start'),
       end: fd.get('end'),
@@ -360,7 +375,7 @@ async function factorPage(current) {
       params: readParams(paramsBox, model),
       snapshot: opts.snapshot,
     };
-    const controls = [...form.elements, ...tabs, ...modeTabs];
+    const controls = [...form.elements, ...modeTabs];
     controls.forEach(c => { c.disabled = true; });
     output.innerHTML = '<section class="empty">正在计算截面因子与未来收益，请稍候…</section>';
     try {
@@ -375,23 +390,26 @@ async function factorPage(current) {
   };
 }
 
-function corrChoice(source, key, item) {
-  return `<label class="corrChoice"><input type="checkbox" data-source="${source}" data-key="${esc(key)}">
-    <span>${esc(item.title)}<small>${esc(key)}</small></span></label>`;
+function corrChoice(key, item) {
+  const title = item.title || key;
+  return `<label class="corrChoice" title="${esc(key)}">
+    <input type="checkbox" data-key="${esc(key)}" data-title="${esc(title)}">
+    <span>${esc(title)}</span></label>`;
 }
 
-function strategyLibrary(strategies) {
-  const cards = Object.entries(strategies).map(([key, item]) => {
-    const params = Object.entries(item.parameters || {}).map(([k, spec]) =>
-      `${esc(spec.title || k)}${spec.default != null ? '：默认 ' + esc(spec.default) : ''}`).join('；') || '无可调参数';
-    return `<article class="strategyCard"><div class="row"><h3>${esc(item.title)} <small>${esc(key)}</small></h3>
-      ${item.style ? `<span class="pill">${esc(item.style)}</span>` : ''}</div>
-      ${item.description ? `<p>${esc(item.description)}</p>` : ''}
-      ${item.logic ? `<p><strong>核心逻辑：</strong>${esc(item.logic)}</p>` : ''}
-      <p><strong>参数：</strong>${params}</p>
-      ${item.risk ? `<p class="strategyRisk"><strong>风险提示：</strong>${esc(item.risk)}</p>` : ''}</article>`;
-  });
-  return cards.length ? `<div class="strategyLibrary">${cards.join('')}</div>` : '<section class="empty">暂无可用策略。</section>';
+function renderStrategyDetails(item) {
+  const formula = item.formula || item.expression;
+  const params = Object.entries(item.parameters || {}).map(([key, spec]) =>
+    `<li>${esc(spec.title || key)}${spec.default != null ? ' · 默认 ' + esc(spec.default) : ''}
+      ${spec.description ? `<small>${esc(spec.description)}</small>` : ''}</li>`).join('');
+  return `<article class="strategyCard">
+    ${item.style ? `<span class="pill">${esc(item.style)}</span>` : ''}
+    ${item.description ? `<p>${esc(item.description)}</p>` : ''}
+    ${formula ? `<p class="strategyFormula"><strong>评分公式</strong><code>${esc(formula)}</code></p>` : ''}
+    ${item.logic ? `<p><strong>选股逻辑</strong> ${esc(item.logic)}</p>` : ''}
+    ${params ? `<p><strong>参数</strong></p><ul class="strategyParams">${params}</ul>` : ''}
+    ${item.risk ? `<p class="strategyRisk"><strong>风险提示</strong> ${esc(item.risk)}</p>` : ''}
+  </article>`;
 }
 
 function corrColor(v) {
@@ -426,24 +444,92 @@ function renderCorrelation(result, kind) {
         <td>${factorFmt(p.rank_corr_mean, 2, true)}</td><td>${factorFmt(p.pearson_corr_mean, 2, true)}</td>
         <td>${p.overlap_days}</td><td>${p.avg_overlap_stocks ?? '—'}</td></tr>`).join('')}
     </tbody></table></div>
-    <div class="list factorMeta">${result.items.map((x, i) => `<p>${i + 1}. ${esc(x.label)}（${x.source === 'builtin' ? '内置因子' : '策略信号'} ${esc(x.key)}，有效率 ${factorPct(x.valid_ratio, false)}）</p>`).join('')}
+    <div class="list factorMeta">${result.items.map((x, i) => `<p>${i + 1}. ${esc(x.label)}（${esc(x.key)}，有效率 ${factorPct(x.valid_ratio, false)}）</p>`).join('')}
       <p>每个交易日在当日历史成分股中，对两项都有效的股票计算截面相关系数，再对有效交易日取平均。红色表示正相关，绿色表示负相关，颜色越深相关越强。</p></div>
   </section>`;
 }
 
-function bindCorrelation(modeTabs) {
+function bindCorrelation(modeTabs, requestItem) {
   const form = $('corrForm'), output = $('corrOutput');
   const boxes = [...form.querySelectorAll('input[type=checkbox]')];
-  const update = () => { $('corrCount').textContent = `已选 ${boxes.filter(b => b.checked).length} 项`; output.innerHTML = ''; };
-  boxes.forEach(b => b.onchange = update);
+  const picker = $('corrPicker'), summary = picker.querySelector('summary');
+  const search = $('corrSearch'), selected = $('corrSelected'), run = $('corrRun');
+  const listeners = new AbortController();
+  const checkedBoxes = () => boxes.filter(box => box.checked);
+
+  picker.ontoggle = () => {
+    if (picker.open) search.focus({preventScroll: true});
+  };
+  picker.onkeydown = event => {
+    if (event.key !== 'Escape' || !picker.open) return;
+    event.preventDefault();
+    picker.open = false;
+    summary.focus();
+  };
+  picker.onfocusout = event => {
+    if (event.relatedTarget && !picker.contains(event.relatedTarget)) picker.open = false;
+  };
+  document.addEventListener('pointerdown', event => {
+    if (!picker.contains(event.target)) picker.open = false;
+  }, {signal: listeners.signal});
+
+  function filterChoices() {
+    const query = search.value.trim().toLowerCase();
+    let matchCount = 0;
+    for (const box of boxes) {
+      const match = box.dataset.title.toLowerCase().includes(query) || box.dataset.key.toLowerCase().includes(query);
+      box.parentElement.hidden = !match;
+      if (match) matchCount++;
+    }
+    $('corrChoices').hidden = !matchCount;
+    $('corrNoMatches').hidden = !!matchCount;
+  }
+
+  function updateSelection() {
+    const checked = checkedBoxes();
+    const full = checked.length >= CORR_MAX_SIGNALS;
+    for (const box of boxes) box.disabled = full && !box.checked;
+    run.disabled = checked.length < CORR_MIN_SIGNALS || checked.length > CORR_MAX_SIGNALS;
+    const names = checked.slice(0, 2).map(box => box.dataset.title).join('、');
+    $('corrSummary').textContent = names ? names + (checked.length > 2 ? ' 等' : '') : '选择评分信号';
+    $('corrCount').textContent = `已选 ${checked.length} / ${CORR_MAX_SIGNALS} 项`;
+    selected.innerHTML = checked.map(box => `<button type="button" data-remove-key="${esc(box.dataset.key)}"
+      aria-label="移除 ${esc(box.dataset.title)}">${esc(box.dataset.title)} <span aria-hidden="true">×</span></button>`).join('');
+    selected.hidden = !checked.length;
+  }
+
+  search.oninput = filterChoices;
+  search.onkeydown = event => {
+    if (event.key === 'Enter') event.preventDefault();
+  };
+  function selectionChanged() {
+    updateSelection();
+    output.innerHTML = '';
+  }
+  boxes.forEach(box => box.onchange = selectionChanged);
+  selected.onclick = event => {
+    const button = event.target.closest('button[data-remove-key]');
+    if (!button) return;
+    const box = boxes.find(input => input.dataset.key === button.dataset.removeKey);
+    if (!box) return;
+    const position = [...selected.children].indexOf(button);
+    box.checked = false;
+    selectionChanged();
+    const nextFocus = selected.children[Math.min(position, selected.children.length - 1)] || search;
+    nextFocus.focus();
+  };
+  filterChoices();
+  updateSelection();
+
   function show(result, kind) {
     output.innerHTML = renderCorrelation(result, kind);
     output.querySelectorAll('#corrKind button').forEach(btn => btn.onclick = () => show(result, btn.dataset.kind));
   }
   form.onsubmit = async e => {
     e.preventDefault();
-    const items = boxes.filter(b => b.checked).map(b => ({ source: b.dataset.source, key: b.dataset.key }));
-    if (items.length < 2 || items.length > 10) { output.innerHTML = '<section class="error" role="alert">请勾选 2 至 10 个因子或策略。</section>'; return; }
+    const items = checkedBoxes().map(box => requestItem(box.dataset.key));
+    if (items.length < CORR_MIN_SIGNALS || items.length > CORR_MAX_SIGNALS) return;
+    picker.open = false;
     const fd = new FormData(form);
     const controls = [...form.elements, ...modeTabs];
     controls.forEach(c => { c.disabled = true; });
@@ -458,7 +544,11 @@ function bindCorrelation(modeTabs) {
       output.innerHTML = `<section class="error" role="alert">${esc(err.message)}</section>`;
     } finally {
       controls.forEach(c => { c.disabled = false; });
+      updateSelection();
     }
   };
-  form.oninput = () => { output.innerHTML = ''; };
+  form.oninput = event => {
+    if (event.target.name) output.innerHTML = '';
+  };
+  return () => listeners.abort();
 }
