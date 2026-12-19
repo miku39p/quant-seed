@@ -49,9 +49,28 @@ def parse_args(argv=None):
     sig.add_argument("--param", dest="params", action="append", default=[], metavar="KEY=VALUE",
                      help="策略参数覆盖，可重复传入（如 --param lookback=20）")
     sig.add_argument("--positions", help="当前持仓（JSON 文件路径，或内联如 SH600519:100,SZ000001:500）")
+    sig.add_argument("--save-as", help="保存命名策略并归档本次信号")
+    sig.add_argument("--interval", type=int, help="每隔多少个交易日调仓，默认沿用方案或 1")
     sig.add_argument("--data", type=Path, help="Qlib 数据快照目录")
     sig.add_argument("--json", dest="json_out", help="输出完整 JSON（文件路径，或 - 打印到标准输出）")
     sig.add_argument("--export-csv", type=Path, help="导出目标仓位或调仓单到 CSV 文件")
+    paper = commands.add_parser("paper", help="查看策略、信号档案与模拟账户", allow_abbrev=False)
+    paper.add_argument("--data", type=Path, help="Qlib 数据快照目录")
+    commands_paper = paper.add_subparsers(dest="operation", required=True)
+    commands_paper.add_parser("list", help="查看策略和账户")
+    opening = commands_paper.add_parser("open", help="创建空仓模拟账户")
+    opening.add_argument("--name", required=True)
+    opening.add_argument("--plan", type=int, required=True)
+    opening.add_argument("--start", help="首个信号日，默认最新交易日")
+    opening.add_argument("--cash", type=float, default=100_000)
+    opening.add_argument("--benchmark", choices=BENCHMARKS, default=DEFAULT_BENCHMARK)
+    for operation in ("sync", "history", "session", "compare", "signal"):
+        sub = commands_paper.add_parser(operation)
+        sub.add_argument("id", type=int, help="模拟账户编号，signal 命令使用信号编号")
+        if operation == "sync":
+            sub.add_argument("--until", help="同步至指定交易日，默认最新交易日")
+        if operation == "session":
+            sub.add_argument("--day", help="查询指定交易日的持仓和委托")
     run = commands.add_parser("backtest", help="按策略 JSON 运行历史回测", allow_abbrev=False)
     run.add_argument("--config", type=Path, required=True, help="策略配置文件")
     run.add_argument("--start", type=iso_date, help="开始日期 YYYY-MM-DD")
@@ -94,6 +113,8 @@ def parse_args(argv=None):
     if args.command == "serve":
         if not 1 <= args.port <= 65535 or (args.min_free_mb is not None and args.min_free_mb < 0):
             serve.error("端口或内存下限无效")
+        return args
+    if args.command == "paper":
         return args
     if args.command == "signals":
         if args.config and (args.strategy or args.params):
@@ -573,7 +594,14 @@ def run_signals(args):
             config_path=args.config,
             case_key=args.case,
             positions=positions_input,
+            interval=args.interval,
         )
+        if args.save_as is not None:
+            from .paper import save_plan
+            result["archive"] = save_plan(args.save_as, result)
+            if args.json_out != "-":
+                saved = result["archive"]
+                print(f"已保存策略 #{saved['plan_id']} · 信号 #{saved['signal_id']}")
 
     if args.export_csv:
         saved = export_signals_csv(result, args.export_csv)
@@ -592,12 +620,42 @@ def run_signals(args):
     return result
 
 
+def run_paper(args):
+    from . import paper
+    from .data import manager
+    from .web.jobs import engine_lock
+
+    op = args.operation
+    if op == "signal":
+        result = paper.archived_signal(args.id)
+    elif op == "history":
+        result = paper.history(args.id)
+    elif op == "session":
+        result = paper.session(args.id, args.day)
+    else:
+        with manager.lock("snapshot.lock", shared=True, wait=True), engine_lock():
+            data = args.data or snapshot.current()
+            if op == "list":
+                result = paper.overview(data)
+            elif op == "open":
+                result = paper.open_account(data, name=args.name, cash=args.cash, plan_id=args.plan,
+                                            start=args.start, benchmark=args.benchmark)
+            elif op == "sync":
+                result = paper.advance(data, args.id, until=args.until, limit=2**31)
+            elif op == "compare":
+                result = paper.compare(data, args.id)
+    print(json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False))
+    return result
+
+
 def main():
     args = parse_args()
     try:
         if args.command == "serve":
             from .web.app import serve
             serve(args)
+        elif args.command == "paper":
+            run_paper(args)
         elif args.command == "signals":
             run_signals(args)
         elif args.command == "clean":
@@ -618,5 +676,5 @@ def main():
                 run_experiment(args)
     except (ValueError, OSError) as exc:
         action = {"clean": "清理", "serve": "启动服务", "backtest": "回测", "factor": "因子检验",
-                  "signals": "选股信号生成"}[args.command]
+                  "signals": "选股信号生成", "paper": "模拟账户操作"}[args.command]
         raise SystemExit(f"{action}失败，{exc}") from exc

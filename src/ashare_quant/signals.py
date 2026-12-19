@@ -302,7 +302,7 @@ def _rebalance(rows, quotes, holdings, cash, day, costs):
 
 def generate_signals(data: Path, *, universe=None, requested_date=None, topk=None, cash=100_000.0,
                      exposure=None, strategy=None, params=None, strategy_specs=None, config_path=None,
-                     case_key=None, positions=None, trading_overrides=None) -> dict:
+                     case_key=None, positions=None, trading_overrides=None, interval=None) -> dict:
     data = Path(data)
     if type(cash) not in (int, float) or not 0 <= cash <= (2**53 - 1) / 100:
         raise ValueError("可用资金必须是能精确到分的非负有限数")
@@ -313,6 +313,10 @@ def generate_signals(data: Path, *, universe=None, requested_date=None, topk=Non
     execution = pd.Timestamp(dates["execution_date"])
     case, key = build_case(universe=universe, topk=topk, exposure=exposure, strategy=strategy,
                            params=params, strategy_specs=strategy_specs, config_path=config_path, case_key=case_key)
+    if interval is None:
+        interval = case.interval
+    if type(interval) is not int or not 1 <= interval <= 2**31 - 1:
+        raise ValueError("调仓间隔必须为正整数")
     if not (data / "instruments" / f"{case.universe}.txt").is_file():
         raise ValueError(f"股票池缺失，找不到 instruments/{case.universe}.txt")
     if max(s.history for s in case.signals) > dates["signal_index"]:
@@ -349,11 +353,12 @@ def generate_signals(data: Path, *, universe=None, requested_date=None, topk=Non
 
     orders, unpriced, summary = _rebalance(rows, quotes, holdings, cash, execution.date(), costs)
     targets = []
-    for row in candidates[:len(rows)]:
+    for row, pick in zip(candidates, rows):
         code = row["instrument"]
         order = orders[code]
         value = order["target_shares"] * quotes[code]["cents"] / 100
-        targets.append(dict(row, target_weight=weights[code], actual_weight=value / summary["total_budget"],
+        targets.append(dict(row, ref_close=float(pick["ref_close"]), ref_factor=float(pick["ref_factor"]),
+                            target_weight=weights[code], actual_weight=value / summary["total_budget"],
                             target_shares=order["target_shares"], estimated_value=value,
                             estimated_price=order["estimated_price"], estimated_fee=order["estimated_fee"],
                             note=order["note"]))
@@ -362,7 +367,7 @@ def generate_signals(data: Path, *, universe=None, requested_date=None, topk=Non
     meta = [dict(name=s.name, weight=s.weight, count=s.args.count,
                  params={k: v for k, v in vars(s.args).items() if k != "count"}) for s in case.signals]
     return dict(snapshot=data.resolve().name, universe=case.universe, universe_label=UNIVERSES[case.universe],
-                case_key=key, interval=case.interval, exposure=case.exposure, topk=max(s.args.count for s in case.signals),
+                case_key=key, interval=interval, exposure=case.exposure, topk=max(s.args.count for s in case.signals),
                 multi_strategy=len(meta) > 1, strategies=meta, trading=costs, **dates, coverage=coverage,
                 summary=summary, targets=targets, rebalance_orders=rebalance, unpriced_positions=unpriced,
                 candidates=candidates)

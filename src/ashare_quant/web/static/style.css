@@ -602,3 +602,15 @@ a.runDates{min-height:32px;color:var(--green)}
 .sig-badge.hold{background:#eef1f1;color:#5c6e6c}
 .sig-badge.warn{background:#fff4db;color:#88420e}
 .sig-note-warn{color:#963819;font-size:13px;font-weight:550}
+
+/* 模拟盘 */
+.paper-hero{margin-top:16px}
+.paper-hero .metrics strong{font-size:clamp(17px,2.1vw,25px)}
+.paper-config{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px}
+.paper-calendar{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;margin:16px 0}
+.paper-calendar strong{display:block;font-size:17px;overflow-wrap:anywhere}
+.paper-chart{display:block;width:100%;min-width:520px;fill:var(--quiet);font-size:14px}
+#paperDay{width:auto;margin:0}
+#paperProgress{margin-top:14px}
+@media(max-width:800px){.paper-calendar{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(min-width:801px) and (max-width:990px){nav{gap:12px}}

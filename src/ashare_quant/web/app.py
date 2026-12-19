@@ -19,6 +19,7 @@ from ..config import (BENCHMARKS, DEFAULT_BENCHMARK, TRADING_DEFAULTS, UNIVERSES
 from ..data import manager, snapshot
 from ..periods import PeriodError, resolve_periods
 from . import jobs, results
+from . import paper as desk
 from .models import catalog
 from .resources import load_resources
 
@@ -92,7 +93,8 @@ def create_app(args):
             scheduler = jobs.Scheduler(policy)
             scheduler.thread.start()
             try:
-                yield
+                with desk.worker(active, policy):
+                    yield
             finally:
                 scheduler.stop.set()
                 scheduler.thread.join()
@@ -167,12 +169,22 @@ def create_app(args):
             trading=trading_options({}),
         ))
 
+    @manager.lock("snapshot.lock", shared=True, wait=True)
+    def paper_overview(request):
+        from ..paper import overview
+        return JSONResponse(overview(active()))
+
+    @manager.lock("snapshot.lock", shared=True, wait=True)
+    def signal_follow_up(request):
+        from ..paper import follow_up
+        return JSONResponse(follow_up(active(), request.path_params["signal_id"]))
+
     def run_signals_api(body):
         from ..signals import generate_signals
         if not isinstance(body, dict):
             raise ValueError("请求体必须是 JSON 对象")
         allowed = {"universe", "signal_date", "topk", "cash", "exposure",
-                   "strategy", "params", "strategies", "positions", "snapshot"}
+                   "strategy", "params", "strategies", "positions", "snapshot", "interval", "save_as"}
         unknown = set(body) - allowed
         if unknown:
             raise ValueError(f"请求包含未支持的参数：{', '.join(sorted(unknown))}")
@@ -180,7 +192,7 @@ def create_app(args):
             raise ValueError("请填写有效的信号参数")
         with manager.lock("snapshot.lock", shared=True, wait=True), jobs.engine_lock():
             data = active(dict(body))
-            return generate_signals(
+            result = generate_signals(
                 data,
                 universe=body.get("universe", "csi300"),
                 requested_date=body.get("signal_date"),
@@ -191,7 +203,12 @@ def create_app(args):
                 params=body.get("params"),
                 strategy_specs=body.get("strategies"),
                 positions=body.get("positions"),
+                interval=body.get("interval"),
             )
+            if "save_as" in body:
+                from ..paper import save_plan
+                result["archive"] = save_plan(body["save_as"], result)
+            return result
 
     def check_account(request):
         from ..cleanup import archive_lock
@@ -227,6 +244,8 @@ def create_app(args):
             return JSONResponse(await run_in_threadpool(run_factor, body))
         if request.url.path == "/api/factor/corr":
             return JSONResponse(await run_in_threadpool(run_corr, body))
+        if request.url.path == "/api/paper":
+            return JSONResponse(await run_in_threadpool(desk.command, body, active))
         if request.url.path == "/api/signals/generate":
             return JSONResponse(await run_in_threadpool(run_signals_api, body))
         if "key" in request.path_params:
@@ -285,7 +304,7 @@ def create_app(args):
         name = request.path_params.get("name", "index.html")
         if name == "report.js":
             return FileResponse(STATIC.parents[1] / name)
-        if name not in ("index.html", "app.js", "benchmark.js", "batch.js", "market.js", "quality.js", "attribution.js", "factor.js", "signals.js", "style.css"):
+        if name not in ("index.html", "app.js", "benchmark.js", "batch.js", "market.js", "quality.js", "attribution.js", "factor.js", "signals.js", "paper.js", "style.css"):
             raise FileNotFoundError
         return FileResponse(STATIC / name)
 
@@ -311,6 +330,13 @@ def create_app(args):
         Route("/api/factor/catalog", factor_meta),
         Route("/api/factor/run", submit, methods=["POST"]),
         Route("/api/factor/corr", submit, methods=["POST"]),
+        Route("/api/paper", paper_overview),
+        Route("/api/paper", submit, methods=["POST"]),
+        Route("/api/paper/archives", desk.read),
+        Route("/api/paper/signals/{signal_id:int}", desk.read),
+        Route("/api/paper/signals/{signal_id:int}/returns", signal_follow_up),
+        Route("/api/paper/accounts/{account_id:int}/history", desk.read),
+        Route("/api/paper/accounts/{account_id:int}/session", desk.read),
         Route("/api/signals/catalog", signals_catalog),
         Route("/api/signals/generate", submit, methods=["POST"]),
         Route("/api/models", lambda r: JSONResponse(catalog())),

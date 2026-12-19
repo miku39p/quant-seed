@@ -1,0 +1,157 @@
+"""Incremental paper fills use the same Qlib position, opening exchange and orders as a backtest."""
+
+import math
+from datetime import date
+from types import SimpleNamespace
+
+import pandas as pd
+import qlib
+from qlib.backtest.position import Position
+from qlib.constant import REG_CN
+
+from .backtest import prepare_period, simulate
+from .exchange import OpenExchange
+from .portfolio import PortfolioStrategy
+from .quality import quotes
+from .rules import whole_shares
+
+
+def benchmark_prices(data, code, first, last, size):
+    values = quotes(data, code, "close", first, last + 1, size)
+    if not all(math.isfinite(v) and v > 0 for v in values):
+        raise ValueError(f"{code} 缺少有效基准收盘价，无法推进")
+    return values
+
+
+class SessionStrategy(PortfolioStrategy):
+    """Bind an existing account without constructing a new Qlib calendar or resetting its balance."""
+
+    def __init__(self, plan, previous, exchange):
+        super().__init__(plan)
+        lots = previous["positions"]
+        self.position = Position(cash=previous["cash"], position_dict={
+            code: dict(amount=p["shares"], price=p["price"]) for code, p in lots.items()})
+        self.anchors = {code: p["anchor"] for code, p in lots.items()}
+        self.exchange = exchange
+
+    @property
+    def trade_position(self):
+        return self.position
+
+    @property
+    def trade_exchange(self):
+        return self.exchange
+
+
+def _clean(record):
+    result = {}
+    for key, value in record.items():
+        if isinstance(value, pd.Timestamp):
+            value = value.date().isoformat()
+        elif hasattr(value, "item"):
+            value = value.item()
+        if isinstance(value, float) and not math.isfinite(value):
+            value = None
+        result[key] = value
+    return result
+
+
+def _rebase(data, days, previous, pending):
+    """A new snapshot can renormalize the entire adjusted series, including old dates.
+
+    Keep the archived signal price in yuan and the holding's share basis. Compare
+    factors within one snapshot so a scale change cannot create a fictitious bonus.
+    """
+    def factor(code, day):
+        if day not in days:
+            raise ValueError(f"{code} 缺少复权基准日 {day}")
+        index = days.index(day)
+        value = float(quotes(data, code, "factor", index, index + 1, len(days))[0])
+        if not math.isfinite(value) or value <= 0:
+            raise ValueError(f"{code} 在 {day} 缺少有效复权因子，请核对新快照")
+        return value
+
+    for code, lot in previous["positions"].items():
+        lot["anchor"] = factor(code, lot["anchor_day"])
+    if pending:
+        for pick in pending["targets"]:
+            updated = factor(pick["instrument"], pending["signal_date"])
+            if updated != pick["ref_factor"]:
+                pick["ref_close"] *= updated / pick["ref_factor"]
+                pick["ref_factor"] = updated
+
+
+def settle(data, days, i, account, spec, previous, pending, *, snapshot_changed=False):
+    """Only yesterday's frozen selections may generate orders. Mark to market after all fills."""
+    before, close = benchmark_prices(data, account["benchmark"], i - 1, i, len(days))
+    benchmark_nav = previous["benchmark_nav"] * close / before
+    day = pd.Timestamp(days[i])
+    end = day + pd.Timedelta(days=1) - pd.Timedelta(seconds=1)
+    if snapshot_changed:
+        _rebase(data, days, previous, pending)
+    codes = set(previous["positions"])
+    plan = {}
+    if pending:
+        if pending["signal_date"] != days[i - 1]:
+            raise ValueError("待执行信号与上一交易日不一致")
+        plan[day] = [dict(row, signal_date=days[i - 1]) for row in pending["targets"]]
+        codes.update(row["instrument"] for row in plan[day])
+    if not codes:
+        return dict(previous, benchmark_nav=benchmark_nav, orders=[], actions=[], fee=0, turnover=0)
+
+    qlib.init(provider_uri=str(data.resolve()), region=REG_CN, kernels=1, logging_level=40)
+    exchange = OpenExchange(start_time=day, end_time=day, codes=sorted(codes), **spec["trading"])
+    strategy = SessionStrategy(plan, previous, exchange)
+    position = strategy.position
+    orders = strategy.orders_at_open(day, end)
+    fills = [(order, *exchange.deal_order(order, position=position)) for order in orders]
+    strategy.post_exe_step(fills)
+    changed = {a["instrument"] for a in strategy.actions}
+    positions = {}
+    for code in sorted(position.get_stock_list()):
+        mark = exchange.get_close(code, day, end)
+        stale = mark is None or not math.isfinite(mark) or mark <= 0
+        if not stale:
+            position.update_stock_price(code, float(mark))
+        shares = whole_shares(position.get_stock_amount(code))
+        price = position.get_stock_price(code)
+        prior = previous["positions"].get(code)
+        anchor_day = prior["anchor_day"] if prior and code not in changed else days[i]
+        positions[code] = dict(shares=shares, price=price, anchor_day=anchor_day, value=round(shares * price, 2),
+                               stale=bool(stale), anchor=strategy.anchors[code])
+
+    cash = round(position.get_cash(), 2)
+    movement = math.fsum((r["value"] if r["side"] == "SELL" else -r["value"]) - r["cost"]
+                         for r in strategy.orders)
+    expected = previous["cash"] + movement + math.fsum(a["cash"] for a in strategy.actions)
+    if cash < 0 or abs(expected - cash) > 0.005:
+        raise ValueError("模拟账户现金与成交、费用、分红流水不一致")
+    equity = round(cash + math.fsum(p["value"] for p in positions.values()), 2)
+    if equity <= 0:
+        raise ValueError("模拟账户总资产异常")
+    return dict(cash=cash, equity=equity, benchmark_nav=benchmark_nav,
+                positions=positions, orders=[_clean(r) for r in strategy.orders],
+                actions=[_clean(a) for a in strategy.actions],
+                turnover=math.fsum(r["value"] for r in strategy.orders) / previous["equity"],
+                fee=round(math.fsum(r["cost"] for r in strategy.orders), 2))
+
+
+def replay(data, account, case, costs, curve):
+    """Recalculate selections and fills independently with today's snapshot, aligned by trade date."""
+    args = SimpleNamespace(data=data, start=date.fromisoformat(curve[1]["day"]),
+                           end=date.fromisoformat(curve[-1]["day"]), cash=account["initial"],
+                           benchmark=account["benchmark"], **costs)
+    period = prepare_period(args)
+    if period.previous.date().isoformat() != account["start"] or list(period.days.strftime("%Y-%m-%d")) != [
+            row["day"] for row in curve[1:]]:
+        raise ValueError("当前行情交易日与账户记录不一致，无法逐日对照")
+    _, daily, _, strategy, _, _ = simulate(args, case, period)
+    points = []
+    for row, value in zip(curve[1:], daily.account, strict=True):
+        nav = value / account["initial"]
+        points.append(dict(day=row["day"], nav=nav, gap=row["nav"] - nav, amount=round(row["equity"] - value, 2)))
+    worst = max(points, key=lambda p: abs(p["gap"]))
+    return dict(snapshot=data.resolve().name, start=curve[1]["day"], end=curve[-1]["day"],
+                points=points, net_return=points[-1]["nav"] - 1, gap=points[-1]["gap"],
+                worst=worst, first_difference=next((p["day"] for p in points if p["amount"]), None),
+                fee_gap=round(math.fsum(r["fee"] for r in curve) - math.fsum(r["cost"] for r in strategy.orders), 2))

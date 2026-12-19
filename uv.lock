@@ -2103,7 +2103,7 @@ wheels = [
 
 [[package]]
 name = "quant-seed"
-version = "0.8.0"
+version = "0.9.1"
 source = { editable = "." }
 dependencies = [
     { name = "jsonschema" },

@@ -15,7 +15,7 @@
 
 使用 Python 3.11 和 Qlib 对[本地日频数据](https://github.com/chenditc/investment_data/releases/tag/2026-12-14)进行单策略、组合和多方案回测。开发环境以 editable 模式加载 `refs/qlib` 子模块。发布环境安装从该子模块指定提交编译的 wheel。
 
-## v0.8.0 网页工作台
+## v0.9.1 网页工作台
 
 在 Linux 上完成下方开发环境准备后，运行 `uv run --locked quant-seed serve`，打开 [本机工作台](http://127.0.0.1:8765)。手机或电脑可通过受 Cloudflare Access 保护的现有 Tunnel 访问。外部域名需要显式配置，详见[网页使用与远程部署](docs/web.md)。
 
@@ -36,6 +36,8 @@
 ```bash
 uv run --locked quant-seed signals --config configs/strategies/compare_universes.json --case mom20_csi500 --cash 100000
 ```
+
+在「每日选股」填写策略名和调仓间隔，生成后即可在[模拟盘](docs/web.md#模拟盘)创建独立的空仓账户。按交易日推进可查看开盘委托、成交、费用、现金和收盘持仓，比较基准收益，并按相同区间重新回测。信号档案可单独查看入选股票的后续收益。模拟账户自动推进默认关闭，开启后也只使用本地行情。
 
 在「数据管理」按股票池和日期检查行情覆盖、历史成分及复权因子。在「每日账户」点「核对本次回测」，可对照本地行情核对选股、委托限制与分红送转推算，无需重跑。检查范围和限制见[数据管理](docs/web.md#数据管理)。
 

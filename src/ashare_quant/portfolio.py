@@ -96,9 +96,13 @@ class PortfolioStrategy(BaseStrategy):
 
     def generate_trade_decision(self, execute_result=None):
         start, end = self.trade_calendar.get_step_time()
+        return TradeDecisionWO(self.orders_at_open(start, end), self)
+
+    def orders_at_open(self, start, end):
+        """Apply opening events and form orders for a backtest or a persisted session."""
         self.apply_corporate_actions(start, end)
         if start not in self.plan:
-            return TradeDecisionWO([], self)
+            return []
         rows = self.plan[start]
         self.signal_date = rows[0]["signal_date"]
         value = self.trade_position.calculate_value()
@@ -130,7 +134,7 @@ class PortfolioStrategy(BaseStrategy):
             side = Order.BUY if delta > 0 else Order.SELL
             order = Order(code, float(shares), side, start, end)
             (buys if delta > 0 else sells).append(order)
-        return TradeDecisionWO(sells + buys, self)
+        return sells + buys
 
     def post_exe_step(self, execute_result):
         if self.progress:
