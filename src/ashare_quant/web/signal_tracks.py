@@ -100,11 +100,24 @@ def _case_source(root, config, manifest, key):
                 spec=dict(portfolio=case["portfolio"], strategies=case["strategies"], cash=cash, trading=trading))
 
 
+def case_label(config, manifest, key):
+    """Sub-case label for runs holding several cases; empty for a single-case run."""
+    if manifest.get("batch"):
+        return f"第 {key[1:]} 组"
+    return key if len(config["cases"]) > 1 else ""
+
+
+def case_name(root, config, manifest, key):
+    name = source_name(root, config)
+    label = case_label(config, manifest, key)
+    return f"{name} · {label}" if label else name
+
+
 def _source(run_id, case_key):
     if not isinstance(run_id, str) or not isinstance(case_key, str) or not results.CASE.fullmatch(case_key):
         raise ValueError("请选择已完成的回测方案")
     root, config, manifest = results.load(run_id)
-    return dict(_case_source(root, config, manifest, case_key), name=source_name(root, config))
+    return dict(_case_source(root, config, manifest, case_key), name=case_name(root, config, manifest, case_key))
 
 
 def _sources():
@@ -113,7 +126,6 @@ def _sources():
         for path in sorted(results.RUNS.iterdir(), reverse=True):
             try:
                 root, config, manifest = results.load(path.name)
-                name = source_name(root, config)
             except (OSError, ValueError, KeyError, TypeError, AttributeError):
                 continue
             for key in config["cases"]:
@@ -121,9 +133,8 @@ def _sources():
                     option = _case_source(root, config, manifest, key)
                 except (OSError, ValueError, KeyError, TypeError, AttributeError):
                     continue
-                group = f"第 {key[1:]} 组" if manifest.get("batch") else key
                 kind = "batch" if manifest.get("batch") else "periods" if "periods" in config else "case"
-                options.append(dict(option, name=name, group=group, kind=kind,
+                options.append(dict(option, name=case_name(root, config, manifest, key), kind=kind,
                                     start=config.get("actual_start"), end=config.get("actual_end")))
     return options
 
@@ -271,7 +282,13 @@ def renamed(run_id, name):
     # The archive lock is already held by the caller.
     if DATABASE.is_file():
         with database() as db:
-            db.execute("UPDATE tracks SET name=? WHERE run_id=?", (name, run_id))
+            try:
+                root, config, manifest = results.load(run_id)
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                root = None
+            for row in db.execute("SELECT id, case_key FROM tracks WHERE run_id=?", (run_id,)).fetchall():
+                label = case_label(config, manifest, row["case_key"]) if root is not None else ""
+                db.execute("UPDATE tracks SET name=? WHERE id=?", (f"{name} · {label}" if label else name, row["id"]))
 
 
 def events(key, *, after=0):

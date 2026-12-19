@@ -150,6 +150,35 @@ class SignalTrackTests(unittest.TestCase):
         self.request(f"/{key}/events", code=404)
         self.request(f"/{key}", code=404)
 
+    def test_plan_names_include_the_sub_case_only_for_multi_case_runs(self):
+        self.write_archive()
+        single = self.request()["sources"]
+        self.assertEqual([s["name"] for s in single], ["沪深 300 · 组合策略"])
+        self.assertNotIn("case1", self.create()["name"])
+
+        run = "backtest-20261216T090000000000Z"
+        archive = results.RUNS / run
+        for key in ("case1", "case2"):
+            (archive / "cases" / key).mkdir(parents=True)
+            write_json(archive / "cases" / key / "metrics.json", {"fills": 1})
+        write_json(archive / "config.json", self.config | dict(run_id=run, cases={"case1": self.case, "case2": self.case}))
+        write_json(archive / "manifest.json", dict(status="success", cases={
+            "case1": dict(status="success"), "case2": dict(status="success")}))
+        multi = [s for s in self.request()["sources"] if s["run_id"] == run]
+        self.assertEqual(sorted(s["name"] for s in multi),
+                         ["沪深 300 · 方案对比 · case1", "沪深 300 · 方案对比 · case2"])
+        self.assertEqual({s["kind"] for s in multi}, {"case"})
+        created = self.request(body=dict(action="create", run_id=run, case_key="case2", start=self.days[4]))
+        self.assertEqual(created["name"], "沪深 300 · 方案对比 · case2")
+        results.annotate(run, {"name": "对比"})
+        names = sorted(r["name"] for r in self.request("?records=1")["records"] if r["run_id"] == run)
+        self.assertEqual(names, ["对比 · case2"])
+        # Even when only one case of the comparison is usable, its name keeps the sub-case.
+        (archive / "cases" / "case1" / "metrics.json").unlink()
+        write_json(archive / "manifest.json", dict(status="incomplete", cases={
+            "case1": dict(status="failed"), "case2": dict(status="success")}))
+        self.assertEqual([s["name"] for s in self.request()["sources"] if s["run_id"] == run], ["对比 · case2"])
+
     def test_batch_only_offers_successful_concrete_parameter_combinations(self):
         self.config.update(cases={"g1": self.case,
                                   "g2": self.case | {"portfolio": self.case["portfolio"] | {"interval": 3}}},
@@ -161,7 +190,7 @@ class SignalTrackTests(unittest.TestCase):
             "g2": dict(status="success", periods=[success])})
         self.write_archive()
         sources = self.request()["sources"]
-        self.assertEqual([(s["case_key"], s["group"]) for s in sources], [("g2", "第 2 组")])
+        self.assertEqual([(s["case_key"], s["name"]) for s in sources], [("g2", "沪深 300 · 组合策略 · 第 2 组")])
         record = self.request(body=dict(action="create", run_id=RUN, case_key="g2", start=self.days[4]))
         self.assertEqual(record["spec"]["portfolio"]["interval"], 3)
         self.assertEqual(record["next_date"], self.days[7])

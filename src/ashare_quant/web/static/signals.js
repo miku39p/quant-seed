@@ -31,13 +31,11 @@ function signalRecordCard(record){
   </div>`;
 }
 
-// Plan name only; add the case when two plans share a name, and the backtest time if still ambiguous.
+// Plan name, which already includes the sub-case; add the backtest time if two plans still share it.
 function sourceLabel(source, sources){
-  const sameName = sources.filter(s => s.name === source.name);
-  if (sameName.length < 2) return source.name;
-  const withCase = `${source.name} · ${source.group}`;
-  if (sameName.filter(s => s.group === source.group).length < 2) return withCase;
-  return `${withCase} · ${created(source.run_id)}`;
+  // The plan name already includes the sub-case; add the backtest time only when two plans still share it.
+  return sources.filter(s => s.name === source.name).length < 2 ? source.name
+    : `${source.name} · ${created(source.run_id)}`;
 }
 
 function sourceDetailLink(source){
