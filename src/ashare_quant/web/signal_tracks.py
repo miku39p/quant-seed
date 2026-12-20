@@ -2,8 +2,7 @@
 
 import json
 import math
-import sqlite3
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
 from datetime import date, datetime, timezone
 from pathlib import Path
 
@@ -12,6 +11,7 @@ from ..config import TRADING_DEFAULTS, UNIVERSES, _trading_value, parse_config
 from ..data import manager
 from ..quality import calendar
 from . import jobs, results
+from ..storage import sqlite_database
 
 DATABASE = Path("state/signal-tracks.db")
 EVENT_PAGE_SIZE = 25
@@ -35,10 +35,7 @@ SCHEMA = """
 
 @contextmanager
 def database():
-    DATABASE.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with closing(sqlite3.connect(DATABASE)) as db, db:
-        db.row_factory = sqlite3.Row
-        db.execute("PRAGMA foreign_keys=ON")
+    with sqlite_database(DATABASE, foreign_keys=True) as db:
         if db.execute("PRAGMA user_version").fetchone()[0] < SCHEMA_VERSION:
             # Signal records created before pure signals are not migrated: rebuild from scratch.
             db.execute("PRAGMA foreign_keys=OFF")

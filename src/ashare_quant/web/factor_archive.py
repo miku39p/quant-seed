@@ -1,12 +1,12 @@
 """Archived factor research runs: single-factor tests and multi-factor correlations."""
 
 import json
-import sqlite3
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
 from . import jobs
+from ..storage import insert_row, sqlite_database, update_row
 
 DATABASE = Path("state/factor-research.db")
 SCHEMA_VERSION = 1
@@ -43,9 +43,7 @@ JSON_COLUMNS = ("factors", "params", "horizons")
 
 @contextmanager
 def database():
-    DATABASE.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with closing(sqlite3.connect(DATABASE, timeout=10)) as db, db:
-        db.row_factory = sqlite3.Row
+    with sqlite_database(DATABASE, timeout=10) as db:
         if db.execute("PRAGMA user_version").fetchone()[0] < SCHEMA_VERSION:
             db.executescript(SCHEMA)
             db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
@@ -140,11 +138,8 @@ def save_corr(result):
 
 
 def _insert(values):
-    columns = ", ".join(values)
-    marks = ", ".join("?" for _ in values)
     with database() as db:
-        cursor = db.execute(f"INSERT INTO archives ({columns}) VALUES ({marks})", tuple(values.values()))
-        return cursor.lastrowid
+        return insert_row(db, "archives", values)
 
 
 def listing(kind=None, favorite=False, query=""):
@@ -201,8 +196,7 @@ def update(archive_id, body):
         if "name" in changes and not changes["name"]:
             changes["name"] = row["default_name"]
         changes["updated"] = _now()
-        db.execute(f"UPDATE archives SET {', '.join(k + '=?' for k in changes)} WHERE id=?",
-                   (*changes.values(), archive_id))
+        update_row(db, "archives", changes, "id=?", (archive_id,))
         return _summary(_row(db, archive_id))
 
 

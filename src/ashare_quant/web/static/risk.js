@@ -162,11 +162,6 @@ async function riskPage(current) {
   if (current !== version) return;
   const dialog = $('riskDialog');
 
-  function matches(item, words) {
-    const text = [item.name, item.description, item.kind_label, ...(item.tags || [])].join(' ').toLowerCase();
-    return words.every(word => text.includes(word));
-  }
-
   function render() {
     page.innerHTML = `
       <section class="hero">
@@ -200,9 +195,7 @@ async function riskPage(current) {
       riskFilter.tab = btn.dataset.riskTab;
       renderList();
     };
-    $('riskList').onclick = e => {
-      const t = e.target.closest('button, a');
-      if (!t) return;
+    managementDelegate($('riskList'), (e, t) => {
       if (t.dataset.riskView) {
         e.preventDefault();
         const item = findItem(t.dataset.riskView);
@@ -219,7 +212,7 @@ async function riskPage(current) {
         const item = findItem(delId);
         if (item) openDelete(item);
       }
-    };
+    });
     renderList();
   }
 
@@ -230,9 +223,10 @@ async function riskPage(current) {
 
   function renderList() {
     riskFilter.query = $('riskSearch').value;
-    const words = riskFilter.query.trim().toLowerCase().split(/\s+/).filter(Boolean);
-    const signalList = (data.signal || []).filter(item => matches(item, words));
-    const accountList = (data.account || []).filter(item => matches(item, words));
+    const words = managementWords(riskFilter.query);
+    const searchable = item => [item.name, item.description, item.kind_label, ...(item.tags || [])].join(' ');
+    const signalList = managementFilter(data.signal || [], riskFilter.query, searchable);
+    const accountList = managementFilter(data.account || [], riskFilter.query, searchable);
     $('signalRiskCount').textContent = String(signalList.length);
     $('accountRiskCount').textContent = String(accountList.length);
     page.querySelectorAll('[data-risk-tab]').forEach(btn => {
@@ -247,10 +241,10 @@ async function riskPage(current) {
       return;
     }
     const filtered = words.length > 0;
-    $('riskList').innerHTML = `<section class="empty">
-      <p>${filtered ? '没有匹配的风控模板。' : `还没有${kindLabel}模板。`}</p>
-      ${filtered ? '' : `<p><button type="button" class="primary" id="emptyNewRiskBtn">＋ 创建第一个${kindLabel}</button></p>`}
-    </section>`;
+    $('riskList').innerHTML = managementEmpty(
+      filtered ? '没有匹配的风控模板。' : `还没有${kindLabel}模板。`,
+      filtered ? '' : `<button type="button" class="primary" id="emptyNewRiskBtn">＋ 创建第一个${kindLabel}</button>`,
+    );
     const emptyBtn = $('emptyNewRiskBtn');
     if (emptyBtn) emptyBtn.onclick = () => openForm(null, riskFilter.tab);
   }
