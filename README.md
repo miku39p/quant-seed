@@ -1,6 +1,6 @@
 # A 股量化研究项目
 
-个人 A 股量化研究项目：基于 Qlib 和本地日频数据做单策略、组合与多方案回测，并提供网页工作台，覆盖因子研究、每日选股和模拟盘。
+个人 A 股量化研究项目：基于 Qlib 和本地日频数据做单策略、组合与多方案回测，并提供网页工作台，覆盖因子管理、每日选股和模拟盘。
 
 - 整理 A 股数据，检验市场假设，用包含交易成本和现实约束的回测评估策略。
 - 记录实验过程，避免未来数据泄漏，保证结果可复现。
@@ -35,8 +35,10 @@ uv run --locked quant-seed serve
 
 网页与命令行共用回测引擎，同一工作目录串行执行。关闭网页后，已提交的任务继续在服务端运行。主要功能如下，细节见 [网页使用说明](docs/web.md)。
 
-- **回测**：新建或复用参数，支持多方案（每次最多 6 个，每个最多 8 个策略）、多时间段和批量测试参数；历史记录可改名、备注和收藏。
-- **分析**：个股盈亏、组合策略贡献、因子研究与多因子相关性、策略库说明。
+- **回测管理**：新建或复用参数，支持多方案（每次最多 6 个，每个最多 8 个策略）、多时间段和批量测试参数；历史记录可改名、备注和收藏。
+- **因子管理**：单因子检验、多因子相关性、因子实验和策略库说明；可在网页上拼接自定义因子，检验完成后自动归档，可筛选、收藏、复用参数并跨区间对比。
+- **风控管理**：保存账户风控和信号风控预设，供回测和模拟盘选用。
+- **分析**：个股盈亏、组合策略贡献。
 - **每日选股**：基于已完成的回测生成信号记录，可手动或按间隔自动生成。
 - **模拟盘**：绑定信号记录的独立空仓账户，逐日推进，对照基准，并可按同区间重跑回测。
 - **数据管理**：检查行情覆盖，一键更新或定时更新（默认北京时间 22:00）。行情来源和更新机制见 [行情来源与本地快照](docs/market-data.md)。
@@ -107,7 +109,7 @@ uv run --locked quant-seed backtest --config configs/strategies/compare.json --s
 
 1. 在 [strategies](src/ashare_quant/strategies/) 下复制 `momentum.py` 为 `my_signal.py`，保留 `class Strategy(EqualWeightStrategy)`。以下划线开头的辅助模块会被忽略。
 2. 实现 `description(args)` 描述选股逻辑；用 `fields(args)` 声明额外的 Qlib 表达式，只能引用信号日及之前的数据；用 `score(sample, args)` 返回以股票代码为索引的分数，分数越大越优先，缺失或非有限分数会被剔除，并列时按代码排序。
-3. 在配置的 `strategies` 中填写 `"name": "my_signal"`。策略会被自动发现，可在「因子研究」或用 `quant-seed factor --signal my_signal` 检验。
+3. 在配置的 `strategies` 中填写 `"name": "my_signal"`。策略会被自动发现，可在「因子管理」或用 `quant-seed factor --signal my_signal` 检验。
 4. 同名的展示 JSON（如 [momentum.json](src/ashare_quant/strategies/momentum.json)）控制网页参数表单和说明，计算仍由 Python 的 `score()` 完成。新增或修改策略文件无需重启服务，修改共用基类后需要重启。只在策略目录放置可信代码，加载时会导入 Python 模块。
 5. 修改 Schema 后运行 `uv run python -m ashare_quant.config > docs/config/config.schema.json` 同步编辑器配置。
 
@@ -126,14 +128,14 @@ uv run --frozen python scripts/build_release.py
 
 ## 本地数据
 
-- 数据根目录 `data/qlib/2026-12-14/`，包含 `calendars/`、`instruments/` 和 `features/`。
+- 初始导入目录 `data/qlib/2026-12-14/`，包含 `calendars/`、`instruments/` 和 `features/`。之后通过网页或更新进程下载的版本保存在 `data/qlib/<发布日期>/`，当前启用版本见 `data/qlib/current.json`。
 - 原始压缩包来自 [chenditc/investment_data 2026-12-14 发布](https://github.com/chenditc/investment_data/releases/download/2026-12-14/qlib_bin.tar.gz)，不随项目保存。SHA-256 为 `3c69aa49f12f63ec58045e073d2cf14ed6ee7eb42745e21b10cef03c2db20ac3`。手动解压时去掉外层 `qlib_bin/`。
-- 日历覆盖 2000-01-04 至 2026-12-14，共 6,530 个交易日。价格复权口径、历史状态与公司行动覆盖仍待评估。
+- 初始包日历覆盖 2000-01-04 至 2026-12-14，共 6,530 个交易日。后续快照以包内 `calendars/day.txt` 为准。价格复权口径、历史状态与公司行动覆盖仍待评估。
 - `data/` 和 `state/` 由 Git 忽略。当前启用的快照见网页「数据管理」。
 
 ## 项目文档
 
-- [网页使用说明](docs/web.md)：本机使用、回测、数据管理、因子研究、每日选股、模拟盘。
+- [网页使用说明](docs/web.md)：本机使用、回测管理、因子管理、风控、数据管理、每日选股、模拟盘。
 - [行情来源与本地快照](docs/market-data.md)：数据流、更新与空间管理。
 - [回测假设与口径](docs/backtest-assumptions.md)：开盘成交近似、动量基线规则、输出文件与绩效指标。
 - [策略配置 v1](docs/config/README.md)：单策略、组合与多方案对比的配置格式。

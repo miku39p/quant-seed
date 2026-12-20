@@ -452,11 +452,425 @@ function archivePickBar() {
   </div>`;
 }
 
+const labState = {catalog: null, draft: null, editingId: null, preview: ''};
+
+function labHelp(text) {
+  return text ? `<small class="itemHelp">${esc(text)}</small>` : '';
+}
+
+function labClone(value) {
+  return JSON.parse(JSON.stringify(value));
+}
+
+function labDefaultDraft(cat) {
+  return {
+    title: '',
+    description: '',
+    direction: 'high',
+    tree: labClone(cat.default_tree),
+    parameters: labClone(cat.default_parameters),
+  };
+}
+
+function labNodeAt(tree, path) {
+  return path.reduce((node, index) => node.args[index], tree);
+}
+
+function labSetNode(draft, path, node) {
+  if (!path.length) {
+    draft.tree = node;
+    return;
+  }
+  labNodeAt(draft.tree, path.slice(0, -1)).args[path[path.length - 1]] = node;
+}
+
+function labEnsureParam(draft, cat, name, type) {
+  if (draft.parameters[name]) return name;
+  if (name === 'lookback' && cat.default_parameters.lookback) {
+    draft.parameters.lookback = labClone(cat.default_parameters.lookback);
+    return 'lookback';
+  }
+  draft.parameters[name] = {
+    title: name,
+    description: '',
+    type,
+    minimum: type === 'integer' ? 1 : 0,
+    maximum: type === 'integer' ? 250 : 1,
+    default: type === 'integer' ? 20 : 0.5,
+  };
+  return name;
+}
+
+function labDefaultArg(arg, draft, cat) {
+  if (arg.kind === 'window' || arg.kind === 'lag') {
+    const name = Object.keys(draft.parameters).find(key => draft.parameters[key].type === 'integer')
+      || labEnsureParam(draft, cat, 'lookback', 'integer');
+    return {kind: 'param', name};
+  }
+  if (arg.kind === 'quantile') return {kind: 'number', value: 0.5};
+  return {kind: 'field', name: '$close'};
+}
+
+function labDefaultNode(kind, draft, cat, expect) {
+  if (expect !== 'expr') {
+    if (kind === 'param') {
+      const type = expect === 'quantile' ? 'number' : 'integer';
+      const name = Object.keys(draft.parameters).find(key => draft.parameters[key].type === type)
+        || labEnsureParam(draft, cat, type === 'integer' ? 'lookback' : 'quantile', type);
+      return {kind: 'param', name};
+    }
+    return {kind: 'number', value: expect === 'quantile' ? 0.5 : 20};
+  }
+  if (kind === 'field') return {kind: 'field', name: '$close'};
+  if (kind === 'number') return {kind: 'number', value: 1};
+  if (kind === 'param') {
+    const name = Object.keys(draft.parameters)[0] || labEnsureParam(draft, cat, 'lookback', 'integer');
+    return {kind: 'param', name};
+  }
+  const tree = labClone(cat.default_tree);
+  labEnsureParam(draft, cat, 'lookback', 'integer');
+  return tree;
+}
+
+function labKindOptions(expect) {
+  return expect === 'expr' ? ['field', 'number', 'param', 'call'] : ['number', 'param'];
+}
+
+function labOperatorOptions(cat, selected) {
+  const groups = {};
+  for (const [name, item] of Object.entries(cat.operators)) {
+    (groups[item.group] ||= []).push([name, item]);
+  }
+  return Object.entries(groups).map(([group, items]) =>
+    `<optgroup label="${esc(group)}">${items.map(([name, item]) =>
+      `<option value="${esc(name)}" ${name === selected ? 'selected' : ''}>${esc(item.title)}（${esc(name)}）</option>`
+    ).join('')}</optgroup>`
+  ).join('');
+}
+
+function labRenderNode(cat, draft, node, path, expect, argMeta) {
+  const kinds = labKindOptions(expect);
+  const kind = kinds.includes(node.kind) ? node.kind : kinds[0];
+  const pathKey = path.join('-') || 'root';
+  const kindHelp = cat.node_kinds[kind];
+  let valueLabel = '';
+  let valueControl = '';
+  let hint = kindHelp.description;
+  let children = '';
+  if (kind === 'field') {
+    const field = cat.fields[node.name] ? node.name : '$close';
+    valueLabel = '行情字段';
+    valueControl = `<select data-lab-field="${pathKey}">${Object.entries(cat.fields).map(([name, item]) =>
+      `<option value="${esc(name)}" ${name === field ? 'selected' : ''}>${esc(item.title)} ${esc(name)}</option>`).join('')}</select>`;
+    hint = cat.fields[field].description;
+  } else if (kind === 'number') {
+    valueLabel = '常数值';
+    valueControl = `<input data-lab-number="${pathKey}" type="number" step="any" value="${esc(node.value ?? 1)}">`;
+    hint = expect === 'window' ? '窗口必须是正整数，表示回看多少个交易日。'
+      : expect === 'lag' ? '回看天数必须是正整数，表示向前取多少个交易日。'
+      : expect === 'quantile' ? '分位点是 0 到 1 之间的小数。'
+      : '固定数字，例如阈值、倍数或乘方次数。';
+  } else if (kind === 'param') {
+    const names = Object.keys(draft.parameters);
+    const current = names.includes(node.name) ? node.name : names[0] || '';
+    const meta = draft.parameters[current];
+    valueLabel = '参数名';
+    valueControl = `<select data-lab-param="${pathKey}">${names.map(name =>
+      `<option value="${esc(name)}" ${name === current ? 'selected' : ''}>${esc(draft.parameters[name].title || name)}（${esc(name)}）</option>`).join('')}</select>`;
+    hint = meta?.description || cat.node_kinds.param.description;
+  } else {
+    const op = cat.operators[node.op] ? node.op : 'Mean';
+    const spec = cat.operators[op];
+    valueLabel = '运算';
+    valueControl = `<select data-lab-op="${pathKey}">${labOperatorOptions(cat, op)}</select>`;
+    hint = spec.description;
+    children = spec.args.map((arg, index) => {
+      const child = node.args?.[index] || labDefaultArg(arg, draft, cat);
+      return labRenderNode(cat, draft, child, path.concat(index), arg.kind, arg);
+    }).join('');
+  }
+  return `<div class="labNode${path.length ? ' labChild' : ''} ${path.length >= 2 && path.length % 2 === 0 ? 'labToneDark' : 'labToneLight'}" data-lab-node="${pathKey}" data-lab-expect="${esc(expect)}">
+    ${argMeta ? `<div class="labArgHead"><strong>${esc(argMeta.title)}</strong><span>${esc(argMeta.description)}</span></div>` : ''}
+    <div class="labRow">
+      <label>类型
+        <select data-lab-kind="${pathKey}">${kinds.map(item =>
+          `<option value="${item}" ${item === kind ? 'selected' : ''}>${esc(cat.node_kinds[item].title)}</option>`).join('')}</select>
+      </label>
+      <label>${esc(valueLabel)}${valueControl}${labHelp(hint)}</label>
+    </div>
+    ${children}
+  </div>`;
+}
+
+function labCollectDraft() {
+  const draft = labState.draft;
+  draft.title = $('labTitle')?.value ?? draft.title;
+  draft.description = $('labDescription')?.value ?? draft.description;
+  draft.direction = $('labDirection')?.value ?? draft.direction;
+  document.querySelectorAll('[data-lab-param-name]').forEach(input => {
+    const old = input.dataset.labParamName;
+    const item = draft.parameters[old];
+    if (!item) return;
+    item.title = document.querySelector(`[data-lab-param-title="${old}"]`)?.value || item.title;
+    item.description = document.querySelector(`[data-lab-param-desc="${old}"]`)?.value || '';
+    item.type = document.querySelector(`[data-lab-param-type="${old}"]`)?.value || item.type;
+    item.default = Number(document.querySelector(`[data-lab-param-default="${old}"]`)?.value);
+    item.minimum = Number(document.querySelector(`[data-lab-param-min="${old}"]`)?.value);
+    item.maximum = Number(document.querySelector(`[data-lab-param-max="${old}"]`)?.value);
+  });
+  return draft;
+}
+
+function labRenameParam(draft, oldName, newName) {
+  if (!newName || newName === oldName || draft.parameters[newName]) return;
+  draft.parameters[newName] = draft.parameters[oldName];
+  delete draft.parameters[oldName];
+  const walk = node => {
+    if (node.kind === 'param' && node.name === oldName) node.name = newName;
+    (node.args || []).forEach(walk);
+  };
+  walk(draft.tree);
+}
+
+function labRenderParams(cat, draft) {
+  const entries = Object.entries(draft.parameters);
+  if (!entries.length) return `<p class="muted">当前公式没有可调参数。窗口类运算默认会加入 lookback。</p>`;
+  return entries.map(([name, item]) => `<article class="labParam" data-lab-param-card="${esc(name)}">
+    <div class="labParamHead">
+      <div><strong>${esc(item.title || name)}</strong><small>${esc(name)}</small></div>
+      <button type="button" class="subtle" data-lab-param-remove="${esc(name)}">删除</button>
+    </div>
+    <div class="labParamGrid">
+      <label title="${esc(cat.param_fields.name.description)}">${esc(cat.param_fields.name.title)}<input data-lab-param-name="${esc(name)}" value="${esc(name)}"></label>
+      <label title="${esc(cat.param_fields.title.description)}">${esc(cat.param_fields.title.title)}<input data-lab-param-title="${esc(name)}" value="${esc(item.title || '')}"></label>
+      <label title="${esc(cat.param_fields.type.description)}">${esc(cat.param_fields.type.title)}<select data-lab-param-type="${esc(name)}">
+        <option value="integer" ${item.type === 'integer' ? 'selected' : ''}>整数</option>
+        <option value="number" ${item.type === 'number' ? 'selected' : ''}>小数</option>
+      </select></label>
+      <label title="${esc(cat.param_fields.default.description)}">${esc(cat.param_fields.default.title)}<input data-lab-param-default="${esc(name)}" type="number" step="any" value="${esc(item.default)}"></label>
+      <label title="${esc(cat.param_fields.minimum.description)}">${esc(cat.param_fields.minimum.title)}<input data-lab-param-min="${esc(name)}" type="number" step="any" value="${esc(item.minimum ?? '')}"></label>
+      <label title="${esc(cat.param_fields.maximum.description)}">${esc(cat.param_fields.maximum.title)}<input data-lab-param-max="${esc(name)}" type="number" step="any" value="${esc(item.maximum ?? '')}"></label>
+    </div>
+    <label title="${esc(cat.param_fields.description.description)}">${esc(cat.param_fields.description.title)}<input data-lab-param-desc="${esc(name)}" value="${esc(item.description || '')}" placeholder="可不填"></label>
+  </article>`).join('');
+}
+
+function labPayload(draft) {
+  return {
+    title: draft.title.trim(),
+    description: draft.description.trim(),
+    direction: draft.direction,
+    tree: draft.tree,
+    parameters: draft.parameters,
+  };
+}
+
+function renderFactorLab(cat) {
+  const box = $('factorLab');
+  if (!box) return;
+  labState.catalog = cat;
+  if (!labState.draft) labState.draft = labDefaultDraft(cat);
+  const draft = labState.draft;
+  const saved = cat.factors || [];
+  box.innerHTML = `<section class="labShell">
+      <div class="labTop">
+        <div>
+          <h2>因子实验</h2>
+          <p>用下拉框拼接公式。保存后可在单因子检验中选用。</p>
+        </div>
+        <button type="button" id="labNew">新建因子</button>
+      </div>
+      ${saved.length ? `<div class="labSaved">${saved.map(item => `<article>
+        <div class="labSavedMain">
+          <strong>${esc(item.title)}</strong>
+          <code>${esc(item.formula)}</code>
+          <small>${esc(item.description || item.key)}</small>
+        </div>
+        <div class="labSavedActions">
+          <button type="button" data-lab-edit="${item.id}">编辑</button>
+          <a class="btn" href="#factor/new/single" data-lab-test="${esc(item.key)}">去检验</a>
+          <button type="button" class="subtle" data-lab-delete="${item.id}">删除</button>
+        </div>
+      </article>`).join('')}</div>` : '<p class="labEmpty">还没有保存的自定义因子。下面默认给出 Mean($close, lookback)。</p>'}
+    </section>
+    <section class="labEditor">
+      <div class="labTop">
+        <h2>${labState.editingId ? '编辑自定义因子' : '新建自定义因子'}</h2>
+      </div>
+      <div class="labMeta">
+        <label title="${esc(cat.form.title.description)}">${esc(cat.form.title.title)}<input id="labTitle" maxlength="64" value="${esc(draft.title)}" placeholder="例如：收盘均线"></label>
+        <label title="${esc(cat.form.direction.description)}">${esc(cat.form.direction.title)}<select id="labDirection">${Object.entries(cat.directions).map(([key, item]) =>
+          `<option value="${esc(key)}" ${draft.direction === key ? 'selected' : ''}>${esc(item.title)}</option>`).join('')}</select></label>
+        <label class="labMetaWide" title="${esc(cat.form.description.description)}">${esc(cat.form.description.title)}<input id="labDescription" maxlength="300" value="${esc(draft.description)}" placeholder="可选，说明这个分数在衡量什么"></label>
+      </div>
+      <p class="labHint">${esc(cat.directions[draft.direction].description)}</p>
+      <div class="labBlock">
+        <div class="labBlockHead"><h3>${esc(cat.form.tree.title)}</h3><small>${esc(cat.form.tree.description)}</small></div>
+        <div id="labTree">${labRenderNode(cat, draft, draft.tree, [], 'expr')}</div>
+      </div>
+      <div class="labBlock">
+        <div class="labBlockHead">
+          <h3>${esc(cat.form.parameters.title)}</h3>
+          <button type="button" id="labAddParam">添加参数</button>
+        </div>
+        <small class="labHint">${esc(cat.form.parameters.description)}</small>
+        <div id="labParams">${labRenderParams(cat, draft)}</div>
+      </div>
+      <div class="labBlock">
+        <div class="labBlockHead"><h3>${esc(cat.form.expression.title)}</h3></div>
+        <p id="labPreview" class="labExpr">${esc(labState.preview || '点击“预览公式”后显示生成结果。')}</p>
+        <small class="labHint">${esc(cat.form.expression.description)}</small>
+      </div>
+      <div id="labError" class="error" role="alert"></div>
+      <div class="labActions">
+        <button type="button" id="labPreviewBtn">预览公式</button>
+        <button type="button" class="primary" id="labSave">${labState.editingId ? '保存修改' : '保存因子'}</button>
+      </div>
+    </section>`;
+  bindFactorLab(cat);
+}
+
+function bindFactorLab(cat) {
+  const box = $('factorLab');
+  const redraw = () => {
+    labCollectDraft();
+    renderFactorLab(cat);
+  };
+  const pathOf = key => key === 'root' || !key ? [] : key.split('-').map(Number);
+  box.onchange = e => {
+    const t = e.target;
+    labCollectDraft();
+    if (t.id === 'labDirection') { redraw(); return; }
+    const kindKey = t.dataset.labKind;
+    if (kindKey != null) {
+      const path = pathOf(kindKey);
+      const expect = t.closest('[data-lab-node]')?.dataset.labExpect || 'expr';
+      labSetNode(labState.draft, path, labDefaultNode(t.value, labState.draft, cat, expect));
+      renderFactorLab(cat);
+      return;
+    }
+    if (t.dataset.labField != null) {
+      const path = pathOf(t.dataset.labField);
+      labSetNode(labState.draft, path, {kind: 'field', name: t.value});
+      renderFactorLab(cat);
+      return;
+    }
+    if (t.dataset.labParam != null) {
+      const path = pathOf(t.dataset.labParam);
+      labSetNode(labState.draft, path, {kind: 'param', name: t.value});
+      renderFactorLab(cat);
+      return;
+    }
+    if (t.dataset.labOp != null) {
+      const path = pathOf(t.dataset.labOp);
+      const spec = cat.operators[t.value];
+      labSetNode(labState.draft, path, {
+        kind: 'call', op: t.value,
+        args: spec.args.map(arg => labDefaultArg(arg, labState.draft, cat)),
+      });
+      renderFactorLab(cat);
+    }
+  };
+  box.oninput = e => {
+    const t = e.target;
+    if (t.dataset.labNumber != null) {
+      const path = pathOf(t.dataset.labNumber);
+      labSetNode(labState.draft, path, {kind: 'number', value: Number(t.value)});
+    }
+  };
+  box.onclick = async e => {
+    const t = e.target.closest('button, a');
+    if (!t) return;
+    if (t.id === 'labNew') {
+      labState.editingId = null;
+      labState.draft = labDefaultDraft(cat);
+      labState.preview = '';
+      renderFactorLab(cat);
+      return;
+    }
+    if (t.dataset.labEdit) {
+      const item = cat.factors.find(row => row.id === Number(t.dataset.labEdit));
+      if (!item) return;
+      labState.editingId = item.id;
+      labState.draft = {
+        title: item.title, description: item.description, direction: item.direction,
+        tree: labClone(item.tree), parameters: labClone(item.parameters),
+      };
+      labState.preview = item.formula;
+      renderFactorLab(cat);
+      return;
+    }
+    if (t.dataset.labDelete) {
+      if (!confirm('删除这个自定义因子？已完成的检验记录仍会保留。')) return;
+      try {
+        await factorApi('factor/lab/' + t.dataset.labDelete, 'DELETE', {});
+        labState.catalog = await api('factor/lab');
+        if (labState.editingId === Number(t.dataset.labDelete)) {
+          labState.editingId = null;
+          labState.draft = labDefaultDraft(labState.catalog);
+        }
+        renderFactorLab(labState.catalog);
+      } catch (err) { notice(err.message); }
+      return;
+    }
+    if (t.dataset.labTest) {
+      factorDraft.single = {key: t.dataset.labTest};
+      return;
+    }
+    if (t.dataset.labParamRemove) {
+      labCollectDraft();
+      delete labState.draft.parameters[t.dataset.labParamRemove];
+      renderFactorLab(cat);
+      return;
+    }
+    if (t.id === 'labAddParam') {
+      labCollectDraft();
+      let i = 1, name = 'param1';
+      while (labState.draft.parameters[name]) name = 'param' + (++i);
+      labEnsureParam(labState.draft, cat, name, 'integer');
+      renderFactorLab(cat);
+      return;
+    }
+    if (t.id === 'labPreviewBtn' || t.id === 'labSave') {
+      const draft = labCollectDraft();
+      $('labError').textContent = '';
+      try {
+        const preview = await api('factor/lab/preview', labPayload(draft));
+        labState.preview = preview.formula;
+        $('labPreview').textContent = labState.preview;
+        if (t.id === 'labSave') {
+          const saved = labState.editingId
+            ? await factorApi('factor/lab/' + labState.editingId, 'PUT', labPayload(draft))
+            : await factorApi('factor/lab', 'POST', labPayload(draft));
+          labState.editingId = saved.id;
+          labState.catalog = await api('factor/lab');
+          labState.draft = {
+            title: saved.title, description: saved.description, direction: saved.direction,
+            tree: labClone(saved.tree), parameters: labClone(saved.parameters),
+          };
+          notice('已保存自定义因子，可到单因子检验中选用。');
+          renderFactorLab(labState.catalog);
+        }
+      } catch (err) {
+        $('labError').textContent = err.message;
+      }
+    }
+  };
+  box.querySelectorAll('[data-lab-param-name]').forEach(input => {
+    input.onchange = () => {
+      labCollectDraft();
+      labRenameParam(labState.draft, input.dataset.labParamName, input.value.trim());
+      renderFactorLab(cat);
+    };
+  });
+}
+
 async function renderFactorManagePage(current, tabParam) {
-  if (['single', 'corr', 'library'].includes(tabParam)) factorFilter.tab = tabParam;
-  const [recordsInit, cat] = await Promise.all([
+  if (['single', 'corr', 'library', 'lab'].includes(tabParam)) factorFilter.tab = tabParam;
+  const [recordsInit, cat, labCat] = await Promise.all([
     factorApi('factor/archive'),
     api('factor/catalog'),
+    api('factor/lab'),
   ]);
   if (current !== version) return;
   if (cat.warnings?.length) notice(cat.warnings.join(' '));
@@ -472,7 +886,7 @@ async function renderFactorManagePage(current, tabParam) {
       <div class="row">
         <div>
           <h1>因子管理</h1>
-          <p>管理单因子检验与多因子相关性记录，支持筛选、收藏、参数复用及跨区间对比。</p>
+          <p>管理单因子检验与多因子相关性记录，支持筛选、收藏、参数复用及跨区间对比。自定义公式在「因子实验」中拼接保存。</p>
         </div>
         <a class="btn primary" id="newFactorBtn" href="#factor/new/${factorFilter.tab === 'corr' ? 'corr' : 'single'}">＋ 新建检验</a>
       </div>
@@ -482,6 +896,7 @@ async function renderFactorManagePage(current, tabParam) {
         <div id="factorModeTabs" class="risk-tabs" role="tablist" aria-label="因子管理分类">
           <button type="button" role="tab" data-tab="single">单因子检验 <span class="risk-count" id="singleCount">0</span></button>
           <button type="button" role="tab" data-tab="corr">多因子相关性 <span class="risk-count" id="corrCountTab">0</span></button>
+          <button type="button" role="tab" data-tab="lab">因子实验</button>
           <button type="button" role="tab" data-tab="library">策略库说明</button>
         </div>
         <div class="tools" id="factorFilterTools">
@@ -491,6 +906,7 @@ async function renderFactorManagePage(current, tabParam) {
       </div>
     </section>
     <div id="factorListWrap"></div>
+    <div id="factorLab" hidden></div>
     <div id="factorLibrary" class="strategyLibrary" hidden>
       ${factorOptions ? `<section><label class="strategyLibraryPicker">选择策略
         <select id="strategyLibraryKey" aria-controls="strategyLibraryDetails">${factorOptions}</select>
@@ -500,7 +916,8 @@ async function renderFactorManagePage(current, tabParam) {
     ${archivePickBar()}`;
 
   const search = $('archiveSearch'), favorites = $('archiveFavorites'), listWrap = $('factorListWrap');
-  const libraryBox = $('factorLibrary'), filterTools = $('factorFilterTools'), newBtn = $('newFactorBtn');
+  const libraryBox = $('factorLibrary'), labBox = $('factorLab'), filterTools = $('factorFilterTools'), newBtn = $('newFactorBtn');
+  labState.catalog = labCat;
   search.value = factorFilter.query;
   favorites.checked = factorFilter.favorite;
 
@@ -550,12 +967,16 @@ async function renderFactorManagePage(current, tabParam) {
       btn.setAttribute('aria-pressed', on);
     });
     const isLibrary = factorFilter.tab === 'library';
-    filterTools.hidden = isLibrary;
-    listWrap.hidden = isLibrary;
+    const isLab = factorFilter.tab === 'lab';
+    filterTools.hidden = isLibrary || isLab;
+    listWrap.hidden = isLibrary || isLab;
     libraryBox.hidden = !isLibrary;
+    labBox.hidden = !isLab;
+    newBtn.hidden = isLab;
     newBtn.href = '#factor/new/' + (factorFilter.tab === 'corr' ? 'corr' : 'single');
+    if (isLab) renderFactorLab(labState.catalog || labCat);
 
-    if (!isLibrary) {
+    if (!isLibrary && !isLab) {
       const shown = factorFilter.tab === 'corr' ? corrList : singleList;
       if (shown.length) {
         listWrap.innerHTML = `<div class="deck">${shown.map(factorRecordCard).join('')}</div>`;
@@ -1148,7 +1569,7 @@ async function renderFactorComparePage(current, rawIds) {
 async function factorPage(current) {
   if (!opts.last) {
     page.innerHTML = `<section class="hero"><div class="row"><div><h1>因子管理</h1>
-      <p>管理单因子检验与多因子相关性记录，支持筛选、收藏、参数复用及跨区间对比。</p></div></div></section>
+      <p>管理单因子检验与多因子相关性记录，支持筛选、收藏、参数复用及跨区间对比。自定义公式在「因子实验」中拼接保存。</p></div></div></section>
       <section class="empty">请先在 <a href="#data">数据管理</a> 下载行情快照。</section>`;
     return;
   }

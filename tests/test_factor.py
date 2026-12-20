@@ -198,10 +198,11 @@ class FactorResearchTests(unittest.TestCase):
         from ashare_quant.web.models import catalog
 
         signals = factor_catalog()["signals"]
-        self.assertEqual(signals, catalog()["models"])
+        models = catalog()["models"]
+        self.assertEqual({key: signals[key] for key in models}, models)
         self.assertTrue({"momentum", "reversal", "low_volatility", "volume_ratio", "ma_deviation",
                          "amplitude", "double_ma", "volume_momentum", "multi_factor"} <= signals.keys())
-        for key, model in signals.items():
+        for key, model in models.items():
             params = {"lookback": 8}
             if "short_window" in model["parameters"]:
                 params["short_window"] = 3

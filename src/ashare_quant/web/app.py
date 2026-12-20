@@ -266,6 +266,20 @@ def create_app(args):
             return JSONResponse(await run_in_threadpool(run_factor, body))
         if request.url.path == "/api/factor/corr":
             return JSONResponse(await run_in_threadpool(run_corr, body))
+        if request.url.path == "/api/factor/lab":
+            from ..research.lab import create_factor
+            return JSONResponse(await run_in_threadpool(create_factor, body), 201)
+        if request.url.path == "/api/factor/lab/preview":
+            from ..research.lab import preview_factor
+            payload = dict(body) if isinstance(body, dict) else body
+            params = payload.pop("params", None) if isinstance(payload, dict) else None
+            return JSONResponse(await run_in_threadpool(preview_factor, payload, params))
+        if "factor_id" in request.path_params:
+            from ..research.lab import delete_factor, update_factor
+            factor_id = request.path_params["factor_id"]
+            if request.method == "DELETE":
+                return JSONResponse(await run_in_threadpool(delete_factor, factor_id))
+            return JSONResponse(await run_in_threadpool(update_factor, factor_id, body))
         if request.url.path == "/api/risk":
             return JSONResponse(await run_in_threadpool(risk_api.create, body), 201)
         if "preset_id" in request.path_params:
@@ -345,6 +359,12 @@ def create_app(args):
         from ..research import factor_catalog
         return JSONResponse(factor_catalog())
 
+    def factor_lab(request):
+        from ..research.lab import get_factor, lab_catalog
+        if "factor_id" in request.path_params:
+            return JSONResponse(get_factor(request.path_params["factor_id"]))
+        return JSONResponse(lab_catalog())
+
     def queue(request):
         return JSONResponse(dict(jobs=jobs.recent(), free=jobs.available_mb(), minimum=policy.min_available_memory_mb,
                                  disk=jobs.free_disk_mb(), disk_bytes=free_disk_bytes(),
@@ -360,6 +380,11 @@ def create_app(args):
         Route("/api/factor/catalog", factor_meta),
         Route("/api/factor/run", submit, methods=["POST"]),
         Route("/api/factor/corr", submit, methods=["POST"]),
+        Route("/api/factor/lab", factor_lab),
+        Route("/api/factor/lab", submit, methods=["POST"]),
+        Route("/api/factor/lab/preview", submit, methods=["POST"]),
+        Route("/api/factor/lab/{factor_id:int}", factor_lab),
+        Route("/api/factor/lab/{factor_id:int}", submit, methods=["PUT", "DELETE"]),
         Route("/api/factor/archive", factor_archives),
         Route("/api/factor/archive/compare", factor_compare),
         Route("/api/factor/archive/compare", factor_archive_write, methods=["POST"]),

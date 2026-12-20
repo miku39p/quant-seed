@@ -746,6 +746,47 @@ button.signalDayChoice[aria-expanded=true]{border-color:var(--green);box-shadow:
 .log-calendar button.log-day.signal-day.selected .signal-dot{background:white}
 .log-calendar button.log-day.signal-day.selected{background:var(--green);color:white}
 
+/* 因子实验：拼接公式与逐项说明 */
+#factorLab section{padding:20px 22px}
+.labTop,.labBlockHead,.labParamHead,.labSaved article,.labSavedActions,.labActions{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.labTop p,.labEmpty,.labHint,.labArgHead span,.labSaved small,.labParamHead small{margin:4px 0 0;font-size:12px;line-height:1.5;color:var(--quiet);font-weight:400}
+.labEmpty{margin-top:14px}
+.labSaved{display:grid;gap:8px;margin-top:16px}
+.labSaved article{padding:12px 14px;border:1px solid var(--line);border-radius:12px;background:#f3f7f6}
+.labSavedMain{min-width:0;flex:1}
+.labSavedMain strong,.labParamHead strong{display:block}
+.labSaved code{display:block;margin-top:4px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px;color:var(--ink);overflow-wrap:anywhere}
+.labSavedActions{justify-content:flex-end}
+.labMeta,.labRow,.labParamGrid{display:grid;gap:12px;margin-top:14px}
+.labMeta{grid-template-columns:minmax(0,1.4fr) minmax(180px,.8fr)}
+.labMetaWide{grid-column:1/-1}
+.labBlock{margin-top:18px;padding-top:16px;border-top:1px solid var(--line)}
+.labBlockHead h3{margin:0}
+.labNode{margin-top:10px;padding:12px;border:1px solid var(--line);border-radius:12px;background:#f7fbf9}
+.labChild{margin:10px 0 0 14px;padding:10px 12px}
+.labToneLight{background:#f7fbf9}
+.labToneDark{background:#e3efe9}
+.labArgHead{display:flex;flex-wrap:wrap;align-items:baseline;gap:8px;margin-bottom:8px}
+.labArgHead strong{font-size:13px}
+.labRow{grid-template-columns:minmax(120px,.7fr) minmax(0,1.3fr);margin-top:0}
+.labNode .itemHelp,.labHint{display:block;margin:8px 0 0}
+.labRow .itemHelp{margin-top:6px}
+.labParam{margin-top:12px;padding:12px 14px;border:1px solid var(--line);border-radius:12px;background:#eaf4ef}
+.labParamGrid{grid-template-columns:repeat(3,minmax(0,1fr));margin-top:10px}
+.labParam>label{margin-top:10px}
+.labExpr{display:block;margin-top:10px;padding:12px 14px;background:var(--paper);color:var(--ink);border:1px solid var(--line);border-radius:10px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px;overflow-wrap:anywhere}
+.labActions{justify-content:flex-end;margin-top:16px}
+.labActions .primary{min-width:120px}
+#labError:empty{display:none}
+#labError{margin-top:12px}
+@media(max-width:800px){
+  .labMeta,.labRow,.labParamGrid{grid-template-columns:1fr}
+  .labChild{margin-left:8px}
+  .labSaved article,.labActions{align-items:stretch}
+  .labSavedActions,.labActions{width:100%}
+  .labSavedActions .btn,.labSavedActions button,.labActions button{flex:1}
+}
+
 /* 因子管理：详情操作栏与对比样式 */
 .factorDetailTop{margin-bottom:10px}
 .factorDetailTop .back{margin:0}
