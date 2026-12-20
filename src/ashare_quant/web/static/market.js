@@ -18,13 +18,15 @@ function showMarket(){
       if(!panel.isConnected)return;
       if(local.last!==opts.last||local.version&&local.version!==opts.snapshot)return navigate();
       const source=sources.find(s=>s.active);
-      const validation=task.validation||savedValidation;
       const selectableSources=sources.filter(s=>s.selectable!==false);
       const expanded=panel.querySelector('details')?.open;
       const busy=['queued','running'].includes(task.state);
       const failed=task.state==='failed';
+      const validation=task.validation||(failed&&task.action==='update'?null:savedValidation);
       const latest=task.latest;
       const fresh=Boolean(latest&&local.last&&latest.target<=local.last);
+      const latestMeta=latest?((latest.version!==latest.target?'发布 '+esc(latest.version)+' · ':'')
+        +(source?.mode==='incremental'?(latest.size?'预计增量 '+marketSize(latest.size):'增量更新'):'下载 '+marketSize(latest.size))):'检查后显示';
       const message=pinned?'已用 --data 固定本地目录，网页更新已关闭。':
         !online?'更新服务未启动，请检查服务状态。':busy||failed||task.action==='update'||task.action==='cleanup'?
           (task.trigger==='auto'?'自动更新：':'')+task.stage:'';
@@ -38,12 +40,12 @@ function showMarket(){
           <div><small>本地截止日</small><strong>${esc(local.last||'暂无行情')}</strong>
             <small>${local.days?num(local.days)+' 个交易日':'首次使用请下载'}</small></div>
           <div><small>远端截止日</small><strong>${esc(latest?.target||'—')}</strong>
-            <small>${latest?(latest.version!==latest.target?'发布 '+esc(latest.version)+' · ':'')+'下载 '+marketSize(latest.size):'检查后显示'}</small></div>
+            <small>${latestMeta}</small></div>
         </div>
-        <div class="row marketMeta"><small>${pinned?'本地目录':esc(source.name)+(source.mode==='full'?' · 全量':source.mode==='dual'?' · 双来源':' · 增量')}</small>
+        <div class="row marketMeta"><small>${pinned?'本地目录':esc(source?.name||'未配置')+(source?.mode==='full'?' · 全量':source?.mode==='dual'?' · 双来源':' · 增量')}</small>
           <small>磁盘可用 ${marketSize(free)}</small></div>
         ${pinned?'':`<div class="marketSources"><small>行情来源</small><div class="sourceChoices">${selectableSources.map(item=>
-          `<label><input class="marketSource" type="checkbox" value="${esc(item.id)}" ${item.selected?'checked':''} ${busy||!online?'disabled':''}>${esc(item.name)}</label>`).join('')}</div>
+          `<label><input class="marketSource" type="checkbox" value="${esc(item.id)}" ${item.selected?'checked':''} ${busy?'disabled':''}>${esc(item.name)}</label>`).join('')}</div>
           <small>勾选多个来源时，Tushare 生成增量候选，GitHub 等全量来源负责校验。</small></div>`}
         ${source?.mode==='dual'?`<p class="marketValidation">双来源校验：${validation?validation.status==='passed'?'已通过':validation.status==='failed'?'未通过':'未执行':'更新时执行'}${validation?` · ${num(validation.overlap_days)} 个重叠交易日 · ${num(validation.compared)} 个字段`:'。GitHub 用于校验，Tushare 用于增量'}${validation?.samples?.[0]?`<br>首个差异 ${esc(validation.samples[0].code)} · ${esc(validation.samples[0].field)} · ${esc(validation.samples[0].date)}`:''}</p>`:''}
         <p class="marketDisk">预计更新所需空间 ${marketSize(disk.required_bytes)}${disk.estimated?'（按约 '+marketSize(disk.archive_bytes)+' 的行情包估算）':''}</p>

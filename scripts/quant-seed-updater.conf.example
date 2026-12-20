@@ -1,5 +1,5 @@
 [Service]
 Environment=QUANT_SEED_EXTERNAL_UPDATER=1
-# Required only when configs/runtime.json uses market.provider=tushare.
+# Required only when configs/runtime.json market.providers includes "tushare".
 # Keep the token in this restricted drop-in and never commit its value.
 # Environment=TUSHARE_TOKEN=replace-with-your-token

@@ -7,6 +7,7 @@ from pathlib import Path
 
 import numpy as np
 
+from .. import snapshot
 from . import github as github_module
 from .base import Progress, Provider, Release
 from .tushare import FIELDS
@@ -42,7 +43,12 @@ class CompositeProvider:
 
     @staticmethod
     def required_space(size, reserve):
-        return github_module.required_space(size, reserve) + 64 * 1024**2
+        """Peak disk holds both the copied primary baseline and the validator archive + extract."""
+        try:
+            local_size = snapshot.describe(snapshot.current()).get("size", 0)
+        except (OSError, ValueError):
+            local_size = 0
+        return github_module.required_space(size, reserve) + max(64 * 1024**2, int(local_size * 1.15))
 
     @staticmethod
     def _series(root, code, field, dates):
@@ -56,24 +62,38 @@ class CompositeProvider:
         return [float(values[i - offset + 1]) if offset <= i < offset + len(values) - 1 else math.nan
                 for i in dates]
 
+    @staticmethod
+    def _codes(root: Path):
+        codes = []
+        seen = set()
+        for line in (root / "instruments/all.txt").read_text().splitlines():
+            parts = line.split()
+            if len(parts) == 3 and parts[0] not in seen:
+                seen.add(parts[0])
+                codes.append(parts[0])
+        return codes
+
     def _compare(self, validation_root, candidate_root, previous, source):
         validation_days = (validation_root / "calendars/day.txt").read_text().split()
         candidate_days = (candidate_root / "calendars/day.txt").read_text().split()
-        previous_days = (previous / "calendars/day.txt").read_text().split()
-        common = [day for day in previous_days if day in validation_days and day in candidate_days][-self.overlap_days:]
+        validation_pos = {day: idx for idx, day in enumerate(validation_days)}
+        candidate_pos = {day: idx for idx, day in enumerate(candidate_days)}
+        # Compare the latest shared trading days between validator and candidate,
+        # covering newly added days whenever the validator also includes them.
+        common = [day for day in candidate_days if day in validation_pos][-self.overlap_days:]
         if len(common) < self.overlap_days:
-            self.last_validation = dict(status="failed", source=source, overlap_days=len(common), securities=0,
-                                        compared=0, mismatches=0, samples=[])
+            check = dict(status="failed", source=source, overlap_days=len(common), securities=0,
+                         compared=0, mismatches=0, samples=[])
+            self.last_validation = dict(
+                status="failed", sources=[source], overlap_days=len(common),
+                securities=0, compared=0, mismatches=0, samples=[], checks=[check],
+            )
             raise ValueError("双来源校验失败：没有足够的重叠交易日")
-        codes = []
-        for line in (previous / "instruments/all.txt").read_text().splitlines():
-            parts = line.split()
-            if len(parts) == 3 and parts[0] not in codes:
-                codes.append(parts[0])
+        codes = self._codes(candidate_root if (candidate_root / "instruments/all.txt").is_file() else previous)
         compared = mismatches = 0
         samples = []
-        validation_index = [validation_days.index(day) for day in common]
-        candidate_index = [candidate_days.index(day) for day in common]
+        validation_index = [validation_pos[day] for day in common]
+        candidate_index = [candidate_pos[day] for day in common]
         for code in codes:
             for field in FIELDS:
                 left = self._series(validation_root, code, field, validation_index)
@@ -88,14 +108,18 @@ class CompositeProvider:
                         mismatches += 1
                         if len(samples) < 8:
                             samples.append(dict(code=code, field=field, date=day,
-                                                github=a if math.isfinite(a) else None,
+                                                validator=a if math.isfinite(a) else None,
                                                 candidate=b if math.isfinite(b) else None))
-        result = dict(status="passed" if not mismatches else "failed", source=source, overlap_days=len(common),
-                      securities=len(codes), compared=compared, mismatches=mismatches, samples=samples)
-        self.last_validation = result
+        check = dict(status="passed" if not mismatches else "failed", source=source, overlap_days=len(common),
+                     securities=len(codes), compared=compared, mismatches=mismatches, samples=samples)
         if mismatches:
+            self.last_validation = dict(
+                status="failed", sources=[source], overlap_days=len(common),
+                securities=len(codes), compared=compared, mismatches=mismatches,
+                samples=samples, checks=[check],
+            )
             raise ValueError(f"双来源校验失败：{mismatches} 个字段不一致，请核对价格口径和复权因子")
-        return result
+        return check
 
     def prepare(self, release: Release, work: Path, progress: Progress, reserve: int, previous=None) -> Path:
         if previous is None or not previous.is_dir():
@@ -107,7 +131,7 @@ class CompositeProvider:
         primary_dir = work / "primary"
         primary_dir.mkdir(parents=True, exist_ok=True)
         candidate = self.primary.prepare(
-            release, primary_dir,
+            primary_release, primary_dir,
             lambda stage, pct: progress(stage, min(58, 5 + pct * 53 // 100)), reserve, previous=previous,
         )
         checks = []
@@ -128,6 +152,7 @@ class CompositeProvider:
             securities=min(check["securities"] for check in checks),
             compared=sum(check["compared"] for check in checks),
             mismatches=sum(check["mismatches"] for check in checks),
+            samples=[],
             checks=checks,
         )
         return candidate

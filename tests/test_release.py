@@ -44,7 +44,7 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual(shipped["resources"]["max_concurrent_jobs"], 1)
             self.assertEqual(shipped["resources"]["job_timeout_minutes"], 30)
             self.assertEqual(shipped["market"], dict(auto_update=False, update_time="20:30", timezone="Asia/Shanghai",
-                                                     retry_count=2, retry_interval_minutes=60))
+                                                     retry_count=2, retry_interval_minutes=60, providers=["github"]))
             expected = provenance.project_info()
             with patch.object(provenance, "PACKAGE", root / "package"):
                 self.assertEqual(provenance.project_info(), expected)

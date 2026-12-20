@@ -26,17 +26,34 @@ SCHEDULE = STATE / "schedule.json"
 SOURCES = STATE / "providers.json"
 FALLBACK_ARCHIVE = 600 * 1024**2
 INSTALLED = {"新快照已启用", "新快照已启用，旧行情清理未完成"}
-PROVIDER = PROVIDERS["github"]
+
+
+def _managed_source(source):
+    return isinstance(source, str) and (source in PROVIDERS or source.startswith("composite-"))
+
+
+def normalize_providers(keys):
+    """Validate and canonically order selected providers (incremental primary before full validators)."""
+    if (not isinstance(keys, list) or not keys
+            or any(not isinstance(key, str) or key not in PROVIDERS for key in keys)
+            or len(set(keys)) != len(keys)):
+        raise ValueError("行情来源列表无效")
+    ordered = list(keys)
+    if len(ordered) > 1:
+        non_full = [key for key in ordered if PROVIDERS[key].mode != "full"]
+        full = [key for key in ordered if PROVIDERS[key].mode == "full"]
+        if len(non_full) > 1 or not full:
+            raise ValueError("组合来源只能包含一个主来源和一个或多个全量校验来源")
+        ordered = non_full + full if non_full else ordered
+        CompositeProvider(PROVIDERS[ordered[0]], tuple(PROVIDERS[key] for key in ordered[1:]))
+    return ordered
 
 
 def provider_keys():
     """Read the ordered primary and validation sources."""
     saved = read(SOURCES).get("providers")
     keys = saved if isinstance(saved, list) else load_settings()["providers"]
-    if (not keys or any(not isinstance(key, str) or key not in PROVIDERS for key in keys)
-            or len(set(keys)) != len(keys)):
-        raise ValueError("行情来源列表无效")
-    return keys
+    return normalize_providers(keys)
 
 
 def active_provider():
@@ -195,17 +212,19 @@ def set_sources(body, pinned=None):
         raise ValueError("当前以 --data 固定行情目录，请使用默认数据目录更新")
     if set(body) != {"action", "providers"} or not isinstance(body["providers"], list):
         raise ValueError("行情来源请选择一个或多个已注册来源")
-    keys = body["providers"]
-    if (not keys or any(not isinstance(key, str) or key not in PROVIDERS for key in keys)
-            or len(set(keys)) != len(keys)):
-        raise ValueError("行情来源列表无效")
-    if set(keys) == {"github", "tushare"}:
-        keys = ["tushare", "github"]
-    # Validate composite capabilities before persisting the choice.
-    if len(keys) > 1 and set(keys) != {"tushare", "github"}:
-        CompositeProvider(PROVIDERS[keys[0]], tuple(PROVIDERS[key] for key in keys[1:]))
+    keys = normalize_providers(body["providers"])
     with lock("submit.lock", wait=True):
+        if REQUEST.exists():
+            raise jobs.Busy("正在执行行情任务，请完成后再切换来源")
+        previous = read(SOURCES).get("providers")
         save(SOURCES, dict(providers=keys))
+        if previous != keys and STATUS.is_file():
+            prior = read(STATUS)
+            if prior.get("state") not in ("queued", "running"):
+                prior.pop("latest", None)
+                prior.pop("checked", None)
+                prior.pop("validation", None)
+                save(STATUS, prior)
     return status()
 
 
@@ -213,15 +232,16 @@ def disk_estimate(free, task, reserve):
     latest = task.get("latest") or {}
     pointer = snapshot.ROOT / "current.json"
     source = read(pointer) if pointer.is_file() and not pointer.is_symlink() else {}
-    archive, basis = latest.get("size"), "latest"
-    if type(archive) is not int or archive <= 0:
-        archive, basis = source.get("size"), "local"
-    if type(archive) is not int or archive <= 0:
-        archive, basis = FALLBACK_ARCHIVE, "fallback"
     provider = active_provider()
-    if provider.mode == "dual":
+    if provider.mode == "incremental":
         local_size = snapshot.describe(snapshot.current()).get("size", 0)
         archive, basis = max(local_size, 64 * 1024**2), "local"
+    else:
+        archive, basis = latest.get("size"), "latest"
+        if type(archive) is not int or archive <= 0:
+            archive, basis = source.get("size"), "local"
+        if type(archive) is not int or archive <= 0:
+            archive, basis = FALLBACK_ARCHIVE, "fallback"
     if hasattr(provider, "required_space"):
         required = provider.required_space(archive, reserve)
     else:
@@ -308,8 +328,7 @@ def obsolete(active):
     if (not isinstance(info, dict) or info.get("version") != active.name
             or info != read(root / "current.json")):
         return
-    source = info.get("source")
-    if source not in PROVIDERS and not (isinstance(source, str) and source.startswith("composite-")):
+    if not _managed_source(info.get("source")):
         return
     for path in root.iterdir():
         if (not snapshot.dated(path.name) or path.name >= active.name or path.is_symlink()
@@ -320,10 +339,11 @@ def obsolete(active):
             continue
         if marker.is_file():
             try:
-                info = read(marker)
+                old_info = read(marker)
             except (ValueError, OSError):
                 continue
-            if not isinstance(info, dict) or info.get("version") != path.name or info.get("source") != source:
+            if (not isinstance(old_info, dict) or old_info.get("version") != path.name
+                    or not _managed_source(old_info.get("source"))):
                 continue
         elif path.name != snapshot.INITIAL or not (path / "calendars/day.txt").is_file():
             continue
@@ -415,11 +435,14 @@ def execute(task, reserve, stop):
     if task["action"] == "check":
         return "发现新版本"
     progress("准备下载", 0)
+    task.pop("validation", None)
     with jobs.engine_lock():
-        install(provider, release, reserve, progress)
-        if getattr(provider, "last_validation", None) is not None:
-            task["validation"] = provider.last_validation
-            save(STATUS, task)
+        try:
+            install(provider, release, reserve, progress)
+        finally:
+            if getattr(provider, "last_validation", None) is not None:
+                task["validation"] = provider.last_validation
+                save(STATUS, task)
         try:
             task.update(stage="新快照已启用，正在清理旧行情", progress=99)
             save(STATUS, task)
@@ -440,12 +463,6 @@ def process(reserve, stop):
         task.update(state="failed", stage=str(exc)[:200])
     except Exception as exc:
         task.update(state="failed", stage=f"更新失败（{type(exc).__name__}），请检查网络、磁盘及数据包后重试")
-    try:
-        provider = active_provider()
-        if getattr(provider, "last_validation", None) is not None:
-            task["validation"] = provider.last_validation
-    except (OSError, ValueError):
-        pass
     task["finished"] = now()
     save(STATUS, task)
     REQUEST.unlink(missing_ok=True)
