@@ -88,8 +88,7 @@ async function signalsPage(current, id, event){
       </div>
       <section class="signalCalendar" id="signalCalendarPanel" hidden><div class="row"><h2>信号日历</h2><div class="tools"><button type="button" id="signalMonthPrev">上月</button>
         <strong id="signalMonth"></strong><button type="button" id="signalMonthNext">下月</button></div></div>
-        <div class="log-calendar" id="signalCalendar"></div>
-        <p class="hint">带点的日期有信号，点击查看。</p></section>`;
+        <div class="log-calendar" id="signalCalendar"></div></section>`;
       })()}
       <div id="sigResult"></div>`;
     for (const id of ['signalPrev', 'signalNext']) {
