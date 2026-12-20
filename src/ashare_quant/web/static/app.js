@@ -544,8 +544,9 @@ function comparisonResults(list,picker=''){
     ...Object.entries(costNames).map(([k,v])=>[v,k])];
   const different=fields.filter(([,k])=>new Set(list.map(c=>c.run.options[k])).size>1);
   const parameters=list.map(c=>{
-    const {portfolio,strategies}=c.config;
-    const data={'股票池':opts.universes[portfolio.universe],'目标仓位':portfolio.exposure*100+'%','调仓间隔':portfolio.interval};
+    const {portfolio,strategies,signal_risk,account_risk}=c.config;
+    const data={'股票池':opts.universes[portfolio.universe],'目标仓位':portfolio.exposure*100+'%','调仓间隔':portfolio.interval,
+      '信号风控':riskSummaryText(signal_risk),'账户风控':riskSummaryText(account_risk)};
     strategies.forEach((item,i)=>{
       const label=`策略 ${i+1} · `;
       data[label+'类型']=opts.models[item.name]?.title||item.name;
@@ -668,11 +669,15 @@ async function refreshModels(){
 }
 function portfolio(k,c){
   const p=c.portfolio;
-  return `<section class="case"><div class="row"><h2>账户方案</h2>${button('deleteCase','移除方案')}</div>
+  const sigSnap=c.signal_risk?esc(JSON.stringify(c.signal_risk)):'';
+  const accSnap=c.account_risk?esc(JSON.stringify(c.account_risk)):'';
+  return `<section class="case" data-signal-risk="${sigSnap}" data-account-risk="${accSnap}"><div class="row"><h2>账户方案</h2>${button('deleteCase','移除方案')}</div>
     <div class="fields">${input('key','方案名',k,'type="text" maxlength="64" pattern="[a-z][a-z0-9_]*"')}
     <label>股票池<select name="universe">${choices(opts.universes,p.universe)}</select></label>
     ${input('interval','调仓间隔（交易日）',p.interval)}
-    ${input('exposure','仓位（0 至 1）',p.exposure,ratio)}</div>
+    ${input('exposure','仓位（0 至 1）',p.exposure,ratio)}
+    <label>信号风控<select name="signal_risk">${riskSelectHtml('signal',c.signal_risk,opts.risk_presets)}</select></label>
+    <label>账户风控<select name="account_risk">${riskSelectHtml('account',c.account_risk,opts.risk_presets)}</select></label></div>
     <div class="signals">${c.strategies.map(signal).join('')}</div>
     <div class="row">${button('addSignal','＋ 添加策略')}<small class="sum"></small></div></section>`;
 }
@@ -938,7 +943,14 @@ async function postForm(event){
         const params=readParams(s);
         return {name:val('model'),weight:+val('weight'),count:+val('count'),params};
       });
-      config.cases[key]={portfolio,strategies};
+      const caseObj={portfolio,strategies};
+      const sigVal=value('signal_risk');
+      if(sigVal==='__snapshot__' && el.dataset.signalRisk) caseObj.signal_risk=JSON.parse(el.dataset.signalRisk);
+      else if(sigVal) caseObj.signal_risk={preset_id:Number(sigVal)};
+      const accVal=value('account_risk');
+      if(accVal==='__snapshot__' && el.dataset.accountRisk) caseObj.account_risk=JSON.parse(el.dataset.accountRisk);
+      else if(accVal) caseObj.account_risk={preset_id:Number(accVal)};
+      config.cases[key]=caseObj;
     }
     const trading=Object.fromEntries(Object.keys(costNames).map(k=>[k,Number(fd.get(k))]));
     const batch=$('batchOn').checked?readBatch():null;
@@ -1270,6 +1282,27 @@ async function detail(c){
     load('positions');
     load('orders');
   }
+  if(hasRisk){
+    api(`runs/${c.id}/risk_events`).then(ev=>{
+      if(current!==version||!$('caseRiskEvents'))return;
+      const parts=[];
+      const maHits=(ev.signal_risk_events||[]).filter(x=>x.benchmark_ma?.triggered);
+      if(ev.signal_risk_events?.length && maHits.length){
+        parts.push(`<p class="risk-banner"><strong>基准均线择时：</strong>在 ${maHits.length}/${ev.signal_risk_events.length} 个信号日触发降仓。</p>`);
+      }
+      const accEv=ev.account_risk_events||[];
+      if(accEv.length){
+        parts.push(`<h3 class="title">账户风控触发记录（共 ${accEv.length} 次）</h3>`+table(
+          ['触发日期','规则','标的','动作','说明'],
+          accEv.slice(-50).reverse().map(x=>[esc(x.date),esc(x.rule_label||x.rule),esc(x.instrument||'组合'),esc(x.action),esc(x.detail)]),
+          ''
+        ));
+      }else if(c.config.account_risk){
+        parts.push('<p>本区间内未触发账户风控规则。</p>');
+      }
+      $('caseRiskEvents').innerHTML=parts.join('')||'<p>已按快照规则执行。</p>';
+    }).catch(()=>{ if($('caseRiskEvents')) $('caseRiskEvents').innerHTML=''; });
+  }
   $('date').onclick=()=>showCalendar(dates,account,Math.max(0,index),selectDay);
   $('prevDay').onclick=()=>selectDay(index-1);
   $('nextDay').onclick=()=>selectDay(index+1);
@@ -1304,6 +1337,7 @@ async function navigate(){
     },5000);
     dispose=()=>clearInterval(timer);
   }
+  if(route==='risk')return riskPage(current);
   if(route==='factor')return factorPage(current);
   if(route==='paper')return paperPage(current,id,key);
   if(route==='signals')return signalsPage(current,id,key);

@@ -352,6 +352,21 @@ def attribution(run_id, key):
         raise ValueError("策略贡献所需的归档记录不完整或格式异常") from exc
 
 
+def risk_events(run_id, key):
+    root, config, manifest = load(run_id)
+    name, out = account(root, manifest, key)
+    case_cfg = config["cases"][name]
+    path = out / "risk_events.json"
+    if path.is_file() and not path.is_symlink():
+        return read(out, "risk_events.json")
+    return dict(
+        signal_risk=case_cfg.get("signal_risk"),
+        account_risk=case_cfg.get("account_risk"),
+        signal_risk_events=[],
+        account_risk_events=[],
+    )
+
+
 def stock_pnl(run_id, key, instrument=None):
     out = artifact(run_id, key, "fills.csv").parent
     try:

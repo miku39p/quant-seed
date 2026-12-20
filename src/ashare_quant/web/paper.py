@@ -41,10 +41,11 @@ def command(body, active):
     values = dict(body)
     action = values.pop("action", None)
     commands = {
-        "open": (paper.open_account, {"name", "track_id", "start", "benchmark", "cash", "auto"}),
+        "open": (paper.open_account, {"name", "track_id", "start", "benchmark", "cash", "auto", "account_risk"}),
         "advance": (paper.advance, {"key", "until", "to_rebalance"}),
         "compare": (paper.compare, {"key"}),
         "bind": (paper.bind_track, {"key", "track_id"}),
+        "risk": (paper.set_account_risk, {"key", "account_risk"}),
         "auto": (paper.toggle, {"key", "enabled"}),
         "delete": (paper.delete_account, {"key"}),
     }
@@ -64,6 +65,12 @@ def command(body, active):
         # Serialize with advances and the background worker.
         with jobs.engine_lock():
             return paper.delete_account(values["key"])
+    if action == "risk":
+        if "key" not in values or type(values["key"]) is not int:
+            raise ValueError("请指定要调整风控的模拟账户")
+        values.pop("snapshot", None)
+        with jobs.engine_lock():
+            return handler(values["key"], values.get("account_risk"))
     if action == "bind":
         if not fields <= values.keys():
             raise ValueError("请指定账户和要绑定的信号记录")

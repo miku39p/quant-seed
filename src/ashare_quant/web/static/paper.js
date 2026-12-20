@@ -10,7 +10,7 @@ async function paperPage(current, mode, id){
     </table></div>` : `<p class="empty">${empty}</p>`;
   const metric = (title, value, extra='') => `<div><small>${title}</small><strong>${value}</strong><small>${extra}</small></div>`;
   const weight = v => v == null ? '—' : (v * 100).toFixed(2) + '%';
-  let desk = await api('paper');
+  let [desk, riskPresets] = await Promise.all([api('paper'), api('risk')]);
   if(!live()) return;
   const trackById = key => desk.tracks.find(t=>t.id===Number(key));
   const summary = spec => {
@@ -98,7 +98,8 @@ async function paperPage(current, mode, id){
       <label>开始日期<input name="day" type="date" min="${esc(desk.first)}" max="${esc(desk.latest)}" value="${esc(desk.latest)}" required></label>
       <label>初始资金（元）<input name="cash" type="number" step="0.01" min="0.01" value="100000" required></label>
       <label>对比基准<select name="benchmark">${Object.entries(desk.benchmarks).map(([k,v])=>
-        option(k,v,desk.default_benchmark)).join('')}</select></label></div>
+        option(k,v,desk.default_benchmark)).join('')}</select></label>
+      <label>账户风控<select name="account_risk">${riskSelectHtml('account',null,riskPresets,{inheritOption:true})}</select></label></div>
       <div id="paperTrackSummary" class="list"></div>
       <label class="check"><input name="auto" type="checkbox">工作台运行期间，随本地新行情自动推进</label>
       <p>从空仓开始。开始日期若是该信号记录的信号日，当日收盘生成信号，下一交易日开盘模拟成交；否则等到它的下一个信号日。选择过去的日期会回放历史。</p>
@@ -112,8 +113,10 @@ async function paperPage(current, mode, id){
       e.preventDefault();
       const values = Object.fromEntries(new FormData(form));
       perform(form.querySelector('button'), async () => {
+        const riskVal = values.account_risk;
+        const account_risk = riskVal === '__inherit__' ? 'inherit' : (riskVal ? {preset_id: Number(riskVal)} : null);
         const result = await send('open', {name:values.name, track_id:Number(values.track_id), start:values.day,
-          cash:Number(values.cash), benchmark:values.benchmark, auto:!!values.auto});
+          cash:Number(values.cash), benchmark:values.benchmark, auto:!!values.auto, account_risk});
         if(live()) location.hash = 'paper/' + result.id;
       });
     };
@@ -135,13 +138,19 @@ async function paperPage(current, mode, id){
   page.innerHTML = `<div class="row">${home}<button id="paperRefresh">刷新</button></div>
     <section class="hero paper-hero">
       <div class="row"><h2>${esc(account.name)}</h2><span id="paperAsOf" class="pill">截至 ${esc(account.day)}</span></div>
-      <p>绑定信号记录：<a href="#signals/${account.track_id}">${esc(account.track_name)}</a>${account.switched?' · 曾切换过信号记录':''}<br>${summary(account.spec)}</p>
+      <p>绑定信号记录：<a href="#signals/${account.track_id}">${esc(account.track_name)}</a>${account.switched?' · 曾切换过信号记录':''}<br>${summary(account.spec)}<br>账户风控：<span id="paperRiskSummary">${esc(account.account_risk_summary || '无')}</span></p>
       <div id="paperMetrics" class="metrics">
       ${metric('账户总资产',amount(account.equity),'现金 '+amount(account.cash))}
       ${metric('累计收益',pct(stats.net_return),'盈亏 '+amount(stats.pnl))}
       ${metric(benchmark,pct(stats.benchmark_return),'超额 '+pct(stats.excess_return))}
       ${metric('最大回撤',pct(stats.max_drawdown),'费用 '+amount(stats.fees))}
       </div>
+      <details class="list"><summary>调整账户风控</summary>
+        <form id="paperRiskForm" class="row list"><label>账户风控模板<select name="account_risk">
+          ${riskSelectHtml('account', account.account_risk, riskPresets)}</select></label>
+          <button type="submit">保存风控</button></form>
+        <p>切换后固化当前模板参数快照，自下一交易日起生效；修改或删除风控模板不影响已固化设置。</p>
+      </details>
       <details class="list"><summary>切换绑定的信号记录</summary>
         ${others.length ? `<form id="paperBind" class="row list"><label>新的信号记录<select name="track_id">
           ${others.map(t=>`<option value="${t.id}">${trackLabel(t)}</option>`).join('')}</select></label>
@@ -170,7 +179,7 @@ async function paperPage(current, mode, id){
     </section>
     <section><div class="row"><h2>操作日志</h2><div class="tools"><button id="logPrev">上月</button>
       <strong id="logMonth"></strong><button id="logNext">下月</button></div></div>
-      <p>只记录有操作的日期：开户、调仓成交或跳过、分红送转、切换信号记录。</p>
+      <p>只记录有操作的日期：开户、调仓成交或跳过、风控触发、分红送转、切换信号或风控。</p>
       <div class="log-calendar" id="logCalendar"></div><div id="logDetail" class="list"></div>
     </section>
     <section><div class="chart-title"><h2>收益走势</h2><div class="tools"><button id="paperCompare" ${curve.length>1 && !account.switched && curve[0].signal_date?'':'disabled'}>同区间重跑回测</button>
@@ -227,9 +236,12 @@ async function paperPage(current, mode, id){
       if(e.kind === '开户') return `<h3 class="title">开户</h3><p>初始资金 ${amount(d.initial)} · 绑定信号记录 ${esc(d.track_name)}${d.signal?' · 当日收盘生成信号':''}</p>`;
       if(e.kind === '切换信号') return `<h3 class="title">切换信号</h3><p>${esc(d.old_track_name)} → ${esc(d.track_name)}，自 ${esc(d.effective_after)} 之后生效，等到新信号记录的下一个正常信号日。${
         d.cancelled_signal ? `已取消 ${esc(d.cancelled_signal.signal_date)} 尚未执行的旧信号。` : ''}</p>`;
+      if(e.kind === '风控') return `<h3 class="title">风控触发</h3>${table(['规则','标的','动作','说明'],
+        (d.events||[]).map(ev=>[esc(ev.rule_label||ev.rule),esc(ev.instrument||'组合'),esc(ev.action),esc(ev.detail)]),'')}`;
+      if(e.kind === '切换风控') return `<h3 class="title">切换风控</h3><p>${esc(d.old_risk)} → ${esc(d.new_risk)}，自 ${esc(d.effective_after)} 之后生效。</p>`;
       if(e.kind === '分红送转') return `<h3 class="title">分红送转</h3>${table(['证券','原持股','现持股','分红','零股折现'],
         d.actions.map(a=>[esc(a.instrument),num(a.shares_before),num(a.shares_after),money(a.dividend_cash),money(a.lieu_cash)]),'')}`;
-      return `<h3 class="title">调仓</h3><p>信号日 ${esc(d.signal_date||'—')}${d.track_name?' · '+esc(d.track_name):''} · 费用 ${amount(d.fee)} · 收盘现金 ${amount(d.cash)}</p>
+      return `<h3 class="title">调仓${d.risk_triggered?'（风控触发）':''}</h3><p>信号日 ${esc(d.signal_date||'—')}${d.track_name?' · '+esc(d.track_name):''} · 费用 ${amount(d.fee)} · 收盘现金 ${amount(d.cash)}</p>
         ${table(['证券','方向','委托股数','成交股数','剩余股数','成交价','成交额','费用','结果'], d.orders.map(o=>[esc(o.instrument),
           o.side==='BUY'?'买入':'卖出',num(o.requested_shares),num(o.filled_shares),
           num(o.remaining_shares),money(o.price_cny),money(o.value),money(o.cost),

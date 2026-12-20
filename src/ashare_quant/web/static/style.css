@@ -690,3 +690,31 @@ a.runDates{min-height:32px;color:var(--green)}
   .signal-list th,.signal-list td{padding:8px 8px}
 }
 .signal-swipe .signal-record-link{user-select:none;-webkit-user-drag:none}
+
+/* Risk Control (风控管理) */
+.risk-header{gap:10px;margin-bottom:14px}
+.risk-tabs{display:inline-flex;gap:6px;padding:4px;border-radius:11px;background:var(--paper);border:1px solid var(--line)}
+.risk-tabs button{min-height:34px;padding:5px 14px;border:none;border-radius:8px;background:transparent;color:var(--quiet);font-weight:600}
+.risk-tabs button[aria-selected="true"]{background:#fff;color:var(--green);box-shadow:0 1px 4px #17363214}
+.risk-count{display:inline-block;margin-left:4px;padding:1px 7px;border-radius:99px;font-size:12px;background:#eaf4ef;color:var(--green)}
+.risk-list{display:grid;gap:12px}
+.risk-card{border:1px solid var(--line);border-radius:12px;padding:16px 18px;background:#fff}
+.risk-card h3{font-size:16px;color:var(--ink)}
+.risk-tags{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+.risk-tag{font-size:12px;padding:3px 10px;border-radius:99px;background:#edf6f2;color:var(--green);border:1px solid #d4e8df}
+.risk-meta{margin-top:8px}
+.risk-detail-list{display:grid;gap:10px;margin:14px 0}
+.risk-kv{display:flex;justify-content:space-between;gap:12px;padding:10px 12px;border-radius:10px;background:var(--paper);font-size:13px}
+.risk-kv span{color:var(--quiet);white-space:nowrap}
+.risk-kv strong{text-align:right;font-weight:600;color:var(--ink)}
+.risk-rule-group{border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin:12px 0 0}
+.risk-rule-group .check{margin:0 0 8px}
+.risk-fields{grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;margin-top:6px}
+.risk-banner{background:#edf6f2;border:1px solid #cde4d9;border-radius:12px;padding:12px 16px;margin-top:14px;font-size:13px;color:var(--ink)}
+.risk-banner strong{color:var(--green)}
+#riskDialog{width:min(620px,calc(100vw - 24px));max-height:90vh;overflow:auto;border:1px solid var(--line);border-radius:16px;padding:22px}
+#riskDialog::backdrop{background:#103d3644}
+@media (max-width:640px){
+  .risk-kv{flex-direction:column;gap:4px}
+  .risk-kv strong{text-align:left}
+}

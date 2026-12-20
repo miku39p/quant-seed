@@ -98,8 +98,12 @@ def _case_source(root, config, manifest, key):
     if type(cash) not in (int, float) or not math.isfinite(cash) or cash <= 0:
         raise ValueError("回测初始资金无效")
     trading = {name: _trading_value(name, config[name], f"回测档案 {name}") for name in TRADING_DEFAULTS}
-    return dict(run_id=config["run_id"], case_key=key,
-                spec=dict(portfolio=case["portfolio"], strategies=case["strategies"], cash=cash, trading=trading))
+    spec = dict(portfolio=case["portfolio"], strategies=case["strategies"], cash=cash, trading=trading)
+    if case.get("signal_risk"):
+        spec["signal_risk"] = case["signal_risk"]
+    if case.get("account_risk"):
+        spec["account_risk"] = case["account_risk"]
+    return dict(run_id=config["run_id"], case_key=key, spec=spec)
 
 
 def case_label(config, manifest, key):
@@ -228,8 +232,10 @@ def _generate(data, spec, key, start):
     """Pure, capital-free signal. Share counts belong to the accounts that follow it."""
     from ..signals import generate_signals
 
-    _, cases = parse_config(_json(dict(version=1, cases={
-        key: dict(portfolio=spec["portfolio"], strategies=spec["strategies"])})))
+    case_doc = dict(portfolio=spec["portfolio"], strategies=spec["strategies"])
+    if spec.get("signal_risk"):
+        case_doc["signal_risk"] = spec["signal_risk"]
+    _, cases = parse_config(_json(dict(version=1, cases={key: case_doc})))
     return generate_signals(data, requested_date=start, pure=True, trading_overrides=spec["trading"],
                             backtest_case=(cases[key], key))
 

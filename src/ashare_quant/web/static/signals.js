@@ -240,6 +240,20 @@ function renderPureSignalResult(res, name){
         <div><small>样本覆盖率</small><strong>${covPct}</strong><small>有效 ${cov.valid_score_count}/${cov.universe_count} · 缺价 ${cov.missing_price_count} 只</small></div>
       </div>
     </section>
+    ${res.signal_risk ? (() => {
+      const d = res.signal_risk_detail || {};
+      const notes = [];
+      if (d.benchmark_ma?.triggered) {
+        notes.push(`${d.benchmark_ma.benchmark_label} 收盘 ${d.benchmark_ma.close} < MA${d.benchmark_ma.window} (${d.benchmark_ma.ma})，目标仓位乘数降至 ${Math.round(d.benchmark_ma.exposure_scale * 100)}%`);
+      }
+      if (d.min_amount) {
+        notes.push(`流动性过滤剔除 ${d.min_amount.filtered_out} 只（剩余 ${d.min_amount.after} 只）`);
+      }
+      if (d.max_weight?.capped_count) {
+        notes.push(`单票上限限制 ${d.max_weight.capped_count} 只（${d.max_weight.mode_label}）`);
+      }
+      return `<div class="risk-banner"><strong>信号风控：</strong>${esc(riskSummaryText(res.signal_risk))}${notes.length ? '<br>' + esc(notes.join('；')) : ''}</div>`;
+    })() : ''}
     <p>信号只给出入选股票和目标权重。具体买卖股数由绑定该信号记录的模拟账户按自身资金和持仓计算。</p>
     <section>
       <div class="row"><h2>目标仓位清单</h2><button type="button" id="sigCopyBtn">复制清单</button></div>
