@@ -273,21 +273,21 @@ async function riskPage(current) {
         `<option value="${esc(k)}"${(ma.benchmark || data.default_benchmark) === k ? ' selected' : ''}>${esc(v)}</option>`
       ).join('');
 
-      const pctVal = (v, fallback) => v != null ? Number((v * 100).toFixed(4)) : fallback;
+      const pctVal = (v, fallback) => v != null ? Number((v * 100).toFixed(2)) : fallback;
       const rulesHtml = kind === 'signal' ? `
         <fieldset class="risk-rule-group" data-rule-group="ma">
           <label class="check"><input type="checkbox" name="ma_enabled"${ma.enabled ? ' checked' : ''}><strong>基准均线择时降仓</strong></label>
           <div class="fields risk-fields">
             <label>基准指数<select name="ma_benchmark">${benchOpts}</select></label>
             <label>均线周期（日）<input type="number" name="ma_window" min="2" max="250" step="1" required value="${ma.window ?? 60}"></label>
-            <label>低于均线仓位乘数<input type="number" name="ma_below" min="0" max="0.99" step="any" required value="${ma.below_exposure ?? 0.5}"></label>
+            <label>低于均线仓位乘数<input type="number" name="ma_below" min="0" max="0.99" step="0.01" required value="${ma.below_exposure ?? 0.5}"></label>
           </div>
           <small>信号日基准收盘价低于 N 日均线时，将目标仓位乘以该比例（0 = 空仓，0.5 = 半仓）。</small>
         </fieldset>
         <fieldset class="risk-rule-group" data-rule-group="cap">
           <label class="check"><input type="checkbox" name="cap_enabled"${cap.enabled ? ' checked' : ''}><strong>单票最大权重上限</strong></label>
           <div class="fields risk-fields">
-            <label>单票权重上限（%）<input type="number" name="cap_limit" min="0.1" max="100" step="any" required value="${pctVal(cap.limit, 15)}"></label>
+            <label>单票权重上限（%）<input type="number" name="cap_limit" min="0.01" max="100" step="0.01" required value="${pctVal(cap.limit, 15)}"></label>
             <label>超出部分处理<select name="cap_mode">
               <option value="cash"${(cap.mode || 'cash') === 'cash' ? ' selected' : ''}>超出留现金</option>
               <option value="redistribute"${cap.mode === 'redistribute' ? ' selected' : ''}>按比例重分配</option>
@@ -298,7 +298,7 @@ async function riskPage(current) {
           <label class="check"><input type="checkbox" name="liq_enabled"${liq.enabled ? ' checked' : ''}><strong>流动性过滤（日均成交额下限）</strong></label>
           <div class="fields risk-fields">
             <label>统计窗口（交易日）<input type="number" name="liq_window" min="1" max="120" step="1" required value="${liq.window ?? 20}"></label>
-            <label>最低日均成交额（万元）<input type="number" name="liq_min_wan" min="0.01" max="1000000000" step="any" required value="${liq.min_wan ?? 5000}"></label>
+            <label>最低日均成交额（万元）<input type="number" name="liq_min_wan" min="0.01" max="1000000000" step="0.01" required value="${liq.min_wan ?? 5000}"></label>
           </div>
           <small>在选股排序前剔除流动性不足的股票。</small>
         </fieldset>
@@ -306,15 +306,15 @@ async function riskPage(current) {
         <fieldset class="risk-rule-group" data-rule-group="sl">
           <label class="check"><input type="checkbox" name="sl_enabled"${sl.enabled ? ' checked' : ''}><strong>个股固定止损</strong></label>
           <div class="fields risk-fields">
-            <label>跌破成本止损幅度（%）<input type="number" name="sl_threshold" min="1" max="99" step="any" required value="${pctVal(sl.threshold, 10)}"></label>
+            <label>跌破成本止损幅度（%）<input type="number" name="sl_threshold" min="1" max="99" step="0.01" required value="${pctVal(sl.threshold, 10)}"></label>
           </div>
           <small>持仓收盘价较平均买入成本下跌超过阈值时，次日开盘清仓（非调仓日也会触发）。</small>
         </fieldset>
         <fieldset class="risk-rule-group" data-rule-group="ts">
           <label class="check"><input type="checkbox" name="ts_enabled"${ts.enabled ? ' checked' : ''}><strong>个股移动止盈</strong></label>
           <div class="fields risk-fields">
-            <label>最高点回撤阈值（%）<input type="number" name="ts_drawdown" min="1" max="99" step="any" required value="${pctVal(ts.drawdown, 12)}"></label>
-            <label>激活盈利门槛（%，0=立即）<input type="number" name="ts_activation" min="0" max="500" step="any" required value="${pctVal(ts.activation, 0)}"></label>
+            <label>最高点回撤阈值（%）<input type="number" name="ts_drawdown" min="1" max="99" step="0.01" required value="${pctVal(ts.drawdown, 12)}"></label>
+            <label>激活盈利门槛（%，0=立即）<input type="number" name="ts_activation" min="0" max="500" step="0.01" required value="${pctVal(ts.activation, 0)}"></label>
           </div>
         </fieldset>
         <fieldset class="risk-rule-group" data-rule-group="cooldown">
@@ -326,8 +326,8 @@ async function riskPage(current) {
         <fieldset class="risk-rule-group" data-rule-group="pdd">
           <label class="check"><input type="checkbox" name="pdd_enabled"${pdd.enabled ? ' checked' : ''}><strong>组合最大回撤保护</strong></label>
           <div class="fields risk-fields">
-            <label>最大回撤阈值（%）<input type="number" name="pdd_max_dd" min="1" max="99" step="any" required value="${pctVal(pdd.max_drawdown, 15)}"></label>
-            <label>触发后目标仓位（0=清仓）<input type="number" name="pdd_reduced" min="0" max="0.99" step="any" required value="${pdd.reduced_exposure ?? 0}"></label>
+            <label>最大回撤阈值（%）<input type="number" name="pdd_max_dd" min="1" max="99" step="0.01" required value="${pctVal(pdd.max_drawdown, 15)}"></label>
+            <label>触发后目标仓位（0=清仓）<input type="number" name="pdd_reduced" min="0" max="0.99" step="0.01" required value="${pdd.reduced_exposure ?? 0}"></label>
             <label>恢复观察期（交易日）<input type="number" name="pdd_recovery" min="1" max="250" step="1" required value="${pdd.recovery_days ?? 20}"></label>
           </div>
           <small>账户净值相对历史高点回撤超阈值时次日开盘降仓或清仓，观察期满后重置峰值并恢复正常仓位。</small>

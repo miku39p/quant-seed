@@ -327,7 +327,7 @@ async function factorPage(current) {
         </details>
         <div class="fields">
           <label>股票池<select name="universe">${choices(cat.universes, cat.default_universe)}</select></label>
-          <label>高相关阈值<input name="threshold" type="number" min="0" max="1" step="any" value="0.7" required></label>
+          <label>高相关阈值<input name="threshold" type="number" min="0" max="1" step="0.01" value="0.7" required></label>
           <label>开始日期<input name="start" type="date" required min="${esc(opts.first)}" max="${esc(opts.last)}" value="${esc(startDay)}"></label>
           <label>结束日期<input name="end" type="date" required min="${esc(opts.first)}" max="${esc(opts.last)}" value="${esc(endDay)}"></label>
         </div>

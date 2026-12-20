@@ -62,6 +62,9 @@ progress{height:7px;width:100%;accent-color:var(--green)}
 label{font-size:13px;color:#47625e;display:block;min-width:0}
 input,select{display:block;background:white;height:42px;color:var(--ink);min-width:0;max-width:100%;width:100%;border:1px solid #cedbd7;border-radius:8px;padding:8px 10px;margin-top:5px;font-size:16px}
 input[type=date]{appearance:none}
+input[type=number]::-webkit-outer-spin-button,
+input[type=number]::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
+input[type=number]{-moz-appearance:textfield;appearance:textfield}
 input[type=checkbox]{display:inline-block;flex:none;width:17px;height:17px;margin:0;accent-color:var(--green)}
 .check,#legend label{display:flex;align-items:center;gap:7px;overflow-wrap:anywhere;cursor:pointer;min-height:35px}
 .search{width:min(310px,100%);margin:0}
