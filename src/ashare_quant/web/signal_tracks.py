@@ -19,7 +19,7 @@ from . import jobs, results
 
 DATABASE = Path("state/signal-tracks.db")
 EVENT_PAGE_SIZE = 25
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 SCHEMA = """
             CREATE TABLE IF NOT EXISTS tracks (
                 id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL, case_key TEXT NOT NULL,
@@ -30,6 +30,8 @@ SCHEMA = """
                 id INTEGER PRIMARY KEY AUTOINCREMENT, track_id INTEGER NOT NULL REFERENCES tracks ON DELETE CASCADE,
                 day TEXT NOT NULL, snapshot TEXT NOT NULL, created TEXT NOT NULL, result TEXT NOT NULL,
                 UNIQUE(track_id,day));
+            CREATE INDEX IF NOT EXISTS tracks_auto ON tracks(auto);
+            CREATE INDEX IF NOT EXISTS events_track_id_id ON events(track_id,id);
 """
 
 

@@ -353,6 +353,12 @@ class PaperTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             paper.logs(key, month="2025-13")
 
+    def test_advance_validates_each_binding_once_per_call(self):
+        key = self.create()
+        with patch.object(paper, "_spec", wraps=paper._spec) as validate:
+            paper.advance(self.root, key, until=DAYS[-1], limit=2**31)
+        self.assertEqual(validate.call_count, 1)
+
     def test_pending_returns_targets_and_account_sized_orders(self):
         key = self.create()
         plan = paper.pending(self.root, key)

@@ -52,6 +52,13 @@ class SignalTrackTests(unittest.TestCase):
     def create(self, **kwargs):
         return self.request(body=dict(action="create", run_id=RUN, case_key="case1", start=self.days[4], **kwargs))
 
+    def test_signal_database_has_lookup_indexes(self):
+        with signal_tracks.database() as db:
+            indexes = {row[1] for row in db.execute("PRAGMA index_list(events)")} | {
+                row[1] for row in db.execute("PRAGMA index_list(tracks)")}
+        self.assertIn("events_track_id_id", indexes)
+        self.assertIn("tracks_auto", indexes)
+
     def test_inherits_backtest_configuration_and_saves_details_once(self):
         self.assertEqual(self.request()["sources"], [])
         self.write_archive()

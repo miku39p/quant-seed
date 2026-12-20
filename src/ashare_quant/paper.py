@@ -315,9 +315,17 @@ def advance(data, key, *, until=None, to_rebalance=False, automatic=False, limit
             end = max(_rebalance_end(db, key, days, schedule, i, last), i)
         if end < i:
             raise ValueError("不能倒退模拟账户日期")
+        # A long fast-forward can revisit the same binding for hundreds of
+        # sessions. The binding is immutable during this call, and the
+        # engine lock prevents concurrent switches, so cache the validated
+        # spec locally. A later call still re-hashes the source files and
+        # detects edits made while the service is running.
+        specs = {}
         for j in range(i + 1, min(end, i + limit) + 1):
             binding = _binding(db, key)
-            spec = _spec(binding)
+            spec = specs.get(binding["id"])
+            if spec is None:
+                spec = specs[binding["id"]] = _spec(binding)
             pending = json.loads(last["signal"]) if last["signal"] and not last["cancelled"] else None
             book = settle(data, days, j, account, spec, json.loads(last["book"]), pending,
                           snapshot_changed=last["snapshot"] != data.resolve().name)
@@ -374,12 +382,8 @@ def _schedule(schedule, days, account_start, binding, interval, last, pending):
                 upcoming.append(dict(signal=at(step), execution=at(step + 1)))
             step += 1
     next_signal = upcoming[0]["signal"] if upcoming else None
-    if pending:
-        next_signal_after = next_signal
-    else:
-        next_signal_after = next_signal
     return dict(tomorrow=at(here + 1), remaining=len(days) - here - 1,
-                next_signal=next_signal_after,
+                next_signal=next_signal,
                 next_execution=upcoming[0]["execution"] if upcoming else None,
                 upcoming=upcoming,
                 pending=at(here + 1) if pending else None,
