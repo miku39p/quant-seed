@@ -6,6 +6,7 @@ import pandas as pd
 
 from .metrics import performance
 from .report_view import REASONS, render_case, render_comparison
+from .risk import summarize_risk
 from .strategy_display import strategy_display
 
 
@@ -146,13 +147,21 @@ def save_report(out, key, case, cash, costs, daily, positions, strategy, contrib
     market_value = holdings.groupby("date").value.sum().reindex(daily.index, fill_value=0)
     if not np.allclose(market_value.astype(float), daily.value, rtol=0, atol=0.01):
         raise ValueError("每日持仓明细与账户市值不符")
-    targets = pd.DataFrame([row for rows in strategy.plan.values() for row in rows])
+    targets = pd.DataFrame(
+        [row for rows in strategy.plan.values() for row in rows],
+        columns=["signal_date", "trade_date", "instrument", "ref_close", "ref_factor", "target_weight"],
+    )
+    risk_events = list(getattr(getattr(strategy, "risk", None), "events", ()))
+    signal_risk_events = list(getattr(strategy, "signal_risk_events", ()))
     metrics = dict(
         final_cash=float(daily.cash.iloc[-1]), members_checked=int(coverage.members.sum()),
         description=signal_summary(case),
+        signal_risk_summary=summarize_risk(getattr(case, "signal_risk", None)),
+        account_risk_summary=summarize_risk(getattr(case, "account_risk", None)),
+        risk_events_count=len(risk_events),
         execution_reasons={REASONS[k]: int(n) for k, n in orders.reason.value_counts().items()},
         start=str(daily.index[0].date()), end=str(daily.index[-1].date()),
-        trading_days=len(daily), rebalances=targets.trade_date.nunique(),
+        trading_days=len(daily), rebalances=len(strategy.plan),
         initial_cash=cash, final_account=daily.account.iloc[-1],
         **stats, fees=float(fills.cost.sum()),
         slippage_cost=float(orders.slippage_cost.sum()), reduced=int((orders.status == "reduced").sum()),
@@ -172,6 +181,12 @@ def save_report(out, key, case, cash, costs, daily, positions, strategy, contrib
     for name, frame in dict(coverage=coverage, targets=targets, orders=orders, fills=fills,
                             positions=holdings, actions=actions, equity=daily.reset_index()).items():
         frame.to_csv(out / f"{name}.csv", index=False)
+    (out / "risk_events.json").write_text(json.dumps(dict(
+        signal_risk=getattr(case, "signal_risk", None),
+        account_risk=getattr(case, "account_risk", None),
+        signal_risk_events=signal_risk_events,
+        account_risk_events=risk_events,
+    ), ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
     (out / "metrics.json").write_text(summary)
     print(summary)
     if costs["export_html"]:

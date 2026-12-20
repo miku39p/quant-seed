@@ -19,6 +19,7 @@ from . import strategies
 from .backtest import load_signal_samples
 from .config import UNIVERSES, _unique, parse_config, trading_options
 from .portfolio import rank_portfolio
+from .risk import load_benchmark_ma, signal_risk_history
 from .quality import calendar
 from .rules import affordable_shares, price_bounds, round_fee, rule_for, slipped_price, trade_fee
 from .strategy_display import strategy_display
@@ -78,7 +79,7 @@ def _strategy(item, count):
 
 
 def build_case(*, universe=None, topk=None, exposure=None, strategy=None, params=None,
-               strategy_specs=None, config_path=None, case_key=None):
+               strategy_specs=None, config_path=None, case_key=None, signal_risk=None):
     """Build all forms of input through the backtest configuration validator."""
     if topk is not None and (type(topk) is not int or not 1 <= topk <= 500):
         raise ValueError("topk 必须为 1 到 500 之间的整数")
@@ -111,6 +112,8 @@ def build_case(*, universe=None, topk=None, exposure=None, strategy=None, params
         spec["portfolio"]["universe"] = universe
     if exposure is not None:
         spec["portfolio"]["exposure"] = exposure
+    if signal_risk is not None:
+        spec["signal_risk"] = signal_risk
     raw = json.dumps(dict(version=1, cases={key: spec}), allow_nan=False)
     _, cases = parse_config(raw)
     case = cases[key]
@@ -303,7 +306,7 @@ def _rebalance(rows, quotes, holdings, cash, day, costs):
 def generate_signals(data: Path, *, universe=None, requested_date=None, topk=None, cash=100_000.0,
                      exposure=None, strategy=None, params=None, strategy_specs=None, config_path=None,
                      case_key=None, positions=None, trading_overrides=None, interval=None,
-                     backtest_case=None, pure=False) -> dict:
+                     backtest_case=None, signal_risk=None, pure=False) -> dict:
     """pure=True returns a capital-free signal: targets carry weights and reference prices only."""
     data = Path(data)
     if pure and (positions or cash != 100_000.0):
@@ -318,7 +321,7 @@ def generate_signals(data: Path, *, universe=None, requested_date=None, topk=Non
     if backtest_case is None:
         case, key = build_case(universe=universe, topk=topk, exposure=exposure, strategy=strategy,
                                params=params, strategy_specs=strategy_specs, config_path=config_path,
-                               case_key=case_key)
+                               case_key=case_key, signal_risk=signal_risk)
     else:
         case, key = backtest_case
     if interval is None:
@@ -327,7 +330,7 @@ def generate_signals(data: Path, *, universe=None, requested_date=None, topk=Non
         raise ValueError("调仓间隔必须为正整数")
     if not (data / "instruments" / f"{case.universe}.txt").is_file():
         raise ValueError(f"股票池缺失，找不到 instruments/{case.universe}.txt")
-    if max(s.history for s in case.signals) > dates["signal_index"]:
+    if max([*(s.history for s in case.signals), signal_risk_history(getattr(case, "signal_risk", None))]) > dates["signal_index"]:
         raise ValueError(f"{signal.date()} 之前没有足够的历史交易日预热")
     costs = trading_options(trading_overrides or {})
     fields = [PREVIOUS]
@@ -342,7 +345,12 @@ def generate_signals(data: Path, *, universe=None, requested_date=None, topk=Non
     if not members.issuperset(sample.index):
         raise ValueError("行情包含股票池之外的证券")
     scores = []
-    rows, _ = rank_portfolio(case, sample, signal, execution, scores_out=scores)
+    risk_log = []
+    bm_ma = load_benchmark_ma(getattr(case, "signal_risk", None), [signal])
+    rows, _ = rank_portfolio(
+        case, sample, signal, execution, scores_out=scores,
+        benchmark_ma_info=bm_ma.get(signal), risk_out=risk_log,
+    )
     weights = {r["instrument"]: r["target_weight"] for r in rows}
     quotes = _quotes(sample, signal.date())
     missing = sorted(members - quotes.keys())
@@ -365,6 +373,8 @@ def generate_signals(data: Path, *, universe=None, requested_date=None, topk=Non
                     universe_label=UNIVERSES[case.universe], case_key=key, interval=interval,
                     exposure=case.exposure, topk=max(s.args.count for s in case.signals),
                     multi_strategy=len(meta) > 1, strategies=meta, trading=costs, **dates, coverage=coverage,
+                    signal_risk=getattr(case, "signal_risk", None),
+                    signal_risk_detail=risk_log[0] if risk_log else None,
                     summary=dict(selected_count=len(rows)), targets=targets, candidates=candidates)
 
     extra = sorted(holdings.keys() - members)
@@ -391,6 +401,8 @@ def generate_signals(data: Path, *, universe=None, requested_date=None, topk=Non
     return dict(snapshot=data.resolve().name, universe=case.universe, universe_label=UNIVERSES[case.universe],
                 case_key=key, interval=interval, exposure=case.exposure, topk=max(s.args.count for s in case.signals),
                 multi_strategy=len(meta) > 1, strategies=meta, trading=costs, **dates, coverage=coverage,
+                signal_risk=getattr(case, "signal_risk", None),
+                signal_risk_detail=risk_log[0] if risk_log else None,
                 summary=summary, targets=targets, rebalance_orders=rebalance, unpriced_positions=unpriced,
                 candidates=candidates)
 
