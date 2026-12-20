@@ -67,7 +67,7 @@ async function factorApi(path, method, body) {
 
 const FACTOR_KIND_LABEL = {single: '单因子检验', corr: '多因子相关性'};
 
-function archiveBanner(entry, refresh) {
+function archiveBanner(entry) {
   const id = entry.result?.archive_id;
   if (!id) return '';
   const a = entry.archive;
@@ -338,7 +338,9 @@ function renderFactorResult(result, activeHorizon) {
 
 async function factorPage(current) {
   if (!opts.last) {
-    page.innerHTML = '<h1>因子研究</h1><section class="empty">请先在 <a href="#data">数据管理</a> 下载行情快照。</section>';
+    page.innerHTML = `<section class="hero"><div class="row"><div><h1>因子管理</h1>
+      <p>先检验因子本身的截面预测力与持有期衰减，再决定是否进入交易回测。</p></div></div></section>
+      <section class="empty">请先在 <a href="#data">数据管理</a> 下载行情快照。</section>`;
     return;
   }
   const cat = await api('factor/catalog');
@@ -357,13 +359,19 @@ async function factorPage(current) {
   const factorOptions = entries.map(([key, model]) =>
     option(key, model.title || key, 'momentum')).join('');
 
-  page.innerHTML = `<h1>因子研究</h1>
-    <p>先检验因子本身的截面预测力与持有期衰减，再决定是否进入交易回测。</p>
-    <div id="factorModeTabs" role="group" aria-label="研究方式">
-      <button type="button" data-mode="single" aria-pressed="true">单因子检验</button>
-      <button type="button" data-mode="corr" aria-pressed="false">多因子相关性</button>
-      <button type="button" data-mode="archive" aria-pressed="false">研究归档</button>
-      <button type="button" data-mode="library" aria-pressed="false">策略库说明</button>
+  page.innerHTML = `<section class="hero">
+      <div class="row">
+        <div>
+          <h1>因子管理</h1>
+          <p>先检验因子本身的截面预测力与持有期衰减，再决定是否进入交易回测。</p>
+        </div>
+      </div>
+    </section>
+    <div id="factorModeTabs" class="risk-tabs" role="tablist" aria-label="研究方式">
+      <button type="button" role="tab" data-mode="single" aria-selected="true" aria-pressed="true">单因子检验</button>
+      <button type="button" role="tab" data-mode="corr" aria-selected="false" aria-pressed="false">多因子相关性</button>
+      <button type="button" role="tab" data-mode="archive" aria-selected="false" aria-pressed="false">研究归档</button>
+      <button type="button" role="tab" data-mode="library" aria-selected="false" aria-pressed="false">策略库说明</button>
     </div>
     <div id="factorSingle">
     <section id="factorSettings">
@@ -409,7 +417,7 @@ async function factorPage(current) {
         </details>
         <div class="fields">
           <label>股票池<select name="universe">${choices(cat.universes, cat.default_universe)}</select></label>
-          <label>高相关阈值<input name="threshold" type="number" min="0" max="1" step="any" value="0.7" required></label>
+          <label>高相关阈值<input name="threshold" type="number" min="0" max="1" step="0.01" value="0.7" required></label>
           <label>开始日期<input name="start" type="date" required min="${esc(opts.first)}" max="${esc(opts.last)}" value="${esc(startDay)}"></label>
           <label>结束日期<input name="end" type="date" required min="${esc(opts.first)}" max="${esc(opts.last)}" value="${esc(endDay)}"></label>
         </div>
@@ -486,7 +494,11 @@ async function factorPage(current) {
   const modeTabs = [...$('factorModeTabs').querySelectorAll('button')];
   const panels = {single: $('factorSingle'), corr: $('factorCorr'), archive: $('factorArchive'), library: $('factorLibrary')};
   function selectMode(mode) {
-    modeTabs.forEach(tab => tab.setAttribute('aria-pressed', String(tab.dataset.mode === mode)));
+    modeTabs.forEach(tab => {
+      const on = String(tab.dataset.mode === mode);
+      tab.setAttribute('aria-selected', on);
+      tab.setAttribute('aria-pressed', on);
+    });
     for (const [name, panel] of Object.entries(panels)) panel.hidden = name !== mode;
   }
   const lastMode = readFactorSession('mode');
@@ -497,7 +509,7 @@ async function factorPage(current) {
     const target = tab.dataset.mode === 'archive' ? '#factor/archive' : '#factor';
     if (location.hash !== target) history.replaceState(null, '', target);
     if (tab.dataset.mode === 'archive') bindArchive(['factor', 'archive'], modeTabs, selectMode);
-    else $('factorArchive').innerHTML = '';
+    else { archiveToken++; $('factorArchive').innerHTML = ''; }
   });
   dispose = bindCorrelation(modeTabs, requestItem);
   form.oninput = () => { output.innerHTML = ''; };
@@ -745,6 +757,7 @@ function bindCorrelation(modeTabs, requestItem) {
 }
 
 // ---------- 研究归档 ----------
+const MAX_ARCHIVE_COMPARE = 6;
 const archiveFilter = {kind: '', favorite: false, query: ''};
 const archivePicks = new Set();
 const ARCHIVE_COLORS = ['#0c6855', '#b63d29', '#2f5fa8', '#b7791f', '#7a4ba8', '#3b8c8c'];
@@ -841,22 +854,26 @@ function bindArchive(parts, modeTabs, selectMode) {
   selectMode('archive');
   const token = ++archiveToken;
   if (parts[1] === 'compare') return renderArchiveCompare(box, (parts[2] || '').split(',').map(Number).filter(Boolean), token);
-  if (parts[1] === 'archive' && parts[2]) return renderArchiveDetail(box, Number(parts[2]), token);
+  if (parts[1] === 'archive' && parts[2]) {
+    const id = Number(parts[2]);
+    if (!Number.isInteger(id) || id <= 0) return archiveMissing(box, Error('研究归档编号无效'));
+    return renderArchiveDetail(box, id, token);
+  }
   return renderArchiveList(box, token);
 }
 
 async function renderArchiveList(box, token) {
   box.innerHTML = '<section id="archiveFilters">' +
     '<div class="row archiveFilterRow">' +
-      '<div id="archiveKindTabs" role="group" aria-label="归档类型">' +
-        '<button type="button" data-kind="" aria-pressed="' + (archiveFilter.kind === '') + '">全部</button>' +
-        '<button type="button" data-kind="single" aria-pressed="' + (archiveFilter.kind === 'single') + '">单因子</button>' +
-        '<button type="button" data-kind="corr" aria-pressed="' + (archiveFilter.kind === 'corr') + '">相关性</button>' +
+      '<div id="archiveKindTabs" class="risk-tabs" role="tablist" aria-label="归档类型">' +
+        '<button type="button" role="tab" data-kind="" aria-selected="' + (archiveFilter.kind === '') + '" aria-pressed="' + (archiveFilter.kind === '') + '">全部</button>' +
+        '<button type="button" role="tab" data-kind="single" aria-selected="' + (archiveFilter.kind === 'single') + '" aria-pressed="' + (archiveFilter.kind === 'single') + '">单因子</button>' +
+        '<button type="button" role="tab" data-kind="corr" aria-selected="' + (archiveFilter.kind === 'corr') + '" aria-pressed="' + (archiveFilter.kind === 'corr') + '">相关性</button>' +
       '</div>' +
       '<label class="check"><input type="checkbox" id="archiveFavorites" ' + (archiveFilter.favorite ? 'checked' : '') + '>仅看收藏</label>' +
     '</div>' +
     '<input class="search" type="search" id="archiveSearch" placeholder="搜索名称、备注、因子、股票池或日期" aria-label="搜索研究归档" value="' + esc(archiveFilter.query) + '">' +
-    '<p class="hint archiveHint">单因子检验和多因子相关性完成后会自动归档。勾选 2 条以上单因子检验即可跨区间对比。</p>' +
+    '<p class="hint archiveHint">单因子检验和多因子相关性完成后会自动归档。勾选 2 至 ' + MAX_ARCHIVE_COMPARE + ' 条单因子检验即可跨区间对比。</p>' +
   '</section>' +
   '<div id="archiveList" aria-live="polite"><section class="empty">正在读取研究归档…</section></div>' +
   archivePickBar();
@@ -891,7 +908,8 @@ async function renderArchiveList(box, token) {
     const q = archiveFilter.query.toLowerCase().split(/\s+/).filter(Boolean);
     const shown = records.filter(a => (!archiveFilter.kind || a.kind === archiveFilter.kind)
       && (!archiveFilter.favorite || a.favorite)
-      && q.every(word => [a.name, a.note, a.universe_title, a.actual_start, a.actual_end, archiveFactors(a),
+      && q.every(word => [a.name, a.note, a.universe_title, a.universe, a.actual_start, a.actual_end,
+        archiveTime(a.created), archiveFactors(a), a.factors.map(f => f.key).join(' '),
         FACTOR_KIND_LABEL[a.kind]].join(' ').toLowerCase().includes(word)));
     const filtered = archiveFilter.kind || archiveFilter.favorite || q.length;
     list.innerHTML = shown.length
@@ -907,7 +925,11 @@ async function renderArchiveList(box, token) {
     const b = e.target.closest('button');
     if (!b) return;
     archiveFilter.kind = b.dataset.kind;
-    $('archiveKindTabs').querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', String(x === b)));
+    $('archiveKindTabs').querySelectorAll('button').forEach(x => {
+      const on = String(x === b);
+      x.setAttribute('aria-selected', on);
+      x.setAttribute('aria-pressed', on);
+    });
     render();
   };
   $('archiveFavorites').onchange = e => { archiveFilter.favorite = e.target.checked; render(); };
@@ -919,13 +941,24 @@ async function renderArchiveList(box, token) {
     const pick = t.closest('[data-archive-pick]');
     if (pick) {
       const id = Number(pick.dataset.archivePick);
-      if (pick.checked) archivePicks.add(id); else archivePicks.delete(id);
+      if (pick.checked) {
+        if (archivePicks.size >= MAX_ARCHIVE_COMPARE) {
+          pick.checked = false;
+          notice(`一次最多对比 ${MAX_ARCHIVE_COMPARE} 条研究归档`);
+          return;
+        }
+        archivePicks.add(id);
+      } else {
+        archivePicks.delete(id);
+      }
+      notice();
       updateBar();
       return;
     }
     const fav = t.closest('[data-archive-fav]');
     if (fav) {
       const a = records.find(r => r.id === Number(fav.dataset.archiveFav));
+      if (!a) return;
       if (a.favorite && !confirm('取消收藏这条研究归档吗？')) return;
       fav.disabled = true;
       try {
@@ -937,13 +970,16 @@ async function renderArchiveList(box, token) {
     const edit = t.closest('[data-archive-edit]');
     if (edit) {
       const a = records.find(r => r.id === Number(edit.dataset.archiveEdit));
+      if (!a) return;
       editArchive(a, updated => { Object.assign(a, updated); render(); });
       return;
     }
     const del = t.closest('[data-archive-delete],[data-archive-more]');
     if (del) {
       const id = Number(del.dataset.archiveDelete ?? del.dataset.archiveMore);
-      confirmArchiveDelete(records.find(r => r.id === id), () => rerender().catch(err => notice(err.message)));
+      const a = records.find(r => r.id === id);
+      if (!a) return;
+      confirmArchiveDelete(a, () => rerender().catch(err => notice(err.message)));
     }
   };
   render();
@@ -1101,8 +1137,9 @@ async function renderArchiveCompare(box, ids, token) {
     return;
   }
   if (token !== archiveToken || !box.isConnected) return;
+  const canonicalIds = cmp.records.map(r => r.id).join(',');
   for (const r of cmp.records) {
-    try { sessionStorage.setItem('quant.factor.archiveBack.' + r.id, '#factor/compare/' + ids.join(',')); } catch {}
+    try { sessionStorage.setItem('quant.factor.archiveBack.' + r.id, '#factor/compare/' + canonicalIds); } catch {}
   }
   const decayHead = '<tr><th>持有期</th>' + cmp.records.map((r, i) => '<th>' + (i + 1) + '. ' + esc(r.name) + '</th>').join('') + '</tr>';
   const decayRows = cmp.decay.map(d => '<tr><td><strong>' + d.horizon + ' 日</strong></td>' +

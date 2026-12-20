@@ -140,6 +140,7 @@ def audit(data, run_id, key):
     if checked != end - start + 1:
         problem("基准交易日记录不完整", benchmark)
     stats.update(benchmark=benchmark, benchmark_days=checked)
+    has_account_risk = bool(config["cases"][name].get("account_risk"))
     seen = set()
     for kind in ("targets", "orders"):
         for row in rows(folder, kind):
@@ -151,7 +152,8 @@ def audit(data, run_id, key):
                 problem("日期不在账户交易区间", code, day)
                 continue
             i = index - start + 1
-            if row["signal_date"] != days[index-1] or index not in scheduled:
+            allow_risk_sell = kind == "orders" and has_account_risk and row.get("side") == "SELL"
+            if row["signal_date"] != days[index-1] or (index not in scheduled and not allow_risk_sell):
                 problem("信号日或调仓日与日历不符", code, day)
             if kind == "targets":
                 seen.add(index)

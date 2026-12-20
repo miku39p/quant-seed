@@ -55,10 +55,22 @@ def schema(*, include_modules=True):
         "then": {"items": {"properties": {"weight": {"const": 1}}}},
         "else": {"items": {"properties": {"weight": {"exclusiveMaximum": 1}}}},
     }
+    optional_risk = {"type": ["object", "null"]}
+    case_schema = {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["portfolio", "strategies"],
+        "properties": {
+            "portfolio": portfolio,
+            "strategies": items,
+            "signal_risk": optional_risk,
+            "account_risk": optional_risk,
+        },
+    }
     cases = {
         "type": "object", "minProperties": 1,
         "propertyNames": {"pattern": "^[a-z]", "maxLength": 64, "not": {"pattern": "[^a-z0-9_]"}},
-        "additionalProperties": _object(portfolio=portfolio, strategies=items),
+        "additionalProperties": case_schema,
     }
     return {"$schema": "https://json-schema.org/draft/2020-12/schema",
             "title": "Quant Seed 策略配置 v1", **_object(version={"const": 1}, cases=cases)}
@@ -153,10 +165,14 @@ class Case:
     exposure: float
     interval: int
     signals: tuple[Signal, ...]
+    signal_risk: dict | None = None
+    account_risk: dict | None = None
 
 
 def parse_config(raw):
     """Reject malformed input, loading only signal modules requested by this file."""
+    from .risk import normalize_account_risk, normalize_signal_risk
+
     doc = json.loads(raw, object_pairs_hook=_unique, parse_float=_number, parse_constant=_number)
     validator = Draft202012Validator(schema(include_modules=False))
     error = next(validator.iter_errors(doc), None)
@@ -185,7 +201,22 @@ def parse_config(raw):
             signals.append(Signal(item["name"], item["weight"], cls, args, history))
         if abs(math.fsum(s.weight for s in signals) - 1) > 1e-9:
             raise ValueError(f"{base} 的 weight 合计必须为 1")
-        cases[key] = Case(**case["portfolio"], signals=tuple(signals))
+        signal_risk = normalize_signal_risk(case.get("signal_risk"))
+        account_risk = normalize_account_risk(case.get("account_risk"))
+        if signal_risk is not None:
+            case["signal_risk"] = signal_risk
+        elif "signal_risk" in case:
+            del case["signal_risk"]
+        if account_risk is not None:
+            case["account_risk"] = account_risk
+        elif "account_risk" in case:
+            del case["account_risk"]
+        cases[key] = Case(
+            **case["portfolio"],
+            signals=tuple(signals),
+            signal_risk=signal_risk,
+            account_risk=account_risk,
+        )
     return doc, cases
 
 

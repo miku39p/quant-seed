@@ -14,6 +14,7 @@ from .config import BENCHMARKS, benchmark_code
 from .exchange import OpenExchange
 from .portfolio import PortfolioStrategy, rank_portfolio
 from .provenance import case_digest
+from .risk import load_benchmark_ma, signal_risk_fields, signal_risk_history
 from .strategies._expressions import validate_expressions
 
 
@@ -55,7 +56,7 @@ def prepare_period(args):
 def load_signal_samples(case, signals, extra_fields=()):
     """Load only the historical constituents and signal days requested."""
     # The factor converts the adjusted signal close into a share count.
-    fields = ["$close", "$factor", *extra_fields]
+    fields = ["$close", "$factor", *signal_risk_fields(getattr(case, "signal_risk", None)), *extra_fields]
     for signal in case.signals:
         fields.extend(signal.model.fields(signal.args).values())
     fields = list(dict.fromkeys(fields))
@@ -74,13 +75,15 @@ def load_signal_samples(case, signals, extra_fields=()):
     return members, samples
 
 
-def make_plan(case, period):
+def make_plan(case, period, *, plan_dates_out=None, signal_risk_out=None):
     """Load signal-day samples in bounded batches, retaining historical membership."""
     trade_dates = period.days[::case.interval]
     signals = period.days.insert(0, period.previous)[:-1:case.interval]
-    if max(s.history for s in case.signals) > period.history:
+    required_history = max([*(s.history for s in case.signals), signal_risk_history(getattr(case, "signal_risk", None))])
+    if required_history > period.history:
         raise ValueError(f"{period.previous.date()} 之前没有足够的历史交易日预热")
     members, samples = load_signal_samples(case, signals)
+    bm_ma = load_benchmark_ma(getattr(case, "signal_risk", None), signals)
     plan, contributions, coverage = {}, [], []
     for signal_date, trade_date in zip(signals, trade_dates, strict=True):
         if signal_date not in samples.index:
@@ -95,10 +98,16 @@ def make_plan(case, period):
         coverage.append(dict(signal_date=signal_date, trade_date=trade_date, members=len(members_today),
                              valid_close=int(valid_close.sum()), missing_close=len(missing),
                              missing_codes=" ".join(missing)))
-        rows, parts = rank_portfolio(case, sample, signal_date, trade_date)
+        rows, parts = rank_portfolio(
+            case, sample, signal_date, trade_date,
+            benchmark_ma_info=bm_ma.get(signal_date),
+            risk_out=signal_risk_out,
+        )
         if not signal_date < trade_date or any(row["instrument"] not in members_today for row in rows):
             raise ValueError("信号日期或入选股票不符合历史成分约束")
         plan[trade_date] = rows
+        if plan_dates_out is not None:
+            plan_dates_out[trade_date] = signal_date
         contributions.extend(parts)
     return plan, contributions, pd.DataFrame(coverage), samples
 
@@ -106,11 +115,25 @@ def make_plan(case, period):
 def simulate(args, case, period, progress=None):
     if not (args.data / "instruments" / f"{case.universe}.txt").is_file():
         raise ValueError(f"股票池缺失，找不到 instruments/{case.universe}.txt")
-    plan, contributions, coverage, samples = make_plan(case, period)
+    plan_dates = {}
+    signal_risk_events = []
+    plan, contributions, coverage, samples = make_plan(
+        case, period, plan_dates_out=plan_dates, signal_risk_out=signal_risk_events
+    )
     # 所有曾经入选的证券都保留完整成交行情，包括调出股票池后的持仓。
     codes = sorted({row["instrument"] for rows in plan.values() for row in rows})
+    if not codes:
+        # Full-cash plan (e.g. benchmark MA timing held cash throughout): load benchmark so Exchange initializes.
+        codes = [benchmark_code(args.benchmark)]
     days = period.days
-    strategy = PortfolioStrategy(plan, progress)
+    strategy = PortfolioStrategy(
+        plan, progress,
+        plan_dates=plan_dates,
+        account_risk=getattr(case, "account_risk", None),
+        initial_cash=args.cash,
+        last_close_date=period.previous,
+    )
+    strategy.signal_risk_events = signal_risk_events
     exchange = OpenExchange(
         start_time=days[0], end_time=days[-1], codes=codes,
         open_cost=args.open_cost, close_cost=args.close_cost, min_cost=args.min_cost,

@@ -6,6 +6,7 @@ from html import escape
 from pathlib import Path
 
 from .config import ANNUAL_DAYS, BENCHMARKS, DEFAULT_BENCHMARK, RISK_FREE_RATE, UNIVERSES, benchmark_code
+from .risk import summarize_risk
 from .stock_pnl import analyze, rows
 
 
@@ -227,6 +228,37 @@ def stock_view(out, metrics, last, table):
 <div class="scroll">{records}</div></details></section>"""
 
 
+
+def risk_view(out, config, key, responsive_table):
+    case_cfg = config["cases"][key]
+    sig_risk = case_cfg.get("signal_risk")
+    acc_risk = case_cfg.get("account_risk")
+    events_path = out / "risk_events.json"
+    payload = json.loads(events_path.read_text(encoding="utf-8")) if events_path.is_file() else {}
+    acc_events = payload.get("account_risk_events", [])
+    sig_events = payload.get("signal_risk_events", [])
+    if not sig_risk and not acc_risk and not acc_events:
+        return ""
+    parts = ['<section><h2>风控设置与触发记录</h2>']
+    parts.append(f'<p><strong>信号风控：</strong>{escape(summarize_risk(sig_risk))}</p>')
+    parts.append(f'<p><strong>账户风控：</strong>{escape(summarize_risk(acc_risk))}</p>')
+    triggered_ma = [e for e in sig_events if (e.get("benchmark_ma") or {}).get("triggered")]
+    if triggered_ma:
+        parts.append(f'<p>基准均线择时在 {len(triggered_ma)}/{len(sig_events)} 个信号日触发降仓。</p>')
+    if acc_events:
+        table_html = responsive_table(
+            ["触发日期", "规则", "标的", "动作", "说明"],
+            ((escape(e.get("date", "")), escape(e.get("rule_label", e.get("rule", ""))),
+              escape(e.get("instrument") or "组合"), escape(e.get("action", "")), escape(e.get("detail", "")))
+             for e in acc_events[-30:]),
+        )
+        parts.append(f'<h3>账户风控触发记录 · 共 {len(acc_events)} 次</h3><div class="scroll">{table_html}</div>')
+    elif acc_risk:
+        parts.append('<p>本区间内未触发账户风控规则。</p>')
+    parts.append('</section>')
+    return "".join(parts)
+
+
 def render_case(out, key, config, metrics, *, view=None):
     metrics = relative_metrics(metrics, view)
     code = benchmark_code(config.get("benchmark", DEFAULT_BENCHMARK))
@@ -276,6 +308,7 @@ def render_case(out, key, config, metrics, *, view=None):
 {curves_view({key: out}, code, view)}
 {months_view({key: monthly}, code)}
 {stock_view(out, metrics, last, responsive_table)}
+{risk_view(out, config, key, responsive_table)}
 <section><h2>各年区间收益</h2><div class="scroll">
 <table><tr><th>年份</th><th>净收益</th><th>{BENCHMARKS[code]}</th><th>差值（百分点）</th></tr>{years}</table></div>
 <p>只计算回测区间内的交易日，首尾年份可能不完整。</p></section>

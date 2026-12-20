@@ -13,6 +13,7 @@ from .backtest import prepare_period, simulate
 from .exchange import OpenExchange
 from .portfolio import PortfolioStrategy
 from .quality import quotes
+from .risk import AccountRiskTracker
 from .rules import whole_shares
 
 
@@ -26,8 +27,15 @@ def benchmark_prices(data, code, first, last, size):
 class SessionStrategy(PortfolioStrategy):
     """Bind an existing account without constructing a new Qlib calendar or resetting its balance."""
 
-    def __init__(self, plan, previous, exchange):
-        super().__init__(plan)
+    def __init__(self, plan, previous, exchange, *, plan_dates=None, account_risk=None, last_close_date=None):
+        super().__init__(
+            plan,
+            plan_dates=plan_dates,
+            account_risk=account_risk,
+            initial_cash=previous["equity"],
+            risk_state=previous.get("risk_state"),
+            last_close_date=last_close_date,
+        )
         lots = previous["positions"]
         self.position = Position(cash=previous["cash"], position_dict={
             code: dict(amount=p["shares"], price=p["price"]) for code, p in lots.items()})
@@ -81,27 +89,41 @@ def _rebase(data, days, previous, pending):
                 pick["ref_factor"] = updated
 
 
-def settle(data, days, i, account, spec, previous, pending, *, snapshot_changed=False):
+def settle(data, days, i, account, spec, previous, pending, *, snapshot_changed=False, account_risk=None):
     """Only yesterday's frozen selections may generate orders. Mark to market after all fills."""
     before, close = benchmark_prices(data, account["benchmark"], i - 1, i, len(days))
     benchmark_nav = previous["benchmark_nav"] * close / before
     day = pd.Timestamp(days[i])
+    prev_day = pd.Timestamp(days[i - 1])
     end = day + pd.Timedelta(days=1) - pd.Timedelta(seconds=1)
     if snapshot_changed:
         _rebase(data, days, previous, pending)
     codes = set(previous["positions"])
     plan = {}
-    if pending:
+    plan_dates = {}
+    if pending is not None:
         if pending["signal_date"] != days[i - 1]:
             raise ValueError("待执行信号与上一交易日不一致")
         plan[day] = [dict(row, signal_date=days[i - 1]) for row in pending["targets"]]
+        plan_dates[day] = prev_day
         codes.update(row["instrument"] for row in plan[day])
     if not codes:
-        return dict(previous, benchmark_nav=benchmark_nav, orders=[], actions=[], fee=0, turnover=0)
+        risk_state = previous.get("risk_state")
+        risk_events = []
+        if account_risk:
+            tracker = AccountRiskTracker(account_risk, previous["equity"], risk_state)
+            tracker.consume_open_actions(is_rebalance=pending is not None)
+            risk_events = tracker.on_close(days[i], previous["cash"], {})
+            risk_state = tracker.to_state()
+        return dict(previous, benchmark_nav=benchmark_nav, orders=[], actions=[],
+                    risk_events=risk_events, risk_state=risk_state, fee=0, turnover=0)
 
     qlib.init(provider_uri=str(data.resolve()), region=REG_CN, kernels=1, logging_level=40)
     exchange = OpenExchange(start_time=day, end_time=day, codes=sorted(codes), **spec["trading"])
-    strategy = SessionStrategy(plan, previous, exchange)
+    strategy = SessionStrategy(
+        plan, previous, exchange,
+        plan_dates=plan_dates, account_risk=account_risk, last_close_date=prev_day,
+    )
     position = strategy.position
     orders = strategy.orders_at_open(day, end)
     fills = [(order, *exchange.deal_order(order, position=position)) for order in orders]
@@ -132,6 +154,8 @@ def settle(data, days, i, account, spec, previous, pending, *, snapshot_changed=
     return dict(cash=cash, equity=equity, benchmark_nav=benchmark_nav,
                 positions=positions, orders=[_clean(r) for r in strategy.orders],
                 actions=[_clean(a) for a in strategy.actions],
+                risk_events=list(strategy.risk.events),
+                risk_state=strategy.risk.to_state() if strategy.risk.active else None,
                 turnover=math.fsum(r["value"] for r in strategy.orders) / previous["equity"],
                 fee=round(math.fsum(r["cost"] for r in strategy.orders), 2))
 

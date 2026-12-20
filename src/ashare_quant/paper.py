@@ -6,24 +6,25 @@ import re
 import sqlite3
 from bisect import bisect_left
 from contextlib import closing, contextmanager
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from hashlib import sha256
 from pathlib import Path
 
 from . import strategies
 from .config import BENCHMARKS, DEFAULT_BENCHMARK, benchmark_code, parse_config
 from .quality import calendar
+from .risk import resolve_risk_input, summarize_risk
 from .rules import RULESET, round_fee
 
 DATABASE = Path("state/paper.db")
-SCHEMA_VERSION = 2
-LOG_KINDS = ("开户", "调仓", "分红送转", "切换信号")
+SCHEMA_VERSION = 3
+LOG_KINDS = ("开户", "调仓", "风控", "分红送转", "切换信号", "切换风控")
 
 SCHEMA = """
     CREATE TABLE IF NOT EXISTS accounts (
         id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL,
         initial REAL NOT NULL, benchmark TEXT NOT NULL, start TEXT NOT NULL, opened_on TEXT NOT NULL,
-        created TEXT NOT NULL, auto INTEGER NOT NULL, error TEXT);
+        created TEXT NOT NULL, auto INTEGER NOT NULL, error TEXT, account_risk TEXT);
     CREATE TABLE IF NOT EXISTS bindings (
         id INTEGER PRIMARY KEY, account_id INTEGER NOT NULL REFERENCES accounts,
         track_id INTEGER NOT NULL, track_name TEXT NOT NULL, track_start TEXT NOT NULL,
@@ -101,7 +102,12 @@ def _track(track_id):
 
     track = signal_tracks.bound_track(track_id)
     spec = track["spec"]
-    spec = dict(portfolio=spec["portfolio"], strategies=spec["strategies"], trading=spec["trading"])
+    base = dict(portfolio=spec["portfolio"], strategies=spec["strategies"], trading=spec["trading"])
+    if spec.get("signal_risk"):
+        base["signal_risk"] = spec["signal_risk"]
+    if spec.get("account_risk"):
+        base["account_risk"] = spec["account_risk"]
+    spec = base
     spec["fingerprint"] = _fingerprint(spec["strategies"])
     return dict(track, spec=spec)
 
@@ -130,23 +136,84 @@ def _calendar(data):
 
 
 def _is_signal_day(schedule, track_start, interval, day):
-    """Signal days repeat every interval sessions from the track start, in both directions."""
+    """Signal days start on track_start and repeat every interval sessions going forward."""
     if track_start not in schedule or day not in schedule:
         return False
-    return (schedule.index(day) - schedule.index(track_start)) % interval == 0
+    offset = schedule.index(day) - schedule.index(track_start)
+    return offset >= 0 and offset % interval == 0
+
+
+def _project_day(schedule, idx):
+    """Return (YYYY-MM-DD, estimated) for index idx in schedule, projecting weekdays past schedule end."""
+    if idx < len(schedule):
+        return schedule[idx], False
+    candidate = date.fromisoformat(schedule[-1])
+    steps = idx - (len(schedule) - 1)
+    while steps > 0:
+        candidate += timedelta(days=1)
+        if candidate.weekday() < 5:
+            steps -= 1
+    return candidate.isoformat(), True
+
+
+def preview_open(data, track_id, start):
+    """Project the first signal day and first execution day for opening an account on start."""
+    from .web import signal_tracks
+
+    if not isinstance(start, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", start):
+        raise ValueError("开始日期格式应为 YYYY-MM-DD")
+    track = signal_tracks.bound_track(track_id)
+    days, schedule = _calendar(data)
+    if not days:
+        raise ValueError("暂无本地行情")
+    latest = days[-1]
+    interval = track["spec"]["portfolio"]["interval"]
+    track_start = track["start"]
+    base_result = dict(track_id=track["id"], start=start, track_start=track_start, interval=interval,
+                       latest=latest, is_trading_day=False, warning=None,
+                       first_signal=None, signal_estimated=False,
+                       first_execution=None, execution_estimated=False,
+                       wait_days=None, beyond_latest=False, before_track_start=False)
+    if start < days[0] or start > latest:
+        return base_result | dict(warning=f"开始日期需在本地行情区间 {days[0]} 至 {latest} 内")
+    if start not in days:
+        return base_result | dict(warning=f"{start} 不是交易日，开户需选择交易日")
+    if track_start not in schedule:
+        return base_result | dict(is_trading_day=True, warning="信号记录开始日期不在当前交易日历中")
+    base = schedule.index(track_start)
+    here = schedule.index(start)
+    if here <= base:
+        signal_idx = base
+    else:
+        rem = (here - base) % interval
+        signal_idx = here if rem == 0 else here + (interval - rem)
+    first_signal, signal_estimated = _project_day(schedule, signal_idx)
+    first_execution, execution_estimated = _project_day(schedule, signal_idx + 1)
+    return base_result | dict(
+        is_trading_day=True,
+        first_signal=first_signal, signal_estimated=signal_estimated,
+        first_execution=first_execution, execution_estimated=execution_estimated,
+        wait_days=signal_idx - here,
+        beyond_latest=first_signal > latest,
+        before_track_start=here < base,
+    )
 
 
 def _signal(data, binding, spec, day):
     from .web import signal_tracks
 
     track = dict(id=binding["track_id"], spec=spec | {}, case_key=binding["case_key"])
-    track["spec"] = dict(portfolio=spec["portfolio"], strategies=spec["strategies"], trading=spec["trading"])
+    track_spec = dict(portfolio=spec["portfolio"], strategies=spec["strategies"], trading=spec["trading"])
+    if spec.get("signal_risk"):
+        track_spec["signal_risk"] = spec["signal_risk"]
+    track["spec"] = track_spec
     result = signal_tracks.track_signal(data, track, day)
     if result["signal_date"] != day:
         raise ValueError(f"{day} 不是交易日，无法生成信号")
     return dict(track_id=binding["track_id"], track_name=binding["track_name"], **{
         k: result[k] for k in ("signal_date", "execution_date", "execution_date_estimated", "snapshot",
-                               "universe", "universe_label", "interval", "exposure", "strategies", "targets")
+                               "universe", "universe_label", "interval", "exposure", "strategies", "targets",
+                               "signal_risk", "signal_risk_detail")
         if k in result})
 
 
@@ -167,7 +234,8 @@ def _bind(db, key, track, day):
                                                       _now())).lastrowid
 
 
-def open_account(data, *, name, track_id, cash, start=None, benchmark=DEFAULT_BENCHMARK, auto=False):
+def open_account(data, *, name, track_id, cash, start=None, benchmark=DEFAULT_BENCHMARK, auto=False,
+                 account_risk="inherit"):
     name = _name(name)
     benchmark_code(benchmark)
     if type(auto) is not bool or type(track_id) is not int:
@@ -180,13 +248,19 @@ def open_account(data, *, name, track_id, cash, start=None, benchmark=DEFAULT_BE
     if start not in days:
         raise ValueError("开始日期必须是已有行情的交易日")
     track = _track(track_id)
+    if account_risk == "inherit":
+        risk_snap = resolve_risk_input(track["spec"].get("account_risk"), "account")
+    else:
+        risk_snap = resolve_risk_input(account_risk, "account")
     with database() as db:
         if db.execute("SELECT 1 FROM accounts WHERE name=?", (name,)).fetchone():
             raise ValueError("模拟账户名称已存在")
         from .paper_engine import benchmark_prices
         benchmark_prices(data, benchmark, days.index(start), days.index(start), len(days))
-        cur = db.execute("""INSERT INTO accounts(name,initial,benchmark,start,opened_on,created,auto)
-                            VALUES(?,?,?,?,?,?,?)""", (name, cash, benchmark, start, days[-1], _now(), auto))
+        cur = db.execute("""INSERT INTO accounts(name,initial,benchmark,start,opened_on,created,auto,account_risk)
+                            VALUES(?,?,?,?,?,?,?,?)""",
+                         (name, cash, benchmark, start, days[-1], _now(), auto,
+                          _json(risk_snap) if risk_snap else None))
         key = cur.lastrowid
         binding_id = _bind(db, key, track, start)
         binding = _get(db, "SELECT * FROM bindings WHERE id=?", binding_id)
@@ -201,7 +275,8 @@ def open_account(data, *, name, track_id, cash, start=None, benchmark=DEFAULT_BE
                    (key, start, 0, data.resolve().name, _now(), binding_id, _json(signal) if signal else None,
                     cash, cash, 1, 0, 0, _json(book)))
         _log(db, key, start, "开户", dict(initial=cash, benchmark=benchmark, track_id=track["id"],
-                                        track_name=track["name"], signal=bool(signal)))
+                                        track_name=track["name"], signal=bool(signal),
+                                        account_risk=summarize_risk(risk_snap)))
     return dict(id=key)
 
 
@@ -224,6 +299,48 @@ def delete_account(key):
         db.execute("DELETE FROM bindings WHERE account_id=?", (key,))
         db.execute("DELETE FROM accounts WHERE id=?", (key,))
     return dict(id=key, deleted=True)
+
+
+def set_account_risk(key, account_risk=None):
+    """Switch or clear the snapshotted account risk control for a paper account."""
+    risk_snap = resolve_risk_input(account_risk, "account")
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        account = _account(db, key)
+        last = _last(db, key)
+        old_snap = json.loads(account["account_risk"]) if account["account_risk"] else None
+        book = json.loads(last["book"])
+        if risk_snap is None:
+            book["risk_state"] = None
+        else:
+            prev_state = book.get("risk_state") or {}
+            prev_costs = prev_state.get("entry_costs") or {}
+            prev_peaks = prev_state.get("peak_closes") or {}
+            entry_costs = {}
+            peak_closes = {}
+            for code, pos in book.get("positions", {}).items():
+                if pos.get("shares", 0) > 0 and pos.get("price", 0) > 0:
+                    price = float(pos["price"])
+                    entry_costs[code] = float(prev_costs.get(code, price))
+                    peak_closes[code] = max(float(prev_peaks.get(code, price)), price)
+            book["risk_state"] = dict(
+                nav_peak=float(book["equity"]),
+                dd_remaining=0,
+                entry_costs=entry_costs,
+                peak_closes=peak_closes,
+                cooldowns={},
+                pending_sells=[],
+                pending_portfolio_reduce=None,
+            )
+        db.execute("UPDATE sessions SET book=? WHERE account_id=? AND day=?", (_json(book), key, last["day"]))
+        db.execute("UPDATE accounts SET account_risk=?, error=NULL WHERE id=?",
+                   (_json(risk_snap) if risk_snap else None, key))
+        _log(db, key, last["day"], "切换风控", dict(
+            old_risk=summarize_risk(old_snap),
+            new_risk=summarize_risk(risk_snap),
+            effective_after=last["day"],
+        ))
+    return dict(account_id=key, account_risk=risk_snap, summary=summarize_risk(risk_snap))
 
 
 def toggle(key, enabled):
@@ -275,7 +392,7 @@ def _rebalance_end(db, key, days, schedule, i, last):
     if binding["track_start"] not in schedule or last["day"] not in schedule:
         return len(days) - 1
     base = schedule.index(binding["track_start"])
-    for k in range(schedule.index(last["day"]) + 1, len(schedule)):
+    for k in range(max(schedule.index(last["day"]) + 1, base), len(schedule)):
         if (k - base) % interval == 0:
             if k + 1 >= len(schedule):
                 return len(days) - 1
@@ -327,8 +444,10 @@ def advance(data, key, *, until=None, to_rebalance=False, automatic=False, limit
             if spec is None:
                 spec = specs[binding["id"]] = _spec(binding)
             pending = json.loads(last["signal"]) if last["signal"] and not last["cancelled"] else None
+            acc_risk = json.loads(account["account_risk"]) if account.get("account_risk") else None
             book = settle(data, days, j, account, spec, json.loads(last["book"]), pending,
-                          snapshot_changed=last["snapshot"] != data.resolve().name)
+                          snapshot_changed=last["snapshot"] != data.resolve().name,
+                          account_risk=acc_risk)
             seq = j - first
             signal = None
             interval = spec["portfolio"]["interval"]
@@ -350,11 +469,15 @@ def advance(data, key, *, until=None, to_rebalance=False, automatic=False, limit
                         book["benchmark_nav"], book["turnover"], book["fee"], _json(book)))
             if book["orders"]:
                 _log(db, key, days[j], "调仓", dict(
-                    signal_date=pending["signal_date"] if pending else None,
+                    signal_date=pending["signal_date"] if pending else days[j - 1],
                     track_id=pending.get("track_id") if pending else None,
                     track_name=pending.get("track_name") if pending else None,
+                    risk_triggered=pending is None,
                     orders=_with_remaining(book["orders"], book["positions"]),
                     fee=book["fee"], cash=book["cash"], equity=book["equity"]))
+            if book.get("risk_events"):
+                _log(db, key, days[j], "风控", dict(
+                    events=book["risk_events"], cash=book["cash"], equity=book["equity"]))
             if book["actions"]:
                 _log(db, key, days[j], "分红送转", dict(actions=book["actions"], cash=book["cash"]))
             db.execute("UPDATE accounts SET error=NULL WHERE id=?", (key,))
@@ -376,7 +499,7 @@ def _schedule(schedule, days, account_start, binding, interval, last, pending):
     if binding["track_start"] in schedule and last["day"] in schedule:
         base = schedule.index(binding["track_start"])
         k = schedule.index(last["day"])
-        step = k + 1
+        step = max(k + 1, base)
         while len(upcoming) < 6 and step < len(schedule):
             if (step - base) % interval == 0:
                 upcoming.append(dict(signal=at(step), execution=at(step + 1)))
@@ -404,7 +527,9 @@ def _describe(db, row, days, schedule):
     interval = spec["portfolio"]["interval"]
     pending = _pending_signal(last)
     history = _bindings(db, row["id"])
-    account = dict(row, day=last["day"], equity=last["equity"], cash=last["cash"],
+    acc_risk = json.loads(row["account_risk"]) if row.get("account_risk") else None
+    account = dict(row, account_risk=acc_risk, account_risk_summary=summarize_risk(acc_risk),
+                   day=last["day"], equity=last["equity"], cash=last["cash"],
                    net_return=last["equity"] / row["initial"] - 1,
                    track_id=binding["track_id"], track_name=binding["track_name"],
                    track_start=binding["track_start"], interval=interval,
@@ -412,7 +537,8 @@ def _describe(db, row, days, schedule):
                    has_pending=pending is not None,
                    signal_date=pending["signal_date"] if pending else None,
                    cancelled_signal=json.loads(last["cancelled"]) if last["cancelled"] else None,
-                   spec=dict(portfolio=spec["portfolio"], strategies=spec["strategies"], trading=spec["trading"]))
+                   spec=dict(portfolio=spec["portfolio"], strategies=spec["strategies"], trading=spec["trading"],
+                             signal_risk=spec.get("signal_risk")))
     offset = bisect_left(days, row["start"])
     i = offset + last["seq"]
     if days and i < len(days) and days[offset] == row["start"] and days[i] == last["day"]:
@@ -567,6 +693,10 @@ def compare(data, key):
     portfolio = spec["portfolio"]
     config = dict(portfolio={k: portfolio[k] for k in ("universe", "interval", "exposure")},
                   strategies=spec["strategies"])
+    if spec.get("signal_risk"):
+        config["signal_risk"] = spec["signal_risk"]
+    if account.get("account_risk"):
+        config["account_risk"] = json.loads(account["account_risk"])
     _, cases = parse_config(_json(dict(version=1, cases=dict(paper=config))))
     return replay(data, account, cases["paper"], spec["trading"], curve)
 
@@ -644,6 +774,15 @@ def pending(data, key):
                   estimate=dict(equity=summary["total_budget"], cash_left=summary["estimated_cash_left"],
                                 fees=summary["estimated_fees"], price_basis="按信号日收盘价估算"))
     return result
+
+
+def has_automatic():
+    if not DATABASE.is_file():
+        return False
+    with database() as db:
+        if db.execute("PRAGMA user_version").fetchone()[0] < SCHEMA_VERSION:
+            return False
+        return db.execute("SELECT 1 FROM accounts WHERE auto=1 AND error IS NULL LIMIT 1").fetchone() is not None
 
 
 def due_accounts(latest):

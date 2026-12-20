@@ -182,8 +182,16 @@ function auditReport(c,r){
 }
 
 function qualityPage(id){
+  const heroHtml=`<section class="hero">
+      <div class="row">
+        <div>
+          <h1>数据管理</h1>
+          <p>检查并更新本地日线行情快照，支持行情完整性排查与历史回测一致性核对。</p>
+        </div>
+      </div>
+    </section>`;
   if(!opts.last){
-    page.innerHTML='<h1>数据管理</h1><section id="market"></section>';
+    page.innerHTML=heroHtml+'<section id="market"></section>';
     showMarket();
     return;
   }
@@ -191,7 +199,7 @@ function qualityPage(id){
   const start=opts.last<'2020-01-01'?opts.first:opts.first>'2020-01-01'?opts.first:'2020-01-01';
   const dateInput=(key,label,value)=>`<label>${label}<input name="${key}" type="date" required
     min="${esc(opts.first)}" max="${esc(opts.last)}" value="${esc(value)}"></label>`;
-  page.innerHTML=`<h1>数据管理</h1>
+  page.innerHTML=`${heroHtml}
     <section id="market"></section>
     <div id="accountTabs" role="group" aria-label="数据检查">
       <button aria-pressed="${!id}">行情检查</button><button aria-pressed="${!!id}">回测核对</button></div>

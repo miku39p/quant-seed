@@ -18,7 +18,8 @@ from ..config import (BENCHMARKS, DEFAULT_BENCHMARK, TRADING_DEFAULTS, UNIVERSES
                       benchmark_code, parse_config, trading_options)
 from ..data import manager, snapshot
 from ..periods import PeriodError, resolve_periods
-from . import factor_archive, jobs, results, signal_tracks
+from ..risk import grouped_presets, resolve_risk_input
+from . import factor_archive, jobs, results, risk as risk_api, signal_tracks
 from . import paper as desk
 from .models import catalog
 from .resources import load_resources
@@ -35,6 +36,7 @@ def inputs(data):
     return dict(max_cases=MAX_CASES, max_strategies=MAX_STRATEGIES, max_batch_accounts=MAX_ACCOUNTS,
                 **catalog(), universes=UNIVERSES, trading=trading_options({}),
                 benchmarks=BENCHMARKS, default_benchmark=DEFAULT_BENCHMARK,
+                risk_presets=grouped_presets(),
                 first=days[0] if days else None, last=days[-1] if days else None, snapshot=data.resolve().name)
 
 
@@ -55,7 +57,24 @@ def validate(body, data):
     costs = body["trading"]
     if not isinstance(costs, dict) or costs.keys() - TRADING_DEFAULTS.keys() or None in costs.values():
         raise ValueError("交易设置无效")
-    config, cases = parse_config(json.dumps(body["config"], allow_nan=False))
+    raw_cfg = body["config"]
+    if isinstance(raw_cfg, dict) and isinstance(raw_cfg.get("cases"), dict):
+        raw_cfg = json.loads(json.dumps(raw_cfg, allow_nan=False))
+        for case_obj in raw_cfg["cases"].values():
+            if isinstance(case_obj, dict):
+                if "signal_risk" in case_obj:
+                    snap = resolve_risk_input(case_obj["signal_risk"], "signal")
+                    if snap is None:
+                        del case_obj["signal_risk"]
+                    else:
+                        case_obj["signal_risk"] = snap
+                if "account_risk" in case_obj:
+                    snap = resolve_risk_input(case_obj["account_risk"], "account")
+                    if snap is None:
+                        del case_obj["account_risk"]
+                    else:
+                        case_obj["account_risk"] = snap
+    config, cases = parse_config(json.dumps(raw_cfg, allow_nan=False))
     if len(cases) > MAX_CASES:
         raise ValueError(f"每次回测最多 {MAX_CASES} 个方案，请分次提交")
     if any(len(c.signals) > MAX_STRATEGIES for c in cases.values()):
@@ -201,6 +220,15 @@ def create_app(args):
         from ..paper import overview
         return JSONResponse(overview(active()))
 
+    @manager.lock("snapshot.lock", shared=True, wait=True)
+    def paper_preview(request):
+        from ..paper import preview_open
+        raw_id = request.query_params.get("track_id", "")
+        if not raw_id.isdigit():
+            raise ValueError("请选择有效的信号记录")
+        start = request.query_params.get("start", "")
+        return JSONResponse(preview_open(active(), int(raw_id), start))
+
     def check_account(request):
         from ..cleanup import archive_lock
         with jobs.engine_lock(), archive_lock():
@@ -224,7 +252,10 @@ def create_app(args):
             if len(raw) + len(chunk) > MAX_BODY:
                 return JSONResponse({"error": "请求超过 64 KiB"}, 413)
             raw.extend(chunk)
-        body = json.loads(raw, object_pairs_hook=_unique)
+        if request.method == "DELETE" and not raw:
+            body = {}
+        else:
+            body = json.loads(raw, object_pairs_hook=_unique)
         if request.url.path == "/api/market":
             if isinstance(body, dict) and body.get("action") == "schedule":
                 return JSONResponse(await run_in_threadpool(manager.set_schedule, body, args.data))
@@ -235,6 +266,13 @@ def create_app(args):
             return JSONResponse(await run_in_threadpool(run_factor, body))
         if request.url.path == "/api/factor/corr":
             return JSONResponse(await run_in_threadpool(run_corr, body))
+        if request.url.path == "/api/risk":
+            return JSONResponse(await run_in_threadpool(risk_api.create, body), 201)
+        if "preset_id" in request.path_params:
+            pid = request.path_params["preset_id"]
+            if request.method == "DELETE":
+                return JSONResponse(await run_in_threadpool(risk_api.delete, pid))
+            return JSONResponse(await run_in_threadpool(risk_api.update, pid, body))
         if request.url.path == "/api/paper":
             return JSONResponse(await run_in_threadpool(desk.command, body, active))
         if request.url.path == "/api/signals/records":
@@ -295,7 +333,7 @@ def create_app(args):
         name = request.path_params.get("name", "index.html")
         if name == "report.js":
             return FileResponse(STATIC.parents[1] / name)
-        if name not in ("index.html", "app.js", "benchmark.js", "batch.js", "market.js", "quality.js", "attribution.js", "factor.js", "signals.js", "paper.js", "style.css"):
+        if name not in ("index.html", "app.js", "benchmark.js", "batch.js", "market.js", "quality.js", "attribution.js", "factor.js", "signals.js", "paper.js", "risk.js", "style.css"):
             raise FileNotFoundError
         return FileResponse(STATIC / name)
 
@@ -326,8 +364,13 @@ def create_app(args):
         Route("/api/factor/archive/compare", factor_archive_write, methods=["POST"]),
         Route("/api/factor/archive/{archive_id:int}", factor_archives),
         Route("/api/factor/archive/{archive_id:int}", factor_archive_write, methods=["PATCH", "DELETE"]),
+        Route("/api/risk", lambda r: JSONResponse(risk_api.overview())),
+        Route("/api/risk", submit, methods=["POST"]),
+        Route("/api/risk/{preset_id:int}", lambda r: JSONResponse(risk_api.detail(r.path_params["preset_id"]))),
+        Route("/api/risk/{preset_id:int}", submit, methods=["PUT", "DELETE"]),
         Route("/api/paper", paper_overview),
         Route("/api/paper", submit, methods=["POST"]),
+        Route("/api/paper/preview", paper_preview),
         Route("/api/paper/accounts/{account_id:int}", desk.reader(active)),
         Route("/api/paper/accounts/{account_id:int}/history", desk.reader(active)),
         Route("/api/paper/accounts/{account_id:int}/session", desk.reader(active)),
@@ -350,6 +393,7 @@ def create_app(args):
         Route(prefix + "/audit", check_account),
         Route(prefix + "/series", series),
         Route(prefix + "/attribution", lambda r: JSONResponse(results.attribution(**r.path_params))),
+        Route(prefix + "/risk_events", lambda r: JSONResponse(results.risk_events(**r.path_params))),
         Route(prefix + "/stocks", stock_pnl),
         Route(prefix + "/stocks/{instrument}", stock_pnl),
         Route(prefix + "/{name}", records),
@@ -367,9 +411,10 @@ def create_app(args):
             origin = "https://" + host
         else:
             return PlainTextResponse("无权访问", 403)
+        needs_json = request.method not in ("GET", "HEAD", "DELETE") or bool(h.get("content-type"))
         if request.method not in ("GET", "HEAD") and (
                 h.get("origin") != origin or h.get("x-quant-seed") != "1"
-                or h.get("content-type", "").split(";")[0] != "application/json"):
+                or (needs_json and h.get("content-type", "").split(";")[0] != "application/json")):
             return PlainTextResponse("请求来源或格式错误", 403)
         try:
             response = await call_next(request)

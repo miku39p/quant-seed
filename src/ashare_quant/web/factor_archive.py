@@ -37,6 +37,7 @@ SUMMARY_COLUMNS = (
     "horizons", "horizon", "groups", "threshold", "ic_mean", "rank_ic_mean", "icir", "rank_icir", "win_rate",
     "long_short", "monotonicity", "coverage", "pair_count", "high_corr_count", "max_abs_corr",
 )
+SUMMARY_SQL = ", ".join(SUMMARY_COLUMNS)
 JSON_COLUMNS = ("factors", "params", "horizons")
 
 
@@ -83,10 +84,11 @@ def _summary(row):
     return item
 
 
-def _row(db, archive_id):
+def _row(db, archive_id, *, full=False):
     if type(archive_id) is not int or archive_id <= 0:
         raise ValueError("研究归档编号无效")
-    row = db.execute("SELECT * FROM archives WHERE id=?", (archive_id,)).fetchone()
+    cols = "*" if full else SUMMARY_SQL
+    row = db.execute(f"SELECT {cols} FROM archives WHERE id=?", (archive_id,)).fetchone()
     if row is None:
         raise FileNotFoundError("研究归档不存在或已删除")
     return row
@@ -148,7 +150,7 @@ def _insert(values):
 def listing(kind=None, favorite=False, query=""):
     if kind not in (None, "", *KINDS):
         raise ValueError("归档类型只能是 single 或 corr")
-    sql, args = "SELECT * FROM archives WHERE 1=1", []
+    sql, args = f"SELECT {SUMMARY_SQL} FROM archives WHERE 1=1", []
     if kind:
         sql += " AND kind=?"
         args.append(kind)
@@ -170,7 +172,7 @@ def listing(kind=None, favorite=False, query=""):
 
 def detail(archive_id):
     with database() as db:
-        row = _row(db, archive_id)
+        row = _row(db, archive_id, full=True)
         return dict(_summary(row), result=json.loads(row["result"]))
 
 
@@ -249,7 +251,7 @@ def _ids(raw):
 def compare(ids):
     ids = _ids(ids)
     with database() as db:
-        rows = [_row(db, i) for i in ids]
+        rows = [_row(db, i, full=True) for i in ids]
     if any(row["kind"] != "single" for row in rows):
         raise ValueError("跨区间对比仅支持单因子检验归档")
     records = [dict(_summary(row), result=json.loads(row["result"])) for row in rows]

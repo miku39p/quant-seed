@@ -304,6 +304,18 @@
                 }
               }
             }
+          },
+          "signal_risk": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "account_risk": {
+            "type": [
+              "object",
+              "null"
+            ]
           }
         }
       }

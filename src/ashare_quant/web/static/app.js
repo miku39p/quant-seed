@@ -12,6 +12,26 @@ const labels = {success:'已完成',running:'运行中',incomplete:'未完成',q
 const pill = s => `<span class="pill ${esc(s)}">${labels[s] || '未知状态'}</span>`;
 const fmt = t => new Date(t).toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false});
 const created = id => fmt(id.replace(/^backtest-(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)\d+Z$/,'$1-$2-$3T$4:$5:$6Z'));
+// Month helpers shared by the signal-record calendar and the paper-account operation log.
+function shiftMonth(ym, delta){
+  const [y, m] = ym.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1 + delta, 1)).toISOString().slice(0, 7);
+}
+const monthLabel = ym => `${ym.slice(0, 4)} 年 ${Number(ym.slice(5))} 月`;
+// Monday-first month grid. marks maps each marked day (YYYY-MM-DD) to its data;
+// cell(dayOfMonth, day, data, isSelected) returns the markup for a marked day.
+function monthCalendarCells(month, marks, selectedDay, cell){
+  const [y, m] = month.split('-').map(Number);
+  const lead = (new Date(Date.UTC(y, m - 1, 1)).getUTCDay() + 6) % 7;
+  const count = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  let cells = ['一','二','三','四','五','六','日'].map(w => `<span class="log-week">${w}</span>`).join('');
+  cells += '<span></span>'.repeat(lead);
+  for (let d = 1; d <= count; d++) {
+    const day = `${month}-${String(d).padStart(2, '0')}`;
+    cells += marks.has(day) ? cell(d, day, marks.get(day), day === selectedDay) : `<span class="log-day">${d}</span>`;
+  }
+  return cells;
+}
 const selected=new Set();
 let opts, runs=[], jobs=[], dispose, route='', version=0, active=false;
 function accounts(r){
@@ -43,7 +63,7 @@ async function api(url,body,token){
 }
 function jobList(all){
   const data=all?jobs:jobs.filter(j=>['running','queued','cancelling'].includes(j.status));
-  if(!data.length)return all?'<section class="empty">还没有网页任务，点击「新建回测」开始。</section>':'';
+  if(!data.length)return all?'<section class="empty">还没有网页任务，前往「<a href="#new">新建回测</a>」开始。</section>':'';
   return `<section><div class="row"><h2>${all?'最近任务':'正在执行与排队'}</h2>${all?'':'<a href="#jobs">任务队列 →</a>'}</div>`+
     data.map(j=>{
       const r=runs.find(r=>r.id===j.run_id);
@@ -286,14 +306,26 @@ function historyPage(id){
     if(id==='multi'||id==='normal')filter.multi=id==='multi';
     else if(filter.multi===null)filter.multi=runs.length>0&&runs.every(isMulti);
   }
-  page.innerHTML=`<h1>回测记录</h1>
-    ${single?'<a href="#history">查看全部回测 →</a>':`<div id="historyTabs" role="group" aria-label="回测类型">
-      <button id="normalRuns" aria-controls="list">普通回测</button>
-      <button id="multiRuns" aria-controls="list">多区间回测</button>
-    </div>`}
-    <div class="tools filters"><input class="search" type="search" id="search" placeholder="搜索名称、备注、方案、基准或日期" aria-label="筛选回测">
-    <label class="check"><input type="checkbox" id="favorites">只看收藏</label>
-    <button class="subtle" id="reindex" title="重新读取本地回测记录">刷新记录</button></div>
+  page.innerHTML=`<section class="hero">
+      <div class="row">
+        <div>
+          <h1>回测管理</h1>
+          <p>管理普通回测与多区间回测，支持筛选、收藏、参数复用及多方案收益对比。</p>
+        </div>
+        <a class="btn primary" href="#new">＋ 新建回测</a>
+      </div>
+    </section>
+    <section class="manage-bar">
+      <div class="row risk-header">
+        ${single?'<a href="#history">← 查看全部回测</a>':`<div id="historyTabs" class="risk-tabs" role="tablist" aria-label="回测类型">
+          <button type="button" role="tab" id="normalRuns" aria-controls="list">普通回测 <span class="risk-count" id="normalCount">0</span></button>
+          <button type="button" role="tab" id="multiRuns" aria-controls="list">多区间回测 <span class="risk-count" id="multiCount">0</span></button>
+        </div>`}
+        <div class="tools"><input class="search" type="search" id="search" placeholder="搜索名称、备注、方案、基准或日期" aria-label="筛选回测">
+          <label class="check"><input type="checkbox" id="favorites">只看收藏</label>
+          <button class="subtle" id="reindex" title="重新读取本地回测记录">刷新记录</button></div>
+      </div>
+    </section>
     <div id="list"></div>`;
   const search=$('search'), favorites=$('favorites');
   search.value=filter.query;
@@ -307,8 +339,14 @@ function historyPage(id){
       $('list').innerHTML=historyCards(matched);
       return;
     }
-    const list=matched.filter(r=>isMulti(r)===filter.multi);
+    const normalList=matched.filter(r=>!isMulti(r));
+    const multiList=matched.filter(r=>isMulti(r));
+    $('normalCount').textContent=String(normalList.length);
+    $('multiCount').textContent=String(multiList.length);
+    const list=filter.multi?multiList:normalList;
+    $('normalRuns').setAttribute('aria-selected',String(!filter.multi));
     $('normalRuns').setAttribute('aria-pressed',String(!filter.multi));
+    $('multiRuns').setAttribute('aria-selected',String(filter.multi));
     $('multiRuns').setAttribute('aria-pressed',String(filter.multi));
     const empty=q||filter.favorite?'没有匹配的回测':filter.multi?'暂无多区间回测':'暂无普通回测';
     $('list').innerHTML=list.length?historyCards(list):`<div class="empty">${empty}</div>`;
@@ -544,8 +582,9 @@ function comparisonResults(list,picker=''){
     ...Object.entries(costNames).map(([k,v])=>[v,k])];
   const different=fields.filter(([,k])=>new Set(list.map(c=>c.run.options[k])).size>1);
   const parameters=list.map(c=>{
-    const {portfolio,strategies}=c.config;
-    const data={'股票池':opts.universes[portfolio.universe],'目标仓位':portfolio.exposure*100+'%','调仓间隔':portfolio.interval};
+    const {portfolio,strategies,signal_risk,account_risk}=c.config;
+    const data={'股票池':opts.universes[portfolio.universe],'目标仓位':portfolio.exposure*100+'%','调仓间隔':portfolio.interval,
+      '信号风控':riskSummaryText(signal_risk),'账户风控':riskSummaryText(account_risk)};
     strategies.forEach((item,i)=>{
       const label=`策略 ${i+1} · `;
       data[label+'类型']=opts.models[item.name]?.title||item.name;
@@ -668,11 +707,15 @@ async function refreshModels(){
 }
 function portfolio(k,c){
   const p=c.portfolio;
-  return `<section class="case"><div class="row"><h2>账户方案</h2>${button('deleteCase','移除方案')}</div>
+  const sigSnap=c.signal_risk?esc(JSON.stringify(c.signal_risk)):'';
+  const accSnap=c.account_risk?esc(JSON.stringify(c.account_risk)):'';
+  return `<section class="case" data-signal-risk="${sigSnap}" data-account-risk="${accSnap}"><div class="row"><h2>账户方案</h2>${button('deleteCase','移除方案')}</div>
     <div class="fields">${input('key','方案名',k,'type="text" maxlength="64" pattern="[a-z][a-z0-9_]*"')}
     <label>股票池<select name="universe">${choices(opts.universes,p.universe)}</select></label>
     ${input('interval','调仓间隔（交易日）',p.interval)}
-    ${input('exposure','仓位（0 至 1）',p.exposure,ratio)}</div>
+    ${input('exposure','仓位（0 至 1）',p.exposure,ratio)}
+    <label>信号风控<select name="signal_risk">${riskSelectHtml('signal',c.signal_risk,opts.risk_presets)}</select></label>
+    <label>账户风控<select name="account_risk">${riskSelectHtml('account',c.account_risk,opts.risk_presets)}</select></label></div>
     <div class="signals">${c.strategies.map(signal).join('')}</div>
     <div class="row">${button('addSignal','＋ 添加策略')}<small class="sum"></small></div></section>`;
 }
@@ -795,7 +838,7 @@ function buildForm(r){
   const o=r?.options??{};
   const yearStart=opts.last.slice(0,4)+'-01-01';
   const periods=o.periods??[{start:o.start??(opts.first>yearStart?opts.first:yearStart),end:o.end??opts.last}];
-  page.innerHTML=`<h1>新建回测</h1><p>行情快照 ${esc(opts.snapshot)} · ${esc(opts.first)} 至 ${esc(opts.last)}</p>
+  page.innerHTML=`<a class="back" href="#history">← 返回回测管理</a><h1>新建回测</h1><p>行情快照 ${esc(opts.snapshot)} · ${esc(opts.first)} 至 ${esc(opts.last)}</p>
     <p class="error" id="modelWarnings">${esc(opts.warnings?.join(' '))}</p>
     <form id="form" novalidate><section class="runSettings"><h2>回测设置</h2>
     <label class="nameField">回测名称 <small>留空自动命名</small>
@@ -938,7 +981,14 @@ async function postForm(event){
         const params=readParams(s);
         return {name:val('model'),weight:+val('weight'),count:+val('count'),params};
       });
-      config.cases[key]={portfolio,strategies};
+      const caseObj={portfolio,strategies};
+      const sigVal=value('signal_risk');
+      if(sigVal==='__snapshot__' && el.dataset.signalRisk) caseObj.signal_risk=JSON.parse(el.dataset.signalRisk);
+      else if(sigVal) caseObj.signal_risk={preset_id:Number(sigVal)};
+      const accVal=value('account_risk');
+      if(accVal==='__snapshot__' && el.dataset.accountRisk) caseObj.account_risk=JSON.parse(el.dataset.accountRisk);
+      else if(accVal) caseObj.account_risk={preset_id:Number(accVal)};
+      config.cases[key]=caseObj;
     }
     const trading=Object.fromEntries(Object.keys(costNames).map(k=>[k,Number(fd.get(k))]));
     const batch=$('batchOn').checked?readBatch():null;
@@ -1028,9 +1078,10 @@ function showCalendar(dates,account,index,selectDay,tip='带点的日期有委�
     for(let n=1;n<=count;n++){
       const date=y+'-'+pad(m+1)+'-'+pad(n), i=lookup.get(date);
       if(i===undefined){html+='<button disabled>'+n+'</button>';continue;}
-      const details=date+'，持仓 '+account[i].positions+' 只，委托 '+account[i].orders+' 笔';
-      html+=`<button data-day="${i}" aria-pressed="${i===index}" aria-label="${details}" title="${details}"
-          class="${account[i].orders?'hasOrders':''}">${n}</button>`;
+      const item=account[i];
+      const details=item.detail ?? (date+'，持仓 '+item.positions+' 只，委托 '+item.orders+' 笔');
+      html+=`<button data-day="${i}" aria-pressed="${i===index}" aria-label="${esc(details)}" title="${esc(details)}"
+          class="${item.orders||item.highlight?'hasOrders':''}">${n}</button>`;
     }
     dialog.querySelector('.monthDays').innerHTML=html;
   }
@@ -1176,7 +1227,11 @@ function analysisTabs(c){
 async function detail(c){
   const current=version;
   const shareNote='委托股数按板块规则取整，成交和持仓均为整数股。费用四舍五入到分。';
-  page.innerHTML=hero(c)+chart(periodPicker(c))+`<div id="accountTabs" role="group" aria-label="账户分析">
+  const hasRisk=Boolean(c.config.signal_risk||c.config.account_risk||c.metrics.risk_events_count);
+  page.innerHTML=hero(c)+chart(periodPicker(c))+`${hasRisk?`<section id="caseRiskSection">
+    <h2>风控设置与触发记录</h2>
+    <p><strong>信号风控：</strong>${esc(riskSummaryText(c.config.signal_risk))} · <strong>账户风控：</strong>${esc(riskSummaryText(c.config.account_risk))}</p>
+    <div id="caseRiskEvents"><p>正在读取…</p></div></section>`:''}<div id="accountTabs" role="group" aria-label="账户分析">
     <button data-view="daily" aria-pressed="true">每日账户</button>
     <button data-view="analysis" aria-pressed="false">个股盈亏</button>
     ${c.config.strategies.length>1?'<button data-view="attribution" aria-pressed="false">策略贡献</button>':''}</div>
@@ -1270,6 +1325,26 @@ async function detail(c){
     load('positions');
     load('orders');
   }
+  if(hasRisk){
+    api(`runs/${c.id}/risk_events`).then(ev=>{
+      if(current!==version||!$('caseRiskEvents'))return;
+      const parts=[];
+      const maHits=(ev.signal_risk_events||[]).filter(x=>x.benchmark_ma?.triggered);
+      if(ev.signal_risk_events?.length && maHits.length){
+        parts.push(`<p class="risk-banner"><strong>基准均线择时：</strong>在 ${maHits.length}/${ev.signal_risk_events.length} 个信号日触发降仓。</p>`);
+      }
+      const accEv=ev.account_risk_events||[];
+      if(accEv.length){
+        parts.push(`<h3 class="title">账户风控触发记录（共 ${accEv.length} 次）</h3>`+table(
+          ['触发日期','规则','标的','动作','说明'],
+          accEv.slice(-50).reverse().map(x=>[esc(x.date),esc(x.rule_label||x.rule),esc(x.instrument||'组合'),esc(x.action),esc(x.detail)])
+        ));
+      }else if(c.config.account_risk){
+        parts.push('<p>本区间内未触发账户风控规则。</p>');
+      }
+      $('caseRiskEvents').innerHTML=parts.join('')||'<p>已按快照规则执行。</p>';
+    }).catch(()=>{ if($('caseRiskEvents')) $('caseRiskEvents').innerHTML=''; });
+  }
   $('date').onclick=()=>showCalendar(dates,account,Math.max(0,index),selectDay);
   $('prevDay').onclick=()=>selectDay(index-1);
   $('nextDay').onclick=()=>selectDay(index+1);
@@ -1285,7 +1360,7 @@ async function navigate(){
   const [name,id,key,group]=location.hash.slice(1).split('/');
   route=name||'home';
   $('pickBar').hidden=true;
-  const tab=['compare','run','periods','batch','case'].includes(route)?'history':route;
+  const tab=['compare','run','periods','batch','case','new','retry','split'].includes(route)?'history':route;
   for(const link of document.querySelectorAll('#homeLink, #primaryNav a')){
     const isCurrent=link.hash==='#'+tab;
     if(isCurrent)link.setAttribute('aria-current',route===tab?'page':'location');
@@ -1304,6 +1379,7 @@ async function navigate(){
     },5000);
     dispose=()=>clearInterval(timer);
   }
+  if(route==='risk')return riskPage(current);
   if(route==='factor')return factorPage(current);
   if(route==='paper')return paperPage(current,id,key);
   if(route==='signals')return signalsPage(current,id,key);
@@ -1353,7 +1429,15 @@ async function navigate(){
   if(route==='case'&&find(id+'/'+key))return detail(find(id+'/'+key));
   if(route==='compare')return compare();
   if(route==='jobs'){
-    page.innerHTML='<h1>任务队列</h1><p>最多同时运行一个回测。页面关闭后，服务器继续执行。</p><div id="queue"></div>';
+    page.innerHTML=`<section class="hero">
+      <div class="row">
+        <div>
+          <h1>任务队列</h1>
+          <p>最多同时运行一个回测。页面关闭后，服务器继续执行。</p>
+        </div>
+      </div>
+    </section>
+    <div id="queue"></div>`;
     return poll(true);
   }
   if(route==='history'||route==='run')return historyPage(id);
@@ -1366,7 +1450,7 @@ async function navigate(){
   const c=list.find(item=>item.id===remembered)||
     list.sort((a,b)=>(b.metrics.actual_end||'').localeCompare(a.metrics.actual_end||''))[0];
   page.innerHTML=`<div id="queue">${jobList(false)}</div>`+
-    (c?hero(c)+chart(periodPicker(c)):runs[0]?.batch?'':'<section class="empty"><h2>开始第一次回测</h2><p>设置策略和时间区间，即可生成一份报告。</p></section>')+
+    (c?hero(c)+chart(periodPicker(c)):runs[0]?.batch?'':'<section class="empty"><h2>开始第一次回测</h2><p>设置策略和时间区间，即可生成一份报告。</p><p><a class="btn primary" href="#new">＋ 新建回测</a></p></section>')+
     `<div class="row title"><h2>最近回测</h2><a href="#history">全部 →</a></div>`+
     historyCards(runs.slice(0,2));
   if(c)return homeChart(c,list);

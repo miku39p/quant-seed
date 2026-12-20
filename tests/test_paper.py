@@ -80,7 +80,7 @@ class PaperTests(unittest.TestCase):
         self.assertEqual(paper.overview(self.root)["accounts"], [])
         with closing(sqlite3.connect(paper.DATABASE)) as db:
             tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 2)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], paper.SCHEMA_VERSION)
         self.assertNotIn("plans", tables)
         self.assertIn("bindings", tables)
 
@@ -272,7 +272,7 @@ class PaperTests(unittest.TestCase):
         with jobs.engine_lock(), self.assertRaises(jobs.Busy):
             desk.tick(lambda: self.root, policy)
         self.assertEqual(paper.session(key)["day"], FIRST)
-        desk.tick(lambda: self.root, policy)
+        self.assertEqual(desk.tick(lambda: self.root, policy), "advanced")
         self.assertEqual(paper.session(key)["day"], NEXT)
         self.assertFalse(paper.history(key)["curve"][-1]["replay"])
         paper.toggle(key, False)
@@ -556,6 +556,169 @@ class PaperTests(unittest.TestCase):
         self.assertEqual([a["id"] for a in request()["accounts"]], [1])
         post("delete", 400, key=second)
         self.assertIn(track, [t["id"] for t in request()["tracks"]])
+
+    def test_paper_and_signal_track_share_archived_signals(self):
+        track = self.track(start=FIRST, interval=2)
+        # Seed the initial event just like creating via the signal track page.
+        first_res = signal_tracks._generate(self.root, signal_tracks.bound_track(track)["spec"], "case1", FIRST)
+        with signal_tracks.database() as db:
+            signal_tracks._save(db, track, first_res)
+
+        key = self.create(track=track, start=FIRST)
+        # Advancing paper to the next rebalance day computes 2025-01-10 and shares it back to signal-tracks.db.
+        paper.advance(self.root, key, to_rebalance=True)
+        paper.advance(self.root, key, to_rebalance=True)
+        self.assertEqual(paper.session(key)["day"], "2025-01-13")
+        detail = signal_tracks.detail(self.root, track)
+        self.assertEqual([row["day"] for row in detail["history"]], ["2025-01-10", FIRST])
+        self.assertEqual((detail["track"]["next_date"], detail["track"]["pending_count"]), ("2025-01-14", 1))
+
+        # Generating 2025-01-14 from the signal track page is reused directly by paper without recomputing.
+        adv = signal_tracks.advance(self.root, track, single=True)
+        self.assertEqual((adv["generated"], adv["remaining"], adv["latest_event"]["day"]), (1, 0, "2025-01-14"))
+        with patch.object(signal_tracks, "_generate", side_effect=AssertionError("should reuse stored signal")):
+            paper.advance(self.root, key, until="2025-01-15")
+        self.assertEqual(paper.session(key, "2025-01-14")["signal"]["signal_date"], "2025-01-14")
+
+        # If a paper account skips ahead and archives a later signal day, the earlier missing day remains due.
+        track2 = self.track(start=FIRST, interval=2, name="跳日")
+        with signal_tracks.database() as db:
+            signal_tracks._save(db, track2, first_res)
+        key2 = self.create(track=track2, start="2025-01-13", name="跳日账户")
+        paper.advance(self.root, key2, until="2025-01-14")
+        detail2 = signal_tracks.detail(self.root, track2)
+        self.assertEqual([row["day"] for row in detail2["history"]], ["2025-01-14", FIRST])
+        self.assertEqual((detail2["track"]["next_date"], detail2["track"]["pending_count"]), ("2025-01-10", 1))
+
+    def test_account_opened_before_track_start_waits_in_cash_until_track_start(self):
+        # Track starts on 2025-01-10 (index 4), interval=2 -> signal days are 2025-01-10, 2025-01-14.
+        # Opening at 2025-01-06 (index 0) must NOT back-generate a signal on 2025-01-08 (index 2).
+        track = self.track(start="2025-01-10", interval=2, name="晚启动")
+        key = self.create(track=track, start="2025-01-06", name="早开户")
+        self.assertIsNone(paper.session(key)["signal"])
+        a, = paper.overview(self.root)["accounts"]
+        self.assertEqual((a["has_pending"], a["next_signal"], a["next_execution"], a["until_signal"]),
+                         (False, "2025-01-10", "2025-01-13", 4))
+
+        paper.advance(self.root, key, to_rebalance=True, limit=10)
+        self.assertEqual(paper.session(key)["day"], "2025-01-13")
+        for day in ("2025-01-06", "2025-01-07", "2025-01-08", "2025-01-09"):
+            sess = paper.session(key, day)
+            self.assertIsNone(sess["signal"])
+            self.assertEqual(sess["book"]["positions"], {})
+            self.assertEqual(sess["cash"], 100000)
+        self.assertEqual(paper.session(key, "2025-01-10")["signal"]["signal_date"], "2025-01-10")
+        self.assertTrue(paper.session(key, "2025-01-13")["book"]["orders"])
+        self.assertEqual([row["day"] for row in signal_tracks.detail(self.root, track)["history"]], ["2025-01-10"])
+
+    def test_sync_all_catches_up_skips_unchanged_market_and_midnight_schedule(self):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+
+        jobs.initialize()
+        policy = Resources(min_free_disk_mb=0, min_available_memory_mb=0, memory_reserve_mb=0)
+        shanghai = ZoneInfo("Asia/Shanghai")
+        self.assertEqual(desk.next_midnight(datetime(2026, 12, 20, 13, 0, tzinfo=shanghai)),
+                         datetime(2026, 12, 21, 0, 0, tzinfo=shanghai))
+        self.assertEqual(desk.seconds_until_midnight(datetime(2026, 12, 20, 13, 0, tzinfo=shanghai)), 11 * 3600)
+        self.assertEqual(desk.seconds_until_midnight(datetime(2026, 12, 20, 0, 0, tzinfo=shanghai)), 24 * 3600)
+
+        self.assertFalse(paper.has_automatic())
+        old_track = self.track(start=FIRST, interval=2, name="旧轨道")
+        new_track = self.track(start=FIRST, interval=2, name="新轨道")
+        key = self.create(auto=True, track=old_track, start=FIRST)
+        self.assertTrue(paper.has_automatic())
+
+        # Truncate snapshot to 6 trading days (through 2025-01-13) so sync_all catches up to 2025-01-13.
+        cal_path = self.root / "calendars/day.txt"
+        full_cal = cal_path.read_text()
+        cal_path.write_text("\n".join(full_cal.split()[:6]) + "\n")
+        files = {f: f.read_bytes() for f in Path("features").glob("*/*.bin")}
+        for f, values in files.items():
+            f.write_bytes(values[:4 + 4 * 6])
+
+        state = {}
+        self.assertEqual(desk.sync_all(lambda: self.root, policy, state=state), "advanced")
+        self.assertEqual(paper.session(key)["day"], "2025-01-13")
+        self.assertEqual([r["day"] for r in signal_tracks.detail(self.root, old_track)["history"]], ["2025-01-10", FIRST])
+        self.assertIsNotNone(state.get("stamp"))
+
+        # Without market file changes, sync_all skips immediately without reading calendars.
+        with patch.object(paper, "calendar", side_effect=AssertionError("should skip when market unchanged")):
+            self.assertEqual(desk.sync_all(lambda: self.root, policy, state=state), "skipped")
+
+        # Switching tracks stops updating old_track and updates new_track once new market days arrive.
+        paper.bind_track(key, new_track)
+        for f, values in files.items():
+            f.write_bytes(values)
+        cal_path.write_text(full_cal)
+        self.assertEqual(desk.sync_all(lambda: self.root, policy, state=state), "advanced")
+        self.assertEqual(paper.session(key)["day"], DAYS[-1])
+        self.assertEqual([r["day"] for r in signal_tracks.detail(self.root, old_track)["history"]], ["2025-01-10", FIRST])
+        self.assertEqual([r["day"] for r in signal_tracks.detail(self.root, new_track)["history"]], ["2025-01-14"])
+
+        # Disabling auto makes has_automatic() False.
+        paper.toggle(key, False)
+        self.assertFalse(paper.has_automatic())
+
+    def test_preview_open_projects_first_signal_and_execution_day(self):
+        track = self.track(start="2025-01-10", interval=3, name="预览轨道")
+        # Append future trading days to test exact calendar projection beyond latest market day.
+        (self.root / "calendars/day_future.txt").write_text(
+            "\n".join(list(DAYS) + ["2025-01-16", "2025-01-17", "2025-01-20"]) + "\n"
+        )
+
+        # 1) Start before track_start -> waits in cash until track_start.
+        early = paper.preview_open(self.root, track, "2025-01-08")
+        self.assertEqual((early["is_trading_day"], early["before_track_start"], early["first_signal"],
+                          early["first_execution"], early["wait_days"], early["beyond_latest"]),
+                         (True, True, "2025-01-10", "2025-01-13", 2, False))
+
+        # 2) Start on a signal day -> same-day close signal.
+        exact = paper.preview_open(self.root, track, "2025-01-10")
+        self.assertEqual((exact["first_signal"], exact["first_execution"], exact["wait_days"],
+                          exact["before_track_start"], exact["signal_estimated"]),
+                         ("2025-01-10", "2025-01-13", 0, False, False))
+
+        # 3) Start on latest day (2025-01-15 = base + 3 -> signal day itself; test 2025-01-14 = base + 2 -> 2025-01-15).
+        mid = paper.preview_open(self.root, track, "2025-01-14")
+        self.assertEqual((mid["first_signal"], mid["first_execution"], mid["wait_days"],
+                          mid["beyond_latest"], mid["execution_estimated"]),
+                         ("2025-01-15", "2025-01-16", 1, False, False))
+
+        # 4) Track with interval=5 starting 2025-01-10: on latest day 2025-01-15 (base+3), next signal is base+5 = 2025-01-17 (> latest, in day_future).
+        track5 = self.track(start="2025-01-10", interval=5, name="五日轨道")
+        future_exact = paper.preview_open(self.root, track5, "2025-01-15")
+        self.assertEqual((future_exact["first_signal"], future_exact["signal_estimated"],
+                          future_exact["first_execution"], future_exact["execution_estimated"],
+                          future_exact["wait_days"], future_exact["beyond_latest"]),
+                         ("2025-01-17", False, "2025-01-20", False, 2, True))
+
+        # 5) Track with interval=10 starting 2025-01-10: on latest day 2025-01-15 (base+3), next signal is base+10 -> projected past day_future via weekdays.
+        track10 = self.track(start="2025-01-10", interval=10, name="十日轨道")
+        projected = paper.preview_open(self.root, track10, "2025-01-15")
+        self.assertEqual((projected["first_signal"], projected["signal_estimated"],
+                          projected["first_execution"], projected["execution_estimated"],
+                          projected["wait_days"], projected["beyond_latest"]),
+                         ("2025-01-24", True, "2025-01-27", True, 7, True))
+
+        # 6) Weekend / non-trading day returns warning.
+        weekend = paper.preview_open(self.root, track, "2025-01-11")
+        self.assertFalse(weekend["is_trading_day"])
+        self.assertIsNone(weekend["first_signal"])
+        self.assertIn("不是交易日", weekend["warning"])
+
+        # 7) HTTP /api/paper/preview and opening without benchmark (uses default benchmark).
+        app = create_app(parse_args(["serve", "--data", str(self.root)]))
+        status, raw = asyncio.run(http(app, f"/api/paper/preview?track_id={track5}&start=2025-01-15"))
+        self.assertEqual(status, 200, raw)
+        self.assertEqual(json.loads(raw)["first_signal"], "2025-01-17")
+        status, raw = asyncio.run(http(app, "/api/paper/preview?track_id=bad&start=2025-01-15"))
+        self.assertEqual(status, 400, raw)
+        status, raw = asyncio.run(http(app, "/api/paper", dict(
+            action="open", name="无基准开户", track_id=track5, start="2025-01-15", cash=50000, auto=False)))
+        self.assertEqual(status, 200, raw)
+        self.assertEqual(paper.overview(self.root)["accounts"][0]["benchmark"], paper.DEFAULT_BENCHMARK)
 
 
 if __name__ == "__main__":

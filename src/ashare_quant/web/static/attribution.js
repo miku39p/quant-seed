@@ -4,11 +4,12 @@ function signalName(s,i){
   return (i+1)+' · '+(opts.models[s.name]?.title||s.name);
 }
 
-// Run each signal at full account scale, using the same stock pool and costs.
+// Run each signal at full account scale, using the same stock pool, risk controls, and costs.
 function independentCases(c){
-  const {portfolio,strategies}=c.config;
+  const {portfolio,strategies,signal_risk,account_risk}=c.config;
+  const risk={...(signal_risk?{signal_risk}:{}),...(account_risk?{account_risk}:{})};
   return [{key:'combined',config:c.config},...strategies.map((s,i)=>({
-    key:'solo_'+(i+1),config:{portfolio,strategies:[{...s,weight:1}]}
+    key:'solo_'+(i+1),config:{portfolio,strategies:[{...s,weight:1}],...risk}
   }))];
 }
 
@@ -35,7 +36,9 @@ function independentForm(c,number){
 
 function independentResults(c,expected){
   const same=(a,b)=>Object.keys(a).length===Object.keys(b).length&&Object.keys(a).every(k=>a[k]===b[k]);
-  const match=(a,b)=>same(a.portfolio,b.portfolio)&&a.strategies.length===b.strategies.length&&
+  const sameRisk=(a,b)=>canonicalRiskJson(a?.config??null)===canonicalRiskJson(b?.config??null);
+  const match=(a,b)=>same(a.portfolio,b.portfolio)&&sameRisk(a.signal_risk,b.signal_risk)&&sameRisk(a.account_risk,b.account_risk)&&
+    a.strategies.length===b.strategies.length&&
     a.strategies.every((s,i)=>{
       const t=b.strategies[i];
       return s.name===t.name&&s.weight===t.weight&&s.count===t.count&&same(s.params,t.params);

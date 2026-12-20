@@ -15,6 +15,7 @@
 <script defer src="/static/factor.js"></script>
 <script defer src="/static/signals.js"></script>
 <script defer src="/static/paper.js"></script>
+<script defer src="/static/risk.js"></script>
 <script defer src="/static/app.js"></script>
 </head>
 <body>
@@ -27,8 +28,9 @@
     <details>
       <summary>研究</summary>
       <div class="navLinks">
-        <a href="#factor">因子研究</a>
-        <a href="#history">回测记录</a>
+        <a href="#factor">因子管理</a>
+        <a href="#history">回测管理</a>
+        <a href="#risk">风控管理</a>
       </div>
     </details>
     <details>
@@ -46,7 +48,6 @@
       </div>
     </details>
   </nav>
-  <a class="btn primary" href="#new">＋ 新建回测</a>
 </div></header>
 <div id="notice" role="alert" hidden></div>
 <main class="wrap" id="page" aria-live="polite">正在加载工作台…</main>
@@ -64,6 +65,7 @@
   <div class="row list"><button type="button" id="cancelFactorEdit">取消</button><button class="primary" type="submit" id="saveFactorEdit">保存</button></div>
 </form></dialog>
 <dialog id="caseOptions" aria-labelledby="optionTitle"></dialog>
+<dialog id="riskDialog" aria-labelledby="riskDialogTitle"></dialog>
 <dialog id="editor"><form method="dialog">
   <h2>回测信息</h2>
   <label>回测名称<input id="name" maxlength="80" placeholder="例如，沪深 300 动量周期对比"></label>
