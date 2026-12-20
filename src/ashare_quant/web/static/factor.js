@@ -734,17 +734,17 @@ function renderFactorLabList(cat, query = '', favoriteOnly = false) {
   const box = $('factorLab');
   if (!box) return [];
   labState.catalog = cat;
-  const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const words = managementWords(query);
   const saved = (cat.factors || []).filter(item => (!favoriteOnly || item.favorite) && words.every(word =>
     [item.title, item.key, item.formula, item.description, labParamText(item.parameters)].join(' ').toLowerCase().includes(word)));
   if (saved.length) {
     box.innerHTML = `<div class="deck">${saved.map(item => labFactorCard(cat, item)).join('')}</div>`;
   } else {
     const filtered = words.length > 0 || favoriteOnly;
-    box.innerHTML = `<section class="empty">
-      <p>${filtered ? '没有匹配的自定义因子。' : '还没有自定义因子。'}</p>
-      ${filtered ? '' : '<p><a class="btn primary" href="#factor/lab/new">＋ 开始拼接第一个因子</a></p>'}
-    </section>`;
+    box.innerHTML = managementEmpty(
+      filtered ? '没有匹配的自定义因子。' : '还没有自定义因子。',
+      filtered ? '' : '<a class="btn primary" href="#factor/lab/new">＋ 开始拼接第一个因子</a>',
+    );
   }
   return saved;
 }
@@ -978,7 +978,7 @@ async function renderFactorManagePage(current, tabParam) {
   function render() {
     factorFilter.query = search.value;
     factorFilter.favorite = favorites.checked;
-    const q = factorFilter.query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const q = managementWords(factorFilter.query);
     const matched = records.filter(a => (!factorFilter.favorite || a.favorite)
       && q.every(word => [a.name, a.note, a.universe_title, a.universe, a.actual_start, a.actual_end,
         archiveTime(a.created), archiveFactors(a), a.factors.map(f => f.key).join(' '),
@@ -1020,10 +1020,10 @@ async function renderFactorManagePage(current, tabParam) {
       } else {
         const filtered = factorFilter.favorite || q.length > 0;
         const kindLabel = factorFilter.tab === 'corr' ? '多因子相关性' : '单因子检验';
-        listWrap.innerHTML = `<section class="empty">
-          <p>${filtered ? '没有匹配的检验记录。' : `还没有${kindLabel}记录。`}</p>
-          ${filtered ? '' : `<p><a class="btn primary" href="#factor/new/${factorFilter.tab === 'corr' ? 'corr' : 'single'}">＋ 开始第一次${kindLabel}</a></p>`}
-        </section>`;
+        listWrap.innerHTML = managementEmpty(
+          filtered ? '没有匹配的检验记录。' : `还没有${kindLabel}记录。`,
+          filtered ? '' : `<a class="btn primary" href="#factor/new/${factorFilter.tab === 'corr' ? 'corr' : 'single'}">＋ 开始第一次${kindLabel}</a>`,
+        );
       }
     }
     updateBar();
@@ -1045,8 +1045,7 @@ async function renderFactorManagePage(current, tabParam) {
   search.oninput = render;
   favorites.onchange = render;
 
-  listWrap.onclick = async e => {
-    const t = e.target;
+  managementDelegate(listWrap, async (e, t) => {
     const link = t.closest('a[href^="#factor/archive/"]');
     if (link) {
       try { sessionStorage.removeItem('quant.factor.archiveBack.' + link.getAttribute('href').split('/')[2]); } catch {}
@@ -1099,10 +1098,8 @@ async function renderFactorManagePage(current, tabParam) {
       const a = records.find(r => r.id === id);
       if (a) confirmArchiveDelete(a, () => reload().catch(err => notice(err.message)));
     }
-  };
-  labBox.onclick = async e => {
-    const t = e.target.closest('button, a');
-    if (!t) return;
+  });
+  managementDelegate(labBox, async (e, t) => {
     if (t.dataset.labEdit) {
       location.hash = '#factor/lab/' + t.dataset.labEdit;
       return;
@@ -1131,7 +1128,7 @@ async function renderFactorManagePage(current, tabParam) {
         render();
       });
     }
-  };
+  });
   render();
 }
 

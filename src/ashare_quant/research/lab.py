@@ -5,8 +5,7 @@ from __future__ import annotations
 import json
 import math
 import re
-import sqlite3
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -14,6 +13,8 @@ import numpy as np
 from jsonschema import Draft202012Validator
 
 from ..strategies._expressions import validate_expressions
+from ..storage import insert_row, sqlite_database, update_row
+from .params import coerce_number, resolve_parameters
 
 DATABASE = Path("state/custom-factors.db")
 SCHEMA_VERSION = 2
@@ -213,9 +214,7 @@ SCHEMA = """
 
 @contextmanager
 def database():
-    DATABASE.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with closing(sqlite3.connect(DATABASE)) as db, db:
-        db.row_factory = sqlite3.Row
+    with sqlite_database(DATABASE) as db:
         version = db.execute("PRAGMA user_version").fetchone()[0]
         if version < SCHEMA_VERSION:
             tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
@@ -322,31 +321,11 @@ def _clean_parameters(raw):
 
 
 def _as_number(value, label, kind):
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
-        raise ValueError(f"{label}必须为有限数值")
-    if kind == "integer":
-        if isinstance(value, float) and not value.is_integer():
-            raise ValueError(f"{label}必须为整数")
-        return int(value)
-    return float(value)
+    return coerce_number(value, label, kind)
 
 
 def _resolve_params(schema, raw):
-    if raw is None:
-        raw = {}
-    if not isinstance(raw, dict):
-        raise ValueError("因子参数必须是对象")
-    unknown = set(raw) - set(schema)
-    if unknown:
-        raise ValueError(f"未知参数：{', '.join(sorted(unknown))}")
-    resolved = {}
-    for key, field in schema.items():
-        value = raw[key] if key in raw else field["default"]
-        value = _as_number(value, f"参数 {key}", field["type"])
-        if not Draft202012Validator(field).is_valid(value):
-            raise ValueError(f"参数 {key} 超出允许范围")
-        resolved[key] = value
-    return resolved
+    return resolve_parameters(schema, raw)
 
 
 def _fmt_number(value):
@@ -588,13 +567,11 @@ def create_factor(body):
         count = db.execute("SELECT COUNT(*) FROM factors").fetchone()[0]
         if count >= MAX_FACTORS:
             raise ValueError(f"最多保存 {MAX_FACTORS} 个自定义因子")
-        cursor = db.execute(
-            "INSERT INTO factors(key, title, description, direction, spec, created, updated) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            ("pending", spec["title"], spec["description"], spec["direction"], _json(stored), now, now),
-        )
-        factor_id = cursor.lastrowid
-        key = f"custom_{factor_id}"
-        db.execute("UPDATE factors SET key = ? WHERE id = ?", (key, factor_id))
+        factor_id = insert_row(db, "factors", dict(
+            key="pending", title=spec["title"], description=spec["description"],
+            direction=spec["direction"], spec=_json(stored), created=now, updated=now,
+        ))
+        update_row(db, "factors", {"key": f"custom_{factor_id}"}, "id=?", (factor_id,))
     return get_factor(factor_id) | {"compiled": compiled["expression"]}
 
 

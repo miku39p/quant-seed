@@ -30,6 +30,23 @@ MAX_CASES = 6
 MAX_STRATEGIES = 8
 
 
+async def request_json(request, *, allow_empty=False):
+    """Read and decode a bounded JSON request body consistently across write routes."""
+    raw = bytearray()
+    async for chunk in request.stream():
+        if len(raw) + len(chunk) > MAX_BODY:
+            return JSONResponse({"error": "请求超过 64 KiB"}, 413)
+        raw.extend(chunk)
+    if not raw:
+        if allow_empty:
+            return {}
+        raise ValueError("请求体不能为空")
+    try:
+        return json.loads(raw, object_pairs_hook=_unique)
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError("请求 JSON 无效") from exc
+
+
 def inputs(data):
     calendar = data / "calendars/day.txt"
     days = calendar.read_text().split() if calendar.is_file() else []
@@ -148,12 +165,9 @@ def create_app(args):
         return JSONResponse(factor_archive.compare(request.query_params.get("ids", "")))
 
     async def factor_archive_write(request):
-        raw = bytearray()
-        async for chunk in request.stream():
-            if len(raw) + len(chunk) > MAX_BODY:
-                return JSONResponse({"error": "请求超过 64 KiB"}, 413)
-            raw.extend(chunk)
-        body = json.loads(raw or b"{}", object_pairs_hook=_unique)
+        body = await request_json(request, allow_empty=True)
+        if isinstance(body, JSONResponse):
+            return body
         params = request.path_params
         if "archive_id" in params:
             if request.method == "DELETE":
@@ -247,15 +261,9 @@ def create_app(args):
             return jobs.submit(payload, policy.max_queued_jobs, token)
 
     async def submit(request):
-        raw = bytearray()
-        async for chunk in request.stream():
-            if len(raw) + len(chunk) > MAX_BODY:
-                return JSONResponse({"error": "请求超过 64 KiB"}, 413)
-            raw.extend(chunk)
-        if request.method == "DELETE" and not raw:
-            body = {}
-        else:
-            body = json.loads(raw, object_pairs_hook=_unique)
+        body = await request_json(request, allow_empty=request.method == "DELETE")
+        if isinstance(body, JSONResponse):
+            return body
         if request.url.path == "/api/market":
             if isinstance(body, dict) and body.get("action") == "schedule":
                 return JSONResponse(await run_in_threadpool(manager.set_schedule, body, args.data))
@@ -349,7 +357,7 @@ def create_app(args):
         name = request.path_params.get("name", "index.html")
         if name == "report.js":
             return FileResponse(STATIC.parents[1] / name)
-        if name not in ("index.html", "app.js", "benchmark.js", "batch.js", "market.js", "quality.js", "attribution.js", "factor.js", "signals.js", "paper.js", "risk.js", "style.css"):
+        if name not in ("index.html", "app.js", "benchmark.js", "batch.js", "market.js", "quality.js", "attribution.js", "management.js", "factor.js", "signals.js", "paper.js", "risk.js", "style.css"):
             raise FileNotFoundError
         return FileResponse(STATIC / name)
 

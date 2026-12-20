@@ -3,7 +3,7 @@
 import json
 import math
 import sqlite3
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from math import fsum
 from pathlib import Path
@@ -12,6 +12,7 @@ import numpy as np
 import pandas as pd
 
 from .config import BENCHMARKS, DEFAULT_BENCHMARK, benchmark_code
+from .storage import insert_row, sqlite_database, update_row
 
 DATABASE = Path("state/risk.db")
 SCHEMA_VERSION = 1
@@ -36,10 +37,7 @@ SCHEMA = """
 
 @contextmanager
 def database():
-    DATABASE.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with closing(sqlite3.connect(DATABASE)) as db, db:
-        db.row_factory = sqlite3.Row
-        db.execute("PRAGMA foreign_keys=ON")
+    with sqlite_database(DATABASE, foreign_keys=True) as db:
         if db.execute("PRAGMA user_version").fetchone()[0] < SCHEMA_VERSION:
             db.execute("PRAGMA foreign_keys=OFF")
             db.executescript("DROP TABLE IF EXISTS presets;")
@@ -354,10 +352,10 @@ def create_preset(*, name, kind, config, description=""):
     now = _now()
     with database() as db:
         try:
-            key = db.execute(
-                "INSERT INTO presets(name,kind,description,config,created,updated) VALUES (?,?,?,?,?,?)",
-                (clean_name, kind, clean_desc, _json(clean_cfg), now, now),
-            ).lastrowid
+            key = insert_row(db, "presets", dict(
+                name=clean_name, kind=kind, description=clean_desc,
+                config=_json(clean_cfg), created=now, updated=now,
+            ))
         except sqlite3.IntegrityError as exc:
             raise ValueError(f"风控名称「{clean_name}」已存在") from exc
         row = db.execute("SELECT * FROM presets WHERE id=?", (key,)).fetchone()
@@ -376,10 +374,9 @@ def update_preset(preset_id, *, name=None, config=None, description=None):
         new_cfg = json.loads(row["config"]) if config is None else validate_config(row["kind"], config, require_any=True)
         now = _now()
         try:
-            db.execute(
-                "UPDATE presets SET name=?,description=?,config=?,updated=? WHERE id=?",
-                (new_name, new_desc, _json(new_cfg), now, preset_id),
-            )
+            update_row(db, "presets", dict(
+                name=new_name, description=new_desc, config=_json(new_cfg), updated=now,
+            ), "id=?", (preset_id,))
         except sqlite3.IntegrityError as exc:
             raise ValueError(f"风控名称「{new_name}」已存在") from exc
         updated = db.execute("SELECT * FROM presets WHERE id=?", (preset_id,)).fetchone()

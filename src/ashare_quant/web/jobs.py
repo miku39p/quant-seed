@@ -10,7 +10,7 @@ import subprocess
 import sys
 import threading
 import time
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
@@ -18,6 +18,7 @@ from uuid import uuid4
 from ..periods import case_status
 from .resources import Resources, available_mb, free_disk_mb, worker_memory
 from ..cli import parse_args, run_experiment, write_json
+from ..storage import sqlite_database
 
 STATE = Path("state")
 
@@ -41,9 +42,7 @@ class Busy(ValueError):
 
 @contextmanager
 def database(timeout=5):
-    with closing(sqlite3.connect(STATE / "jobs.db", timeout=timeout)) as db, db:
-        db.row_factory = sqlite3.Row
-        db.execute("PRAGMA synchronous=NORMAL")
+    with sqlite_database(STATE / "jobs.db", timeout=timeout, synchronous="NORMAL") as db:
         yield db
 
 

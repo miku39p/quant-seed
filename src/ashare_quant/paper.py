@@ -3,9 +3,8 @@
 import json
 import math
 import re
-import sqlite3
 from bisect import bisect_left
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -13,6 +12,7 @@ from .config import BENCHMARKS, DEFAULT_BENCHMARK, benchmark_code, parse_config
 from .quality import calendar
 from .risk import resolve_risk_input, summarize_risk
 from .rules import round_fee
+from .storage import sqlite_database
 
 DATABASE = Path("state/paper.db")
 SCHEMA_VERSION = 3
@@ -42,10 +42,7 @@ SCHEMA = """
 
 @contextmanager
 def database():
-    DATABASE.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with closing(sqlite3.connect(DATABASE)) as db, db:
-        db.row_factory = sqlite3.Row
-        db.execute("PRAGMA foreign_keys=ON")
+    with sqlite_database(DATABASE, foreign_keys=True) as db:
         if db.execute("PRAGMA user_version").fetchone()[0] < SCHEMA_VERSION:
             # Legacy plan-based accounts are not migrated: rebuild the database from scratch.
             db.execute("PRAGMA foreign_keys=OFF")

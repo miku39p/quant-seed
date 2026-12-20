@@ -7,14 +7,13 @@ from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
-from jsonschema import Draft202012Validator
-
 from ..config import UNIVERSES
 from ..quality import calendar, membership
 from ..strategy_display import strategy_catalog
 from ..strategies._expressions import validate_expressions
 from .lab import display_signal, known_signal, list_factors, load_signal, signal_display
 from .labels import DEFAULT_HORIZONS, MAX_HORIZON, ENTRY_RULE, forward_returns, parse_horizons
+from .params import resolve_parameters
 
 MIN_GROUPS = 3
 MAX_GROUPS = 10
@@ -51,41 +50,7 @@ def factor_catalog():
 
 
 def _validate_params(schema_params, raw_params):
-    if raw_params is None:
-        raw_params = {}
-    if not isinstance(raw_params, dict):
-        raise ValueError("因子参数必须是对象")
-    unknown = set(raw_params) - set(schema_params)
-    if unknown:
-        raise ValueError(f"未知参数：{', '.join(sorted(unknown))}")
-    resolved = {}
-    for key, field in schema_params.items():
-        if key in raw_params:
-            val = raw_params[key]
-        elif "default" in field:
-            val = field["default"]
-        else:
-            raise ValueError(f"缺少必填参数 {key}")
-        # Coerce exact float integers if needed, reject bools for int/number
-        if field.get("type") == "integer":
-            if isinstance(val, bool) or not isinstance(val, (int, float)) or (isinstance(val, float) and not val.is_integer()):
-                raise ValueError(f"参数 {key} 必须为整数")
-            val = int(val)
-        elif field.get("type") == "number":
-            if isinstance(val, bool) or not isinstance(val, (int, float)) or not np.isfinite(val):
-                raise ValueError(f"参数 {key} 必须为有限数值")
-            val = float(val)
-        spec = field
-        if not Draft202012Validator(spec).is_valid(val):
-            bounds = []
-            if "minimum" in spec:
-                bounds.append(f">= {spec['minimum']}")
-            if "maximum" in spec:
-                bounds.append(f"<= {spec['maximum']}")
-            hint = f"（要求 {' 且 '.join(bounds)}）" if bounds else ""
-            raise ValueError(f"参数 {key} 超出允许范围{hint}")
-        resolved[key] = val
-    return resolved
+    return resolve_parameters(schema_params, raw_params)
 
 
 def _parse_iso_date(value, label):
