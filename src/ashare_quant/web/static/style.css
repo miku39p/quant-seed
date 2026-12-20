@@ -702,7 +702,11 @@ select.signalDayChoice{width:100%}
 @media(max-width:560px){.signalDayNav button{font-size:13px;padding:6px 8px}.signalDayChoice{font-size:15px}}
 
 /* Signal record calendar reuses the operation-log calendar; signal days carry a dot. */
-.signalCalendar{margin:0 0 16px}
+.signalCalendar{margin:0 auto 16px;max-width:380px}
+.signalCalendar[hidden]{display:none}
+button.signalDayChoice{cursor:pointer;gap:8px;width:100%}
+.signalDayCaret{font-size:12px}
+button.signalDayChoice[aria-expanded=true]{border-color:var(--green);box-shadow:0 0 0 1px var(--green) inset}
 .log-calendar button.log-day.signal-day{align-items:center;text-align:center;min-height:48px}
 .log-calendar .signal-dot{display:block;width:6px;height:6px;border-radius:50%;background:#0c6855;margin-top:4px}
 .log-calendar button.log-day.signal-day.selected .signal-dot{background:white}

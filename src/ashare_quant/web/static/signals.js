@@ -82,10 +82,11 @@ async function signalsPage(current, id, event){
         const later = at > 0 ? history[at - 1] : null, earlier = at >= 0 && at < history.length - 1 ? history[at + 1] : null;
         return `<div class="dayNav signalDayNav">
         <button type="button" id="signalPrev" ${earlier ? `data-event="${earlier.id}"` : 'disabled'}>上一个信号日</button>
-        <span class="signalDayChoice">${esc(signal.day)}</span>
+        <button type="button" class="signalDayChoice" id="signalDateButton" aria-haspopup="dialog" aria-expanded="false"
+          aria-controls="signalCalendarPanel" aria-label="${esc(signal.day)}，打开信号日历">${esc(signal.day)}<span class="signalDayCaret" aria-hidden="true">▾</span></button>
         <button type="button" id="signalNext" ${later ? `data-event="${later.id}"` : 'disabled'}>下一个信号日</button>
       </div>
-      <section class="signalCalendar"><div class="row"><h2>信号日历</h2><div class="tools"><button type="button" id="signalMonthPrev">上月</button>
+      <section class="signalCalendar" id="signalCalendarPanel" hidden><div class="row"><h2>信号日历</h2><div class="tools"><button type="button" id="signalMonthPrev">上月</button>
         <strong id="signalMonth"></strong><button type="button" id="signalMonthNext">下月</button></div></div>
         <div class="log-calendar" id="signalCalendar"></div>
         <p class="hint">带点的日期有信号，点击查看。</p></section>`;
@@ -103,9 +104,29 @@ async function signalsPage(current, id, event){
         (d, day, id, selected) => `<button type="button" class="log-day active signal-day${selected ? ' selected' : ''}"
           data-event="${id}" data-day="${day}" aria-pressed="${selected}" aria-label="${day} 信号"><b>${d}</b><i class="signal-dot" aria-hidden="true"></i></button>`);
     };
+    const panel = $('signalCalendarPanel'), dateButton = $('signalDateButton');
+    const setCalendar = open => {
+      panel.hidden = !open;
+      dateButton.setAttribute('aria-expanded', String(open));
+      if (open) { signalMonth = signal.day.slice(0, 7); drawSignalMonth(); }
+    };
+    dateButton.onclick = () => setCalendar(panel.hidden);
+    // The page re-renders on navigation, so closing before the hash change covers same-day clicks too.
+    const closeOnOutside = e => {
+      if (!panel.isConnected) { document.removeEventListener('pointerdown', closeOnOutside); document.removeEventListener('keydown', closeOnEscape); return; }
+      if (!panel.hidden && !panel.contains(e.target) && !dateButton.contains(e.target)) setCalendar(false);
+    };
+    const closeOnEscape = e => {
+      if (!panel.isConnected) { document.removeEventListener('pointerdown', closeOnOutside); document.removeEventListener('keydown', closeOnEscape); return; }
+      if (e.key === 'Escape' && !panel.hidden) { setCalendar(false); dateButton.focus(); }
+    };
+    document.addEventListener('pointerdown', closeOnOutside);
+    document.addEventListener('keydown', closeOnEscape);
     $('signalCalendar').onclick = e => {
       const btn = e.target.closest('[data-event]');
-      if (btn && Number(btn.dataset.event) !== signal.id) location.hash = signalRecordLink(track) + '/' + btn.dataset.event;
+      if (!btn) return;
+      setCalendar(false);
+      if (Number(btn.dataset.event) !== signal.id) location.hash = signalRecordLink(track) + '/' + btn.dataset.event;
     };
     $('signalMonthPrev').onclick = () => { signalMonth = shiftMonth(signalMonth, -1); drawSignalMonth(); };
     $('signalMonthNext').onclick = () => { signalMonth = shiftMonth(signalMonth, 1); drawSignalMonth(); };
