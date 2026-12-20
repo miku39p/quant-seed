@@ -213,7 +213,8 @@ class FactorLabTests(unittest.TestCase):
         self.assertIn(saved["key"], signals)
         self.assertEqual(signals[saved["key"]]["title"], "收盘均线")
         self.assertTrue(signals[saved["key"]]["parameters"]["lookback"]["description"])
-        self.assertNotIn(saved["key"], catalog()["models"])
+        self.assertIn(saved["key"], catalog()["models"])
+        self.assertEqual(catalog()["models"][saved["key"]]["title"], "收盘均线")
         result = evaluate_factor(
             self.data,
             key=saved["key"],
@@ -228,6 +229,32 @@ class FactorLabTests(unittest.TestCase):
         self.assertEqual(result["factor"]["expression"], "score=Mean($close, 5)")
         self.assertEqual(result["results"]["1"]["evaluated_days"], 16)
         self.assertGreater(result["results"]["1"]["rank_ic_mean"], 0.9)
+
+    def test_saved_factor_can_be_loaded_for_backtest_selection(self):
+        from types import SimpleNamespace
+
+        import pandas as pd
+
+        from ashare_quant.config import parse_config
+        from ashare_quant.research.lab import load_signal
+
+        saved = create_factor(MEAN_CLOSE)
+        _, cases = parse_config(json.dumps({
+            "version": 1,
+            "cases": {"a": {
+                "portfolio": {"universe": "csi300", "exposure": 0.8, "interval": 2},
+                "strategies": [{"name": saved["key"], "weight": 1, "count": 2, "params": {"lookback": 5}}],
+            }},
+        }))
+        model = cases["a"].signals[0].model
+        self.assertEqual(cases["a"].signals[0].name, saved["key"])
+        sample = pd.DataFrame({
+            "close": [10.0, 11.0, 12.0, 9.0],
+            "score": [1.0, 3.0, 2.0, 4.0],
+        }, index=list("abcd"))
+        picks = model.rank_targets(sample, SimpleNamespace(count=2, lookback=5))
+        self.assertEqual(picks.index.tolist(), ["d", "b"])
+        self.assertIs(load_signal(saved["key"]).__class__, model.__class__)
 
 
 class FactorLabApiTests(unittest.TestCase):
@@ -275,3 +302,36 @@ class FactorLabApiTests(unittest.TestCase):
         status, rejected = self.request("POST", "/api/factor/lab/preview", {**MEAN_CLOSE, "formula": "Mean($close,5)"})
         self.assertEqual(status, 400)
         self.assertIn("拼接", rejected["error"])
+
+    def test_lab_factor_can_be_favorited_and_must_be_unfavorited_before_delete(self):
+        status, saved = self.request("POST", "/api/factor/lab", MEAN_CLOSE)
+        self.assertEqual(status, 201, saved)
+        self.assertFalse(saved["favorite"])
+
+        status, bad = self.request("PATCH", f"/api/factor/lab/{saved['id']}", {"favorite": 1})
+        self.assertEqual(status, 400, bad)
+
+        status, starred = self.request("PATCH", f"/api/factor/lab/{saved['id']}", {"favorite": True})
+        self.assertEqual(status, 200, starred)
+        self.assertTrue(starred["favorite"])
+
+        status, listed = self.request("GET", "/api/factor/lab")
+        self.assertEqual(status, 200)
+        self.assertTrue(listed["factors"][0]["favorite"])
+
+        status, renamed = self.request("PUT", f"/api/factor/lab/{saved['id']}", {**MEAN_CLOSE, "title": "五日均线"})
+        self.assertEqual(status, 200, renamed)
+        self.assertTrue(renamed["favorite"])
+        self.assertEqual(renamed["title"], "五日均线")
+
+        status, blocked = self.request("DELETE", f"/api/factor/lab/{saved['id']}")
+        self.assertEqual(status, 400, blocked)
+        self.assertIn("取消收藏", blocked["error"])
+
+        status, unstarred = self.request("PATCH", f"/api/factor/lab/{saved['id']}", {"favorite": False})
+        self.assertEqual(status, 200, unstarred)
+        self.assertFalse(unstarred["favorite"])
+
+        status, deleted = self.request("DELETE", f"/api/factor/lab/{saved['id']}")
+        self.assertEqual(status, 200, deleted)
+        self.assertEqual(self.request("GET", f"/api/factor/lab/{saved['id']}")[0], 404)

@@ -7,12 +7,10 @@ from contextlib import closing, contextmanager
 from datetime import date, datetime, timezone
 from pathlib import Path
 
-from .. import strategies
 from ..cleanup import archive_lock
 from ..config import TRADING_DEFAULTS, UNIVERSES, _trading_value, parse_config
 from ..data import manager
 from ..quality import calendar
-from ..strategy_display import strategy_display
 from . import jobs, results
 
 DATABASE = Path("state/signal-tracks.db")
@@ -71,7 +69,9 @@ def source_name(root, config):
         return f"{pool} · 组合策略"
     name = models[0]["name"]
     try:
-        title = strategy_display(name, strategies.load(name).parameters)["title"]
+        from ..research.lab import display_signal, load_signal
+
+        title = display_signal(name, load_signal(name).parameters)["title"]
     except (AttributeError, ImportError, ValueError):
         title = name
     return f"{pool} · {title if len(title) <= 8 else title[:7] + '…'}"

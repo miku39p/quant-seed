@@ -16,7 +16,7 @@ from jsonschema import Draft202012Validator
 from ..strategies._expressions import validate_expressions
 
 DATABASE = Path("state/custom-factors.db")
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 MAX_FACTORS = 50
 MAX_NODES = 48
 MAX_DEPTH = 8
@@ -204,6 +204,7 @@ SCHEMA = """
         description TEXT NOT NULL DEFAULT '',
         direction TEXT NOT NULL CHECK(direction IN ('high', 'low')),
         spec TEXT NOT NULL,
+        favorite INTEGER NOT NULL DEFAULT 0,
         created TEXT NOT NULL,
         updated TEXT NOT NULL
     );
@@ -215,9 +216,15 @@ def database():
     DATABASE.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with closing(sqlite3.connect(DATABASE)) as db, db:
         db.row_factory = sqlite3.Row
-        if db.execute("PRAGMA user_version").fetchone()[0] < SCHEMA_VERSION:
-            db.executescript("DROP TABLE IF EXISTS factors;")
-            db.executescript(SCHEMA)
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+        if version < SCHEMA_VERSION:
+            tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if "factors" not in tables:
+                db.executescript(SCHEMA)
+            else:
+                columns = {row[1] for row in db.execute("PRAGMA table_info(factors)")}
+                if "favorite" not in columns:
+                    db.execute("ALTER TABLE factors ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0")
             db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         yield db
 
@@ -534,6 +541,7 @@ def _row(record):
         "expression": compiled["expression"],
         "formula": compiled["formula"],
         "warmup": compiled["warmup"],
+        "favorite": bool(record["favorite"]),
         "created": record["created"],
         "updated": record["updated"],
     }
@@ -609,8 +617,21 @@ def update_factor(factor_id, body):
     return get_factor(factor_id)
 
 
+def set_favorite(factor_id, body):
+    if not isinstance(body, dict) or set(body) != {"favorite"}:
+        raise ValueError("只能修改收藏状态")
+    if type(body["favorite"]) is not bool:
+        raise ValueError("收藏状态无效")
+    current = get_factor(factor_id)
+    with database() as db:
+        db.execute("UPDATE factors SET favorite = ? WHERE id = ?", (int(body["favorite"]), current["id"]))
+    return get_factor(factor_id)
+
+
 def delete_factor(factor_id):
     current = get_factor(factor_id)
+    if current["favorite"]:
+        raise ValueError("请先取消收藏再删除")
     with database() as db:
         db.execute("DELETE FROM factors WHERE id = ?", (current["id"],))
     return {"ok": True}
@@ -663,6 +684,16 @@ class CustomFactor:
 
     def score(self, sample, args):
         return sample.score
+
+    def rank_targets(self, sample, args, *, scores_out=None):
+        valid = sample.loc[np.isfinite(sample.close) & (sample.close > 0)]
+        scores = self.score(valid, args).reindex(valid.index)
+        ranked = valid.assign(score=scores).loc[np.isfinite(scores)]
+        if len(ranked) < args.count:
+            raise ValueError(f"有效成分仅 {len(ranked)} 只，不足以选出 {args.count} 只")
+        if scores_out is not None:
+            scores_out.append(ranked["score"].astype(float))
+        return ranked.sort_index().nlargest(args.count, "score")
 
     def description(self, args):
         compiled = self._compiled(args)

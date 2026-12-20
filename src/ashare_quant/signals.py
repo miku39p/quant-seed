@@ -15,14 +15,13 @@ import qlib
 from qlib.constant import REG_CN
 from qlib.data import D
 
-from . import strategies
 from .backtest import load_signal_samples
 from .config import UNIVERSES, _unique, parse_config, trading_options
 from .portfolio import rank_portfolio
 from .risk import load_benchmark_ma, signal_risk_history
 from .quality import calendar
 from .rules import affordable_shares, price_bounds, round_fee, rule_for, slipped_price, trade_fee
-from .strategy_display import strategy_display
+from .research.lab import display_signal, load_signal
 
 INSTRUMENT_RE = re.compile(r"(?:SH|SZ|BJ)[0-9]{6}")
 MAX_SIGNAL_STRATEGIES = 8
@@ -73,7 +72,7 @@ def _strategy(item, count):
     if not isinstance(params, dict):
         raise ValueError("策略参数 params 必须是对象")
     name = item["name"]
-    display = strategy_display(name, strategies.load(name).parameters)
+    display = display_signal(name, load_signal(name).parameters)
     defaults = {key: info["default"] for key, info in display["parameters"].items() if "default" in info}
     return {"count": count, "weight": 1, **item, "params": {**defaults, **params}}
 

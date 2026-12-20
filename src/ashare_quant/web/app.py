@@ -275,10 +275,12 @@ def create_app(args):
             params = payload.pop("params", None) if isinstance(payload, dict) else None
             return JSONResponse(await run_in_threadpool(preview_factor, payload, params))
         if "factor_id" in request.path_params:
-            from ..research.lab import delete_factor, update_factor
+            from ..research.lab import delete_factor, set_favorite, update_factor
             factor_id = request.path_params["factor_id"]
             if request.method == "DELETE":
                 return JSONResponse(await run_in_threadpool(delete_factor, factor_id))
+            if request.method == "PATCH":
+                return JSONResponse(await run_in_threadpool(set_favorite, factor_id, body))
             return JSONResponse(await run_in_threadpool(update_factor, factor_id, body))
         if request.url.path == "/api/risk":
             return JSONResponse(await run_in_threadpool(risk_api.create, body), 201)
@@ -384,7 +386,7 @@ def create_app(args):
         Route("/api/factor/lab", submit, methods=["POST"]),
         Route("/api/factor/lab/preview", submit, methods=["POST"]),
         Route("/api/factor/lab/{factor_id:int}", factor_lab),
-        Route("/api/factor/lab/{factor_id:int}", submit, methods=["PUT", "DELETE"]),
+        Route("/api/factor/lab/{factor_id:int}", submit, methods=["PUT", "PATCH", "DELETE"]),
         Route("/api/factor/archive", factor_archives),
         Route("/api/factor/archive/compare", factor_compare),
         Route("/api/factor/archive/compare", factor_archive_write, methods=["POST"]),
