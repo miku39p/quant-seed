@@ -238,7 +238,7 @@ async function paperPage(current, mode, id){
     $('logMonth').textContent = monthLabel(month);
     const active = new Map(days.map(d => [d.day, d]));
     const cells = monthCalendarCells(month, active, selectedDay,
-      (d, day, hit, selected) => `<button type="button" class="log-day active${selected ? ' selected' : ''}" data-day="${day}"
+      (d, day, hit, isSelected) => `<button type="button" class="log-day active${isSelected ? ' selected' : ''}" data-day="${day}"
         title="${esc(hit.kinds.join('、'))}"><b>${d}</b><small>${esc(hit.kinds.join(' '))}</small></button>`);
     $('logCalendar').innerHTML = cells;
     const pick = selectedDay && selectedDay.startsWith(month) ? selectedDay : days.length ? days.at(-1).day : null;
@@ -258,7 +258,7 @@ async function paperPage(current, mode, id){
   let dates = curve.map(c=>c.day);
   let signalDays = curve.map((c,i)=>c.signal?i:-1).filter(i=>i>=0);
   let comparison = null, benchCode = account.benchmark, benchNav = curve.map(c=>c.benchmark_nav);
-  let removeChart = null, cursor = null, dayIndex = curve.length-1, bookRequest = 0;
+  let removeChart = null, cursor = null, dayIndex = curve.length-1, bookRequest = 0, shownIndex = null;
   const previousDispose = dispose;
   dispose = () => { previousDispose?.(); removeChart?.(); };
 
@@ -273,6 +273,7 @@ async function paperPage(current, mode, id){
     $('relative').innerHTML = `<div><small>区间基准收益</small>${colored(benchReturn)}</div>
       <div><small>超额收益（百分点）</small><strong class="${pp>0?'up':'down'}">${pp>0?'+':''}${money(pp)}</strong></div>`;
     removeChart = mountChart({dates, lines, signals:signalDays, onSignal:i => showSignal(i, true)});
+    shownIndex = null; // the curve may have changed, so rebuild the signal section
     followSignal();
     if(keep !== null){ $('timeline').value = keep; $('timeline').dispatchEvent(new Event('input')); }
     cursor = $('timeline').value;
@@ -293,13 +294,16 @@ async function paperPage(current, mode, id){
 
   function showSignal(i, open=false){
     i = Math.min(curve.length - 1, i);
+    if(open) $('paperSignalDetails').open = true;
+    // The chart rewrites #stamp on every redraw and resize; skip rebuilding when the day is unchanged.
+    if(i === shownIndex) return;
+    shownIndex = i;
     const row = i < 0 ? null : curve[i], sig = row?.signal, count = (sig?.targets || []).length;
     $('paperSignalSummary').textContent = row ? `信号详情 · ${row.day}` + (sig ? `（${count} 只）` : '（无）') : '信号详情 · 期初（无）';
     const box = $('paperSignal');
     box.innerHTML = row ? signalBody(i) : '<p class="empty">无</p>';
     const daily = box.querySelector('[data-daily]');
     if(daily) daily.onclick = () => selectDay(i);
-    if(open) $('paperSignalDetails').open = true;
   }
 
   // Follow the chart cursor; the section stays visible and keeps its expanded/collapsed state.

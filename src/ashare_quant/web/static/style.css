@@ -698,7 +698,6 @@ a.runDates{min-height:32px;color:var(--green)}
 /* Signal record: previous/next signal day around the date selector, like the daily account navigation. */
 .signalDayNav{margin:8px 0 14px}
 .signalDayChoice{display:flex;justify-content:center;align-items:center;height:42px;min-width:0;border:1px solid #cedbd7;border-radius:8px;color:var(--green);font-size:16px;font-weight:600;background:white;padding:0 8px}
-select.signalDayChoice{width:100%}
 @media(max-width:560px){.signalDayNav button{font-size:13px;padding:6px 8px}.signalDayChoice{font-size:15px}}
 
 /* Signal record calendar reuses the operation-log calendar; signal days carry a dot. */
@@ -708,6 +707,6 @@ button.signalDayChoice{cursor:pointer;gap:8px;width:100%}
 .signalDayCaret{font-size:12px}
 button.signalDayChoice[aria-expanded=true]{border-color:var(--green);box-shadow:0 0 0 1px var(--green) inset}
 .log-calendar button.log-day.signal-day{align-items:center;text-align:center;min-height:48px}
-.log-calendar .signal-dot{display:block;width:6px;height:6px;border-radius:50%;background:#0c6855;margin-top:4px}
+.log-calendar .signal-dot{display:block;width:6px;height:6px;border-radius:50%;background:var(--green);margin-top:4px}
 .log-calendar button.log-day.signal-day.selected .signal-dot{background:white}
-.log-calendar button.log-day.signal-day.selected{background:#0c6855;color:white}
+.log-calendar button.log-day.signal-day.selected{background:var(--green);color:white}

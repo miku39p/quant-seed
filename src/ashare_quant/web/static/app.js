@@ -12,6 +12,26 @@ const labels = {success:'已完成',running:'运行中',incomplete:'未完成',q
 const pill = s => `<span class="pill ${esc(s)}">${labels[s] || '未知状态'}</span>`;
 const fmt = t => new Date(t).toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false});
 const created = id => fmt(id.replace(/^backtest-(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)\d+Z$/,'$1-$2-$3T$4:$5:$6Z'));
+// Month helpers shared by the signal-record calendar and the paper-account operation log.
+function shiftMonth(ym, delta){
+  const [y, m] = ym.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1 + delta, 1)).toISOString().slice(0, 7);
+}
+const monthLabel = ym => `${ym.slice(0, 4)} 年 ${Number(ym.slice(5))} 月`;
+// Monday-first month grid. marks maps each marked day (YYYY-MM-DD) to its data;
+// cell(dayOfMonth, day, data, isSelected) returns the markup for a marked day.
+function monthCalendarCells(month, marks, selectedDay, cell){
+  const [y, m] = month.split('-').map(Number);
+  const lead = (new Date(Date.UTC(y, m - 1, 1)).getUTCDay() + 6) % 7;
+  const count = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  let cells = ['一','二','三','四','五','六','日'].map(w => `<span class="log-week">${w}</span>`).join('');
+  cells += '<span></span>'.repeat(lead);
+  for (let d = 1; d <= count; d++) {
+    const day = `${month}-${String(d).padStart(2, '0')}`;
+    cells += marks.has(day) ? cell(d, day, marks.get(day), day === selectedDay) : `<span class="log-day">${d}</span>`;
+  }
+  return cells;
+}
 const selected=new Set();
 let opts, runs=[], jobs=[], dispose, route='', version=0, active=false;
 function accounts(r){
