@@ -131,6 +131,8 @@ uv run --frozen python scripts/build_release.py
 - 日历覆盖 2000-01-04 至 2026-12-14，共 6,530 个交易日。价格复权口径、历史状态与公司行动覆盖仍待评估。
 - `data/` 和 `state/` 由 Git 忽略。当前启用的快照见网页「数据管理」。
 
+行情来源由 `configs/runtime.json` 的 `market.providers` 控制，默认是 `["github"]`。网页可以勾选多个来源进行双来源校验，使用 Tushare 前请在更新进程环境中设置 `TUSHARE_TOKEN`，增量更新需要已有的完整 Qlib 基线快照，具体流程见[行情来源与本地快照](docs/market-data.md)。
+
 ## 项目文档
 
 - [网页使用说明](docs/web.md)：本机使用、回测、数据管理、因子研究、每日选股、模拟盘。

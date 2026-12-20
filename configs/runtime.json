@@ -22,6 +22,7 @@
     "keep_latest": 5
   },
   "market": {
+    "providers": ["github"],
     "auto_update": false,
     "update_time": "22:00",
     "timezone": "Asia/Shanghai",

@@ -2,5 +2,12 @@
 
 from .base import Provider
 from .github import GitHubProvider
+from .tushare import TushareProvider
+from .composite import CompositeProvider
 
-PROVIDERS: dict[str, Provider] = {GitHubProvider.key: GitHubProvider()}
+GITHUB = GitHubProvider()
+TUSHARE = TushareProvider()
+PROVIDERS: dict[str, Provider] = {
+    GITHUB.key: GITHUB,
+    TUSHARE.key: TUSHARE,
+}

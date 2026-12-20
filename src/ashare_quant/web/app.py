@@ -259,6 +259,8 @@ def create_app(args):
         if request.url.path == "/api/market":
             if isinstance(body, dict) and body.get("action") == "schedule":
                 return JSONResponse(await run_in_threadpool(manager.set_schedule, body, args.data))
+            if isinstance(body, dict) and body.get("action") == "sources":
+                return JSONResponse(await run_in_threadpool(manager.set_sources, body, args.data))
             return JSONResponse(await run_in_threadpool(manager.submit, body, args.data), 202)
         if request.url.path == "/api/quality":
             return JSONResponse(await run_in_threadpool(check_data, body))

@@ -541,6 +541,10 @@ a.runDates{min-height:32px;color:var(--green)}
 #market [role=status]{font-weight:600}
 #market details{margin-top:6px;font-size:13px}
 .marketDisk{margin:8px 0 0;font-size:13px;color:var(--quiet)}
+.marketValidation{margin:8px 0 0;font-size:13px;color:var(--quiet)}
+.marketSources{margin-top:10px;font-size:13px;color:var(--quiet)}
+.sourceChoices{display:flex;flex-wrap:wrap;gap:8px 14px;margin:5px 0}
+.sourceChoices label{cursor:pointer;color:var(--ink)}
 .marketWarn{margin:8px 0 0;padding:8px 12px;border-radius:10px;background:#fbe9e4;color:var(--up);font-weight:600;font-size:13px}
 .marketSchedule{margin-top:14px;padding-top:10px;border-top:1px solid var(--line)}
 .marketSchedule label{font-weight:600;cursor:pointer}
@@ -549,7 +553,7 @@ a.runDates{min-height:32px;color:var(--green)}
 @media(min-width:760px){
   #market{display:grid;grid-template-columns:1fr 1fr;gap:4px 24px}
   #market>.row:first-child{grid-column:1/-1}
-  .marketControls{align-self:center}
+  .marketControls{align-self:start}
 }
 
 #factorParams{margin-top:12px}

@@ -1,6 +1,6 @@
 # 行情来源与本地快照
 
-v0.6.1 将本地数据、行情来源和检查结果集中到「数据管理」。v0.6.2 接入 GitHub 全量日线包。现在可以手动检查和更新，也可以在网页打开每日自动更新。后文的增量 API、盘中行情和历史版本恢复属于后续设计。
+v0.6.1 将本地数据、行情来源和检查结果集中到「数据管理」。v0.6.2 接入 GitHub 全量日线包。现在可以手动检查和更新，也可以在网页打开每日自动更新。v0.9.2 增加 Tushare Pro 增量日线来源和 GitHub + Tushare 双来源校验，默认仍使用 GitHub 全量来源。
 
 ## 数据流
 
@@ -28,6 +28,8 @@ flowchart TD
 | --- | --- |
 | [providers/base.py](../src/ashare_quant/data/providers/base.py) | 定义来源标识、显示名称、更新方式、版本描述及进度回调 |
 | [providers/github.py](../src/ashare_quant/data/providers/github.py) | 读取发布信息，流式下载、校验摘要和受限解压 |
+| [providers/tushare.py](../src/ashare_quant/data/providers/tushare.py) | 通过 Tushare Pro `daily`、`adj_factor`、`index_daily` 和 `trade_cal` 追加交易日 |
+| [providers/composite.py](../src/ashare_quant/data/providers/composite.py) | 用全量来源核对增量候选的重叠交易日，差异时阻断发布 |
 | [manager.py](../src/ashare_quant/data/manager.py) | 接收单个手动请求，协调锁、进度、切换及中断恢复，并在同一循环中执行定时更新 |
 | [schedule.py](../src/ashare_quant/data/schedule.py) | 校验定时配置，为网页和更新进程计算下一次执行时间 |
 | [snapshot.py](../src/ashare_quant/data/snapshot.py) | 解析默认和历史版本，统计占用，校验候选目录 |
@@ -52,7 +54,7 @@ flowchart TD
 
 v0.6.4 在更新进程的循环里加入定时更新，本地 `quant-seed serve` 的后台线程和独立的 `quant-seed-update.service` 都适用，不需要 cron 或 systemd timer。
 
-- **配置**。`configs/runtime.json` 的 `market` 段给出默认值：`auto_update` 为 `false`，`update_time` 为 `"22:00"`，`timezone` 为 `"Asia/Shanghai"`，`retry_count` 为 `1`，`retry_interval_minutes` 为 `60`。网页「数据管理」里的「每日自动更新」开关写入 `state/market/schedule.json`，不改配置文件，因此只读部署也能保存。`schedule.json` 中保存过开关时以它为准，否则用配置文件的默认值。构建发布包时保留时区、时间和重试配置，自动更新默认关闭。
+- **配置**。`configs/runtime.json` 的 `market.providers` 是有序来源列表，默认值为 `["github"]`。网页可勾选一个或多个已注册来源。单个来源直接更新，多个来源时第一个作为主来源，后续全量来源用于校验。当前 `["tushare", "github"]` 会使用 Tushare 增量和 GitHub 全量校验，任一证券字段不一致就不发布。其余默认值为 `auto_update` 为 `false`，`update_time` 为 `"22:00"`，`timezone` 为 `"Asia/Shanghai"`，`retry_count` 为 `1`，`retry_interval_minutes` 为 `60`。网页「数据管理」里的来源选择写入 `state/market/providers.json`，自动更新开关写入 `state/market/schedule.json`，不改配置文件，因此只读部署也能保存。构建发布包时保留时区、时间和重试配置，自动更新默认关闭。
 - **关闭与固定目录**。关闭开关不会中断已入队的更新，后续尝试暂停。工作台用 `serve --data` 固定目录期间，独立进程暂停定时更新，已开始的下载也会保留旧快照。退出固定目录模式后，原开关设置继续生效。
 - **时间窗口**。每天到 `update_time` 后执行第一次更新，做法与「立即更新」相同。若结果是「新快照已启用」或「新快照已启用，旧行情清理未完成」，当天结束。若上游尚未发布（「当前行情已是最新」）、失败或因回测推迟，则按配置重试，默认在 60 分钟后重试一次，即 22:00 和 23:00。重试不早于计划的重试时刻。
 - **补做与错过**。在 22:00 之后、最后一次重试时刻再加一个间隔之前（默认 24:00 之前）打开开关或重启服务，会补做尚未执行的尝试；超过这个时间或在 22:00 之前打开，等到下一天的 22:00，不会在白天立即更新。23:00 之后才补做第一次时，重试会落到窗口之外，当天只执行一次。
@@ -76,12 +78,24 @@ systemctl enable --now quant-seed-update.service
 systemctl restart quant-seed.service
 ```
 
-请在没有运行中任务时重启。附加配置设置 `QUANT_SEED_EXTERNAL_UPDATER=1`。独立进程不监听网络端口，按需访问 GitHub，仅可写入项目内的行情目录、更新状态目录和运行锁。服务随机器启动，下载可手动触发，也可打开每日自动更新。页面显示离线时用 `systemctl status quant-seed-update.service` 查看状态。
+请在没有运行中任务时重启。附加配置设置 `QUANT_SEED_EXTERNAL_UPDATER=1`。独立进程不监听网络端口，按需访问已配置的 GitHub 或 Tushare 来源，仅可写入项目内的行情目录、更新状态目录和运行锁。服务随机器启动，下载可手动触发，也可打开每日自动更新。页面显示离线时用 `systemctl status quant-seed-update.service` 查看状态。
 
-## 后续接入行情 API
+## Tushare Pro 增量来源
 
-- **来源隔离**。在 `providers/` 新增适配器，例如 Tushare、AKShare 或券商日线接口，在服务端注册。接入前确认权限、速率、单位、更新时间及历史修订规则。凭证只由更新进程从环境或受限文件读取，日志、界面、策略 JSON 和归档不含密钥。禁止在网页提交 Python 路径或任意 URL。
-- **增量与修订**。扩展当前以压缩包为中心的 `Release`，使下载大小和摘要按来源可选。给 `prepare` 传入只读基线和目标交易日。按交易日历从上次成功位置增量拉取，并回查最近若干交易日。按来源、证券、交易日和修订版本去重，分批限速、重试和记录缺口。完整校验和发布后才推进进度。
+将 token 放在更新进程的环境变量中，不能写入 `configs/runtime.json`、网页请求或 `state/market`。例如独立 updater 的 systemd drop-in 可以设置 `Environment=TUSHARE_TOKEN=...`。项目不强制安装 `tushare` Python 包，适配器直接调用 Pro JSON API。
+
+把 `configs/runtime.json` 的 `market.providers` 改为 `["tushare", "github"]` 后，手动检查和每日自动更新都会走双来源流程。网页的来源复选框会保存同样的选择。两种模式都需要当前已发布 Qlib 快照作为基线。没有 token、权限不足、网络失败或双来源差异时任务会失败并保留当前行情。
+
+每次增量更新先读取 `trade_cal`，以 SSE 最近开市日为目标，按基线之后的交易日逐日调用全市场 `daily`，再调用同日 `adj_factor`。交易日历在更新进程内缓存超过一小时，避免 Tushare 的低频接口限制被自动重试触发。股票的 `vol` 从手转换为股，`amount` 保持千元，指数基准通过 `index_daily` 获取。临时目录从当前快照复制而来，行情文件、交易日历和股票池只在临时目录追加。校验交易日历、股票池和行情文件通过后，才按现有的原子指针切换流程发布。
+
+Tushare 的盘后数据可能修订，因此每次有新交易日时还会回查最近 3 个已发布交易日，再写入新增日期。回查只替换 API 返回的有限值，停牌缺失会保留基线值。其他历史日期不会被静默覆盖。需要更长窗口的回查或全量修订时，应先生成新的完整基线来源，再切换 `market.providers`，避免不同来源在同一日期无记录地混拼。更新期间仍复用回测锁、请求文件、失败恢复和旧快照清理逻辑。
+
+自动更新仍由现有 worker 或独立 `quant-seed-update.service` 执行。开启 `market.auto_update` 或网页开关后，每天在 `update_time` 运行一次，失败、上游未发布或回测占用时按 `retry_count` 和 `retry_interval_minutes` 重试。网络凭证只在 worker 进程内读取，日志和 `last_auto` 只保存结果，不保存 token。
+
+## 其他行情 API 的后续设计
+
+- **来源隔离**。每个任务选择一个来源，`dual` 由 GitHub 全量包校验 Tushare 增量候选。接入其他来源前确认权限、速率、单位、更新时间及历史修订规则。凭证只由更新进程从环境或受限文件读取，日志、界面、策略 JSON 和归档不含密钥。禁止在网页提交 Python 路径或任意 URL。
+- **增量与修订**。增量候选从只读基线复制，按交易日追加并回查最近交易日。双来源校验按来源、证券、交易日和字段比较，差异记录到任务状态并阻断发布。完整校验和原子切换完成后才推进当前指针。
 - **统一口径**。标准化证券代码和交易日，保留获取时间、可用时间、原始价格、成交量（股）、成交额（元）、复权因子及其方向。停牌、缺失、未上市分开标记。证券状态、公司行动、指数行情和历史成分分别存储，避免使用未来成分。先核对与现有快照的重叠样本，再按同一约定生成 Qlib 数据，防止重复复权或单位放大。
 - **发布与复现**。增量到达后，在临时目录构建新的完整逻辑快照。若采用文件共享，写入前先复制受影响文件。若支持多来源同日版本，先将快照键扩展为来源、交易日和修订号，并兼容历史日期键。不同来源间禁止无记录地混拼或自动替补。回测继续读取已发布快照。
 - **盘中行情另行处理**。实时订阅写入独立缓存，记录交易所时间、接收时间和断线缺口。盘后对账、补齐和校验后再进入日线发布流程。盘中报价不能直接覆盖历史回测输入。

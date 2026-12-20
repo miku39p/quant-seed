@@ -7,15 +7,22 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from ..config import runtime_section
 
 DEFAULTS = dict(auto_update=False, update_time="22:00", timezone="Asia/Shanghai",
-                retry_count=1, retry_interval_minutes=60)
+                retry_count=1, retry_interval_minutes=60, providers=["github"])
 
 
 def load_settings():
-    values = DEFAULTS | runtime_section("market")
+    raw = runtime_section("market")
+    values = DEFAULTS | raw
     if values.keys() - DEFAULTS.keys():
         raise ValueError("market 包含未知设置")
     if type(values["auto_update"]) is not bool:
         raise ValueError("market.auto_update 必须是布尔值")
+    providers = values["providers"]
+    if (not isinstance(providers, list) or not providers
+            or any(not isinstance(provider, str) or not re.fullmatch(r"[a-z][a-z0-9_-]*", provider)
+                   for provider in providers)
+            or len(set(providers)) != len(providers)):
+        raise ValueError("market.providers 必须是一个不重复的来源列表")
     if not isinstance(values["update_time"], str) or not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", values["update_time"]):
         raise ValueError("market.update_time 必须是 HH:MM 格式")
     try:

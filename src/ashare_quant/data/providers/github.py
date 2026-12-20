@@ -164,7 +164,7 @@ class GitHubProvider:
             raise ValueError("GitHub 发布的 manifest 过大")
         return replace(release, target=manifest_target(release, manifest))
 
-    def prepare(self, release: Release, work: Path, progress: Progress, reserve: int) -> Path:
+    def prepare(self, release: Release, work: Path, progress: Progress, reserve: int, previous=None) -> Path:
         archive, root = work / ARCHIVE, work / "snapshot"
         download(release, archive, progress, reserve)
         progress("解压行情包", 67)

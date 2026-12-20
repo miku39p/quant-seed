@@ -22,6 +22,6 @@ class Provider(Protocol):
 
     def latest(self) -> Release: ...
 
-    def prepare(self, release: Release, work: Path, progress: Progress, reserve: int) -> Path:
+    def prepare(self, release: Release, work: Path, progress: Progress, reserve: int, previous: Path | None = None) -> Path:
         """Build a new Qlib tree inside work, without touching any live data."""
         ...

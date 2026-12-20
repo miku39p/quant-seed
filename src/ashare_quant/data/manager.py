@@ -16,16 +16,37 @@ from zoneinfo import ZoneInfo
 from ..web import jobs
 from ..web.resources import load_resources
 from . import snapshot
-from .providers import PROVIDERS, github
+from .providers import PROVIDERS, CompositeProvider, github
 from .schedule import load_settings, next_run
 
 STATE = Path("state/market")
 REQUEST = STATE / "request.json"
 STATUS = STATE / "status.json"
 SCHEDULE = STATE / "schedule.json"
+SOURCES = STATE / "providers.json"
 FALLBACK_ARCHIVE = 600 * 1024**2
 INSTALLED = {"新快照已启用", "新快照已启用，旧行情清理未完成"}
 PROVIDER = PROVIDERS["github"]
+
+
+def provider_keys():
+    """Read the ordered primary and validation sources."""
+    saved = read(SOURCES).get("providers")
+    keys = saved if isinstance(saved, list) else load_settings()["providers"]
+    if (not keys or any(not isinstance(key, str) or key not in PROVIDERS for key in keys)
+            or len(set(keys)) != len(keys)):
+        raise ValueError("行情来源列表无效")
+    return keys
+
+
+def active_provider():
+    """Build the selected source. The first item is primary, later items validate it."""
+    keys = provider_keys()
+    if len(keys) == 1:
+        return PROVIDERS[keys[0]]
+    primary = PROVIDERS[keys[0]]
+    validators = tuple(PROVIDERS[key] for key in keys[1:])
+    return CompositeProvider(primary, validators)
 
 
 def clock():
@@ -86,12 +107,22 @@ def status(pinned=None, reserve_mb=None):
     local = snapshot.describe(current)
     task = read(STATUS)
     reserve = (load_resources().min_free_disk_mb if reserve_mb is None else reserve_mb) * 1024**2
+    provider = active_provider()
+    selected = provider_keys()
+    display_selected = selected
+    source_info = read(current / "source.json") if (current / "source.json").is_file() else {}
+    source_rows = [dict(id=p.key, name=p.name, mode=p.mode, selectable=True,
+                        selected=p.key in display_selected, active=len(selected) == 1 and selected[0] == p.key)
+                   for p in PROVIDERS.values()]
+    if len(selected) > 1:
+        source_rows.append(dict(id="composite", name=provider.name, mode=provider.mode,
+                                selectable=False, selected=True, active=True))
     return dict(local=local, versions=versions, free=usage.free, pinned=pinned is not None,
                 pending_cleanup=pinned is None and (any(obsolete(current)) or any(retired())),
                 online=online() if pinned is None else False, task=task,
                 schedule=schedule(pinned), disk=disk_estimate(usage.free, task, reserve),
-                sources=[dict(id=p.key, name=p.name, mode=p.mode, active=p is PROVIDER)
-                         for p in PROVIDERS.values()])
+                validation=source_info.get("validation"),
+                sources=source_rows)
 
 
 @contextmanager
@@ -159,6 +190,25 @@ def set_schedule(body, pinned=None):
     return status()
 
 
+def set_sources(body, pinned=None):
+    if pinned is not None:
+        raise ValueError("当前以 --data 固定行情目录，请使用默认数据目录更新")
+    if set(body) != {"action", "providers"} or not isinstance(body["providers"], list):
+        raise ValueError("行情来源请选择一个或多个已注册来源")
+    keys = body["providers"]
+    if (not keys or any(not isinstance(key, str) or key not in PROVIDERS for key in keys)
+            or len(set(keys)) != len(keys)):
+        raise ValueError("行情来源列表无效")
+    if set(keys) == {"github", "tushare"}:
+        keys = ["tushare", "github"]
+    # Validate composite capabilities before persisting the choice.
+    if len(keys) > 1 and set(keys) != {"tushare", "github"}:
+        CompositeProvider(PROVIDERS[keys[0]], tuple(PROVIDERS[key] for key in keys[1:]))
+    with lock("submit.lock", wait=True):
+        save(SOURCES, dict(providers=keys))
+    return status()
+
+
 def disk_estimate(free, task, reserve):
     latest = task.get("latest") or {}
     pointer = snapshot.ROOT / "current.json"
@@ -168,7 +218,14 @@ def disk_estimate(free, task, reserve):
         archive, basis = source.get("size"), "local"
     if type(archive) is not int or archive <= 0:
         archive, basis = FALLBACK_ARCHIVE, "fallback"
-    required = github.required_space(archive, reserve)
+    provider = active_provider()
+    if provider.mode == "dual":
+        local_size = snapshot.describe(snapshot.current()).get("size", 0)
+        archive, basis = max(local_size, 64 * 1024**2), "local"
+    if hasattr(provider, "required_space"):
+        required = provider.required_space(archive, reserve)
+    else:
+        required = github.required_space(archive, reserve)
     enough = free >= required
     mib = lambda n: math.ceil(n / 1024**2)
     warning = None if enough else (f"磁盘空间不足：预计更新需要 {mib(required):,} MiB"
@@ -248,8 +305,11 @@ def obsolete(active):
         info = read(active / "source.json")
     except (ValueError, OSError):
         return
-    if (not isinstance(info, dict) or info.get("version") != active.name or info.get("source") != PROVIDER.key
+    if (not isinstance(info, dict) or info.get("version") != active.name
             or info != read(root / "current.json")):
+        return
+    source = info.get("source")
+    if source not in PROVIDERS and not (isinstance(source, str) and source.startswith("composite-")):
         return
     for path in root.iterdir():
         if (not snapshot.dated(path.name) or path.name >= active.name or path.is_symlink()
@@ -263,7 +323,7 @@ def obsolete(active):
                 info = read(marker)
             except (ValueError, OSError):
                 continue
-            if not isinstance(info, dict) or info.get("version") != path.name or info.get("source") != PROVIDER.key:
+            if not isinstance(info, dict) or info.get("version") != path.name or info.get("source") != source:
                 continue
         elif path.name != snapshot.INITIAL or not (path / "calendars/day.txt").is_file():
             continue
@@ -309,10 +369,12 @@ def install(provider, release, reserve, progress):
     if target.exists() or target.is_symlink():
         raise ValueError("同名行情目录已存在，未覆盖已有数据")
     with tempfile.TemporaryDirectory(dir=root, prefix=".incoming-") as work:
-        prepared = provider.prepare(release, Path(work), progress, reserve)
+        prepared = provider.prepare(release, Path(work), progress, reserve, previous=previous)
         progress("检查交易日历、股票池和行情文件", 93)
         count = snapshot.validate(prepared, previous, release.target)
         info = dict(**asdict(release), source=provider.key, installed=now(), days=count)
+        if getattr(provider, "last_validation", None) is not None:
+            info["validation"] = provider.last_validation
         save(prepared / "source.json", info)
         progress("启用新快照", 99)
         prepared.rename(target)
@@ -340,8 +402,9 @@ def execute(task, reserve, stop):
         return "旧行情已清理"
     if task["action"] not in ("check", "update"):
         raise ValueError("未知更新操作")
-    progress("检查 GitHub 发布版本", 0)
-    release = PROVIDER.latest()
+    provider = active_provider()
+    progress(f"检查 {provider.name} 最新版本", 0)
+    release = provider.latest()
     if not snapshot.dated(release.version) or not snapshot.dated(release.target):
         raise ValueError("发布版本或交易日期无效")
     task.update(latest=asdict(release), checked=now())
@@ -353,7 +416,10 @@ def execute(task, reserve, stop):
         return "发现新版本"
     progress("准备下载", 0)
     with jobs.engine_lock():
-        install(PROVIDER, release, reserve, progress)
+        install(provider, release, reserve, progress)
+        if getattr(provider, "last_validation", None) is not None:
+            task["validation"] = provider.last_validation
+            save(STATUS, task)
         try:
             task.update(stage="新快照已启用，正在清理旧行情", progress=99)
             save(STATUS, task)
@@ -374,6 +440,12 @@ def process(reserve, stop):
         task.update(state="failed", stage=str(exc)[:200])
     except Exception as exc:
         task.update(state="failed", stage=f"更新失败（{type(exc).__name__}），请检查网络、磁盘及数据包后重试")
+    try:
+        provider = active_provider()
+        if getattr(provider, "last_validation", None) is not None:
+            task["validation"] = provider.last_validation
+    except (OSError, ValueError):
+        pass
     task["finished"] = now()
     save(STATUS, task)
     REQUEST.unlink(missing_ok=True)
