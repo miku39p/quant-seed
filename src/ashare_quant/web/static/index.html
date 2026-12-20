@@ -56,6 +56,13 @@
   <button class="primary" id="comparePicks" disabled>开始对比</button>
 </div>
 <dialog id="calendar" aria-labelledby="calTitle"></dialog>
+<dialog id="factorEditor" aria-labelledby="factorEditorTitle"><form>
+  <h2 id="factorEditorTitle">研究归档信息</h2>
+  <label>名称<input id="factorArchiveName" maxlength="80"></label>
+  <label>备注<textarea id="factorArchiveNote" maxlength="2000" rows="5" placeholder="记录研究假设、观察结论和后续计划"></textarea></label>
+  <div id="factorEditorError" role="alert" class="error"></div>
+  <div class="row list"><button type="button" id="cancelFactorEdit">取消</button><button class="primary" type="submit" id="saveFactorEdit">保存</button></div>
+</form></dialog>
 <dialog id="caseOptions" aria-labelledby="optionTitle"></dialog>
 <dialog id="editor"><form method="dialog">
   <h2>回测信息</h2>
