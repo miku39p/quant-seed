@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from ashare_quant.cli import parse_args, write_json
 from ashare_quant.config import TRADING_DEFAULTS
-from ashare_quant.web import jobs, paper, results, signal_tracks
+from ashare_quant.web import jobs, results, signal_tracks
 from ashare_quant.web.app import create_app
 from ashare_quant.web.resources import Resources
 from tests.test_signals import make_snapshot
@@ -74,10 +74,12 @@ class SignalTrackTests(unittest.TestCase):
         self.request(body=command | dict(positions="SZ000001 100"), code=400)
         record = self.create()
         self.assertEqual(self.create()["id"], record["id"])
-        self.assertFalse(record["auto"])
+        self.assertNotIn("auto", record)
         self.assertEqual(record["next_date"], self.days[6])
         self.assertEqual(self.request("?records=1"), dict(records=[record]))
+        self.request(body=dict(action="auto", key=record["id"], enabled=True), code=400)
         detail = self.request(f"/{record['id']}")
+        self.assertEqual(detail["next_due"], self.days[6])
         result = detail["result"]
         self.assertEqual(result["trading"], self.costs)
         self.assertEqual(result["case_key"], "case1")
@@ -94,24 +96,24 @@ class SignalTrackTests(unittest.TestCase):
             self.assertIn("ref_factor", target)
         self.assertEqual(len(detail["history"]), 1)
 
-    def test_calendar_schedule_background_worker_and_delivery_cursor(self):
+    def test_calendar_schedule_advance_and_delivery_cursor(self):
         self.write_archive()
         calendar_path = self.root / "calendars/day.txt"
         full = calendar_path.read_text()
         calendar_path.write_text("\n".join(self.days[:6]) + "\n")
         record = self.create()
         key = record["id"]
-        self.request(body=dict(action="auto", key=key, enabled=True))
-        paper.tick(lambda: self.root, self.policy)
+        self.assertEqual(self.request(f"/{key}")["next_due"], None)
+        self.assertEqual(self.request(body=dict(action="advance", key=key, single=False))["generated"], 0)
         self.assertEqual(len(self.request(f"/{key}/events")["items"]), 1)
         calendar_path.write_text(full)
-        paper.tick(lambda: self.root, self.policy)
-        paper.tick(lambda: self.root, self.policy)
-        paper.tick(lambda: self.root, self.policy)
+        self.assertEqual(self.request(f"/{key}")["next_due"], self.days[6])
+        self.request(body=dict(action="advance", key=key, single=False))
         detail = self.request(f"/{key}")
         self.assertEqual([row["day"] for row in detail["history"]], self.days[4:9:2][::-1])
         self.assertTrue(detail["result"]["pure"])
         self.assertIsNone(detail["track"]["next_date"])
+        self.assertIsNone(detail["next_due"])
         with patch.object(signal_tracks, "EVENT_PAGE_SIZE", 2):
             feed = self.request(f"/{key}/events")
             self.assertEqual(feed["version"], 1)
@@ -121,15 +123,14 @@ class SignalTrackTests(unittest.TestCase):
             self.assertFalse(next_feed["more"])
             self.assertEqual([item["day"] for item in next_feed["items"]], [self.days[8]])
         first = feed["items"][0]
-        self.assertEqual(self.request(f"/{key}/events/{first['id']}")["result"]["signal_date"], self.days[4])
-        self.request(body=dict(action="auto", key=key, enabled=False))
-        self.assertFalse(signal_tracks.has_automatic())
+        first_detail = self.request(f"/{key}/events/{first['id']}")
+        self.assertEqual(first_detail["result"]["signal_date"], self.days[4])
+        self.assertIsNone(first_detail["next_due"])
 
     def test_renames_immediately_and_cannot_archive_after_source_removal(self):
         self.write_archive()
         record = self.create()
         key = record["id"]
-        self.request(body=dict(action="auto", key=key, enabled=True))
         results.annotate(RUN, {"name": "新名称"})
         self.assertEqual(self.request()["records"][0]["name"], "新名称")
         results.annotate(RUN, {"name": ""})
@@ -143,16 +144,15 @@ class SignalTrackTests(unittest.TestCase):
             return result
 
         with patch.object(signal_tracks, "_generate", side_effect=remove_after_generation):
-            paper.tick(lambda: self.root, self.policy)
-        self.assertFalse(signal_tracks.has_automatic())
+            self.request(body=dict(action="advance", key=key, single=True), code=400)
         detail = self.request(f"/{key}")
         self.assertEqual(detail["track"]["name"], "删前改名")
         self.assertEqual(detail["track"]["status"], "deleted")
-        self.assertFalse(detail["track"]["auto"])
+        self.assertNotIn("auto", detail["track"])
         self.assertIsNone(detail["track"]["next_date"])
+        self.assertIsNone(detail["next_due"])
         self.assertEqual(len(detail["history"]), 1)
         self.assertEqual(self.request()["sources"], [])
-        self.request(body=dict(action="auto", key=key, enabled=True), code=400)
         self.request(body=dict(action="delete", key=key))
         self.request(f"/{key}/events", code=404)
         self.request(f"/{key}", code=404)
@@ -201,3 +201,32 @@ class SignalTrackTests(unittest.TestCase):
         record = self.request(body=dict(action="create", run_id=RUN, case_key="g2", start=self.days[4]))
         self.assertEqual(record["spec"]["portfolio"]["interval"], 3)
         self.assertEqual(record["next_date"], self.days[7])
+
+    def test_manual_advance_single_and_catch_up(self):
+        self.write_archive()
+        record = self.create()
+        key = record["id"]
+        self.assertEqual(record["pending_count"], 2)
+        detail = self.request(f"/{key}")
+        self.assertEqual(detail["latest"], self.days[-2])
+        self.assertEqual(detail["track"]["pending_count"], 2)
+        self.assertEqual(detail["next_due"], self.days[6])
+
+        self.request(body=dict(action="advance", key=key, single=1), code=400)
+        self.request(body=dict(action="advance", key=key, single=True, day=self.days[5]), code=400)
+        # Generating a specific due day (skipping an intermediate day) leaves next_due on the earlier event.
+        later = self.request(body=dict(action="advance", key=key, single=True, day=self.days[8]))
+        self.assertEqual((later["generated"], later["remaining"], later["latest_event"]["day"]), (1, 1, self.days[8]))
+        first_id = detail["signal"]["id"]
+        self.assertEqual(self.request(f"/{key}/events/{first_id}")["next_due"], self.days[6])
+        self.assertIsNone(self.request(f"/{key}")["next_due"])
+        # Clicking "下一个信号日" on the earlier event generates the missing next scheduled day directly.
+        gap = self.request(body=dict(action="advance", key=key, single=True, day=self.days[6]))
+        self.assertEqual((gap["generated"], gap["remaining"], gap["latest_event"]["day"]), (1, 0, self.days[6]))
+        again = self.request(body=dict(action="advance", key=key, single=False))
+        self.assertEqual((again["generated"], again["remaining"]), (0, 0))
+        history = [row["day"] for row in self.request(f"/{key}")["history"]]
+        self.assertEqual(history, [self.days[8], self.days[6], self.days[4]])
+
+        results.delete_case(RUN, "case1", ["case1"])
+        self.request(body=dict(action="advance", key=key, single=True), code=400)

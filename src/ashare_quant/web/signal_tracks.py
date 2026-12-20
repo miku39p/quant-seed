@@ -1,10 +1,8 @@
 """Scheduled stock-selection records backed by completed backtest cases."""
 
 import json
-import logging
 import math
 import sqlite3
-from bisect import bisect_left
 from contextlib import closing, contextmanager
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -168,12 +166,15 @@ def _calendar(data):
     return days, future if valid else days
 
 
-def _due_date(schedule, last, interval):
-    offset = bisect_left(schedule, last)
-    if offset == len(schedule) or schedule[offset] != last:
-        return None
-    i = offset + interval
-    return schedule[i] if i < len(schedule) else None
+def _due_days(db, key, start, interval, days, schedule):
+    """Scheduled signal days from start onwards not yet archived, split into due days and next date."""
+    if not days or start not in days or start not in schedule:
+        return [], None
+    existing = {row[0] for row in db.execute("SELECT day FROM events WHERE track_id=?", (key,)).fetchall()}
+    planned = schedule[schedule.index(start)::interval]
+    missing = [day for day in planned if day not in existing]
+    due = [day for day in missing if day <= days[-1]]
+    return due, missing[0] if missing else None
 
 
 def _metadata(row):
@@ -202,11 +203,12 @@ def _summary(db, row, days, schedule):
     spec = json.loads(row["spec"])
     latest = _latest(db, row["id"])
     name, status = _refresh_source(db, row)
+    due, next_date = _due_days(db, row["id"], row["start"], spec["portfolio"]["interval"], days, schedule) \
+        if status == "ready" else ([], None)
     return dict(id=row["id"], run_id=row["run_id"], case_key=row["case_key"], name=name,
-                status=status, auto=bool(row["auto"]) and status == "ready", error=row["error"],
-                start=row["start"], spec=spec, last=_metadata(latest),
-                next_date=_due_date(schedule, latest["day"], spec["portfolio"]["interval"])
-                if status == "ready" and latest["day"] in days else None)
+                status=status, error=row["error"],
+                start=row["start"], spec=spec, last=_metadata(latest) if latest else None,
+                next_date=next_date, pending_count=len(due))
 
 
 def overview(data, *, include_sources=True):
@@ -235,9 +237,12 @@ def _generate(data, spec, key, start):
 
 
 def _save(db, key, result):
-    db.execute("INSERT INTO events(track_id,day,snapshot,created,result) VALUES (?,?,?,?,?)", (
+    db.execute("INSERT OR IGNORE INTO events(track_id,day,snapshot,created,result) VALUES (?,?,?,?,?)", (
         key, result["signal_date"], result["snapshot"], datetime.now(timezone.utc).isoformat(timespec="seconds"),
         _json(result)))
+    row = db.execute("SELECT id,track_id,day,snapshot,created FROM events WHERE track_id=? AND day=?",
+                     (key, result["signal_date"])).fetchone()
+    return _metadata(row)
 
 
 def create(data, *, run_id, case_key, start):
@@ -259,18 +264,6 @@ def create(data, *, run_id, case_key, start):
                          (run_id, case_key, current["name"], _json(source["spec"]), start)).lastrowid
         _save(db, key, result)
         return _summary(db, _track(db, key), days, schedule)
-
-
-def toggle(key, enabled):
-    if type(enabled) is not bool:
-        raise ValueError("自动生成开关必须为布尔值")
-    with archive_lock(), database() as db:
-        _, status = _refresh_source(db, _track(db, key))
-        if status == "ready" or not enabled:
-            db.execute("UPDATE tracks SET auto=?,error=NULL WHERE id=?", (enabled, key))
-    if status != "ready" and enabled:
-        raise ValueError("来源回测已删除或不可用")
-    return dict(auto=enabled)
 
 
 def delete(key):
@@ -309,51 +302,62 @@ def detail(data, key, event_id=None):
     days, schedule = _calendar(data)
     with archive_lock(), database() as db:
         track = _summary(db, _track(db, key), days, schedule)
-        event = db.execute("SELECT * FROM events WHERE track_id=? AND id=?",
-                           (key, track["last"]["id"] if event_id is None else event_id)).fetchone()
+        target_id = track["last"]["id"] if event_id is None and track["last"] else event_id
+        event = db.execute("SELECT * FROM events WHERE track_id=? AND id=?", (key, target_id)).fetchone()
         if event is None:
             raise FileNotFoundError("找不到信号")
         history = [dict(row) for row in db.execute(
             "SELECT id,day FROM events WHERE track_id=? ORDER BY day DESC", (key,))]
-        return dict(version=1, track=track, signal=_metadata(event), history=history, result=json.loads(event["result"]))
+        next_due = None
+        if track["status"] == "ready" and days and track["start"] in schedule:
+            planned = schedule[schedule.index(track["start"])::track["spec"]["portfolio"]["interval"]]
+            archived = {row["day"] for row in history}
+            after = next((d for d in planned if d > event["day"]), None)
+            if after is not None and after <= days[-1] and after not in archived:
+                next_due = after
+        return dict(version=1, track=track, signal=_metadata(event), history=history,
+                    result=json.loads(event["result"]), snapshot=data.resolve().name,
+                    latest=days[-1] if days else None, next_due=next_due)
 
 
-def has_automatic():
-    if not DATABASE.is_file():
-        return False
-    with database() as db:
-        return db.execute("SELECT 1 FROM tracks WHERE auto=1 LIMIT 1").fetchone() is not None
-
-
-def tick(data):
-    """Advance one due record per poll. The caller holds the Qlib and snapshot locks."""
+def advance(data, key, *, single=False, day=None, limit=5):
+    """Generate due signals for a track: a specific due day, one next signal, or up to limit per batch."""
+    if type(single) is not bool:
+        raise ValueError("推进方式无效")
+    if day is not None and not isinstance(day, str):
+        raise ValueError("信号日期无效")
     days, schedule = _calendar(data)
     with archive_lock(), database() as db:
-        due = []
-        for row in db.execute("SELECT * FROM tracks WHERE auto=1").fetchall():
-            item = _summary(db, row, days, schedule)
-            if item["auto"] and item["next_date"] and item["next_date"] <= days[-1]:
-                due.append(item)
-    if not due:
-        return False
-    item = min(due, key=lambda x: (x["next_date"], x["id"]))
-    key = item["id"]
-    result = None
-    try:
-        result = _generate(data, item["spec"], item["case_key"], item["next_date"])
-    except Exception as exc:
-        logging.exception("信号记录 %s 在 %s 自动生成失败", key, item["next_date"])
-        error = (str(exc) or type(exc).__name__)[:350]
+        row = _track(db, key)
+        item = _summary(db, row, days, schedule)
+        if item["status"] != "ready":
+            raise ValueError("来源回测已删除或不可用")
+        due, _ = _due_days(db, key, row["start"], item["spec"]["portfolio"]["interval"], days, schedule)
+    if day is not None:
+        if day not in due:
+            raise ValueError("该日期不是待生成的信号日")
+        batch = [day]
+    elif not due:
+        return dict(generated=0, remaining=0, last=item["last"], latest_event=None, next_date=item["next_date"])
+    else:
+        batch = due[:1] if single else due[:limit]
+    generated, latest_event = 0, None
+    for target_day in batch:
+        result = _generate(data, item["spec"], item["case_key"], target_day)
+        with archive_lock(), database() as db:
+            row = db.execute("SELECT * FROM tracks WHERE id=?", (key,)).fetchone()
+            if row is None:
+                raise FileNotFoundError("信号记录已删除")
+            _, status = _refresh_source(db, row)
+            if status != "ready":
+                raise ValueError("来源回测已删除或不可用")
+            latest_event = _save(db, key, result)
+            db.execute("UPDATE tracks SET error=NULL WHERE id=?", (key,))
+            generated += 1
     with archive_lock(), database() as db:
-        row = db.execute("SELECT * FROM tracks WHERE id=? AND auto=1", (key,)).fetchone()
-        if row:
-            current = _summary(db, row, days, schedule)
-            if current["auto"] and current["next_date"] == item["next_date"]:
-                if result is None:
-                    db.execute("UPDATE tracks SET auto=0,error=? WHERE id=?", (error, key))
-                else:
-                    _save(db, key, result)
-    return True
+        updated = _summary(db, _track(db, key), days, schedule)
+    return dict(generated=generated, remaining=updated["pending_count"], last=updated["last"],
+                latest_event=latest_event, next_date=updated["next_date"])
 
 
 def command(body, active):
@@ -369,10 +373,13 @@ def command(body, active):
         with manager.lock("snapshot.lock", shared=True, wait=True), jobs.engine_lock():
             return create(active(args), **args)
     if type(args.get("key")) is int:
-        if action == "auto" and args.keys() == {"key", "enabled"}:
-            return toggle(**args)
         if action == "delete" and args.keys() == {"key"}:
             return delete(**args)
+        if action == "advance" and not (args.keys() - {"key", "single", "day", "snapshot"}):
+            single = args.pop("single", False)
+            day = args.pop("day", None)
+            with manager.lock("snapshot.lock", shared=True, wait=True), jobs.engine_lock():
+                return advance(active(args), key=args["key"], single=single, day=day)
     raise ValueError("无效的信号操作")
 
 
@@ -422,9 +429,36 @@ def stored_signal(key, day):
     return result
 
 
+def _archive_from_paper(data, track, result):
+    """Persist a signal computed during paper trading back to its track if still eligible."""
+    if not DATABASE.is_file():
+        return
+    days, schedule = _calendar(data)
+    with archive_lock(), database() as db:
+        row = db.execute("SELECT * FROM tracks WHERE id=?", (track["id"],)).fetchone()
+        if row is None:
+            return
+        _, status = _refresh_source(db, row)
+        if status != "ready":
+            return
+        saved = json.loads(row["spec"])
+        if any(saved[k] != track["spec"][k] for k in ("portfolio", "strategies", "trading")):
+            return
+        day = result["signal_date"]
+        interval = saved["portfolio"]["interval"]
+        if row["start"] not in schedule or day not in schedule:
+            return
+        offset = schedule.index(day) - schedule.index(row["start"])
+        if offset < 0 or offset % interval != 0:
+            return
+        _save(db, row["id"], result)
+
+
 def track_signal(data, track, day):
-    """Use the archived signal, otherwise recompute it from the frozen spec."""
+    """Use the archived signal, otherwise compute and share it back to the signal track."""
     stored = stored_signal(track["id"], day)
     if stored is not None:
         return stored
-    return _generate(data, track["spec"], track["case_key"], day)
+    result = _generate(data, track["spec"], track["case_key"], day)
+    _archive_from_paper(data, track, result)
+    return result

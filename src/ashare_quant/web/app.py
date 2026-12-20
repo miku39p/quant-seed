@@ -163,6 +163,15 @@ def create_app(args):
         from ..paper import overview
         return JSONResponse(overview(active()))
 
+    @manager.lock("snapshot.lock", shared=True, wait=True)
+    def paper_preview(request):
+        from ..paper import preview_open
+        raw_id = request.query_params.get("track_id", "")
+        if not raw_id.isdigit():
+            raise ValueError("请选择有效的信号记录")
+        start = request.query_params.get("start", "")
+        return JSONResponse(preview_open(active(), int(raw_id), start))
+
     def check_account(request):
         from ..cleanup import archive_lock
         with jobs.engine_lock(), archive_lock():
@@ -285,6 +294,7 @@ def create_app(args):
         Route("/api/factor/corr", submit, methods=["POST"]),
         Route("/api/paper", paper_overview),
         Route("/api/paper", submit, methods=["POST"]),
+        Route("/api/paper/preview", paper_preview),
         Route("/api/paper/accounts/{account_id:int}", desk.reader(active)),
         Route("/api/paper/accounts/{account_id:int}/history", desk.reader(active)),
         Route("/api/paper/accounts/{account_id:int}/session", desk.reader(active)),

@@ -3,13 +3,52 @@
 import logging
 import threading
 from contextlib import contextmanager
+from datetime import datetime, time, timedelta
+from zoneinfo import ZoneInfo
 
 from starlette.responses import JSONResponse
 
 from .. import paper
-from ..data import manager
+from ..data import manager, snapshot
 from ..quality import calendar
-from . import jobs, signal_tracks
+from . import jobs
+
+AUTO_TIMEZONE = ZoneInfo("Asia/Shanghai")
+RETRY_SECONDS = 300
+_wake = threading.Event()
+
+
+def notify():
+    """Wake the background worker immediately (e.g. when auto-run is enabled)."""
+    _wake.set()
+
+
+def next_midnight(now=None):
+    current = datetime.now(AUTO_TIMEZONE) if now is None else now.astimezone(AUTO_TIMEZONE)
+    return datetime.combine(current.date() + timedelta(days=1), time(0, 0), tzinfo=AUTO_TIMEZONE)
+
+
+def seconds_until_midnight(now=None):
+    current = datetime.now(AUTO_TIMEZONE) if now is None else now.astimezone(AUTO_TIMEZONE)
+    return max(1.0, (next_midnight(current) - current).total_seconds())
+
+
+def _file_stamp(path):
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return (str(path.resolve()), st.st_mtime_ns, st.st_size)
+
+
+def market_stamp(active):
+    """Lightweight fingerprint of the active local market files without parsing calendars."""
+    pointer = _file_stamp(snapshot.ROOT / "current.json")
+    try:
+        data = active()
+    except (OSError, ValueError):
+        return (pointer, None)
+    return (pointer, _file_stamp(data / "calendars/day.txt"))
 
 
 def reader(active):
@@ -57,7 +96,10 @@ def command(body, active):
     if action == "auto":
         if values.keys() != fields:
             raise ValueError("请指定账户和自动推进状态")
-        return handler(**values)
+        result = handler(**values)
+        if values.get("enabled"):
+            notify()
+        return result
     if action == "delete":
         if values.keys() != {"key"} or type(values["key"]) is not int:
             raise ValueError("请指定要删除的模拟账户")
@@ -69,36 +111,40 @@ def command(body, active):
             raise ValueError("请指定账户和要绑定的信号记录")
         values.pop("snapshot", None)
         with manager.lock("snapshot.lock", shared=True, wait=True), jobs.engine_lock():
-            return handler(**values)
+            result = handler(**values)
+        if paper.has_automatic():
+            notify()
+        return result
     with manager.lock("snapshot.lock", shared=True, wait=True), jobs.engine_lock():
         data = active(values)
-        return handler(data, **values)
+        result = handler(data, **values)
+    if action == "open" and values.get("auto"):
+        notify()
+    return result
 
 
 def tick(active, policy):
-    tracking = signal_tracks.has_automatic()
-    if (not paper.DATABASE.is_file() and not tracking) or jobs.has_pending():
-        return
+    """Advance one due session for the oldest waiting automatic paper account."""
+    if not paper.has_automatic():
+        return "idle"
+    if jobs.has_pending():
+        return "deferred"
     free = jobs.available_mb()
     if free is not None and free < max(policy.min_available_memory_mb, policy.memory_reserve_mb):
-        return
+        return "deferred"
     if jobs.free_disk_mb() < policy.min_free_disk_mb:
-        return
+        return "deferred"
     with manager.lock("snapshot.lock", shared=True):
         data = active()
         if not (data / "calendars/day.txt").is_file():
-            return
+            return "idle"
         trading_days = calendar(data)
         if not trading_days:
-            return
-        due = paper.due_accounts(trading_days[-1]) if paper.DATABASE.is_file() else []
-        if not due and not tracking:
-            return
+            return "idle"
+        due = paper.due_accounts(trading_days[-1])
+        if not due:
+            return "idle"
         with jobs.engine_lock():
-            if tracking:
-                signal_tracks.tick(data)
-            if not due:
-                return
             try:
                 paper.advance(data, due[0], automatic=True, limit=1)
             except jobs.Busy:
@@ -106,21 +152,63 @@ def tick(active, policy):
             except Exception as exc:
                 logging.exception("模拟账户 %s 自动推进失败", due[0])
                 paper.record_error(due[0], str(exc) or type(exc).__name__)
+    return "advanced"
+
+
+def sync_all(active, policy, *, state=None, force=False, stop=None):
+    """Catch up all automatic accounts to the latest local market day.
+
+    When force=False and the market files have not changed since the last clean run,
+    returns 'skipped' without reading calendars or acquiring the engine lock.
+    """
+    if not paper.has_automatic():
+        if state is not None:
+            state["stamp"] = None
+        return "idle"
+    stamp = market_stamp(active)
+    if not force and state is not None and stamp[1] is not None and stamp == state.get("stamp"):
+        return "skipped"
+    advanced = False
+    while not (stop and stop.is_set()):
+        status = tick(active, policy)
+        if status == "advanced":
+            advanced = True
+            continue
+        if status == "deferred":
+            return "deferred"
+        if state is not None:
+            state["stamp"] = market_stamp(active)
+        return "advanced" if advanced else "idle"
+    return "stopped"
 
 
 @contextmanager
 def worker(active, policy):
     stop = threading.Event()
+    _wake.clear()
+    state = {"stamp": None}
 
     def run():
-        while not stop.wait(15):
+        # Initial startup check catches up any overdue automatic accounts, then sleeps until 00:00.
+        force = True
+        while not stop.is_set():
+            retry = False
             try:
-                tick(active, policy)
+                status = sync_all(active, policy, state=state, force=force, stop=stop)
+                retry = status == "deferred"
             except jobs.Busy:
-                continue
+                retry = True
             except Exception:
                 logging.exception("模拟盘调度异常")
-                stop.wait(45)
+                retry = True
+            force = False
+            wait_seconds = RETRY_SECONDS if retry else seconds_until_midnight()
+            woken = _wake.wait(timeout=wait_seconds)
+            if stop.is_set():
+                break
+            if woken:
+                _wake.clear()
+                force = True
 
     thread = threading.Thread(target=run, name="paper-accounts")
     thread.start()
@@ -128,4 +216,5 @@ def worker(active, policy):
         yield
     finally:
         stop.set()
+        _wake.set()
         thread.join()

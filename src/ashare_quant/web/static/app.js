@@ -1048,9 +1048,10 @@ function showCalendar(dates,account,index,selectDay,tip='带点的日期有委�
     for(let n=1;n<=count;n++){
       const date=y+'-'+pad(m+1)+'-'+pad(n), i=lookup.get(date);
       if(i===undefined){html+='<button disabled>'+n+'</button>';continue;}
-      const details=date+'，持仓 '+account[i].positions+' 只，委托 '+account[i].orders+' 笔';
-      html+=`<button data-day="${i}" aria-pressed="${i===index}" aria-label="${details}" title="${details}"
-          class="${account[i].orders?'hasOrders':''}">${n}</button>`;
+      const item=account[i];
+      const details=item.detail ?? (date+'，持仓 '+item.positions+' 只，委托 '+item.orders+' 笔');
+      html+=`<button data-day="${i}" aria-pressed="${i===index}" aria-label="${esc(details)}" title="${esc(details)}"
+          class="${item.orders||item.highlight?'hasOrders':''}">${n}</button>`;
     }
     dialog.querySelector('.monthDays').innerHTML=html;
   }

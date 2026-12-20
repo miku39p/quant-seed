@@ -264,6 +264,7 @@ input[type=search]{-webkit-appearance:none;appearance:none}
 .week{font-size:12px;color:var(--quiet);margin-bottom:6px}
 .monthDays button{font-size:15px;position:relative;min-height:41px;color:var(--ink)}
 .monthDays button[disabled]{color:#a8b5b1;opacity:1;background:transparent;font-weight:400}
+.monthDays button.hasOrders{background:#eaf6f0;color:var(--green);font-weight:600}
 .monthDays button[aria-pressed=true]{background:var(--green);color:white}
 .hasOrders::after,.calTip::before{content:"";display:inline-block;width:5px;height:5px;background:var(--green);border-radius:50%}
 .hasOrders::after{position:absolute;bottom:4px;left:calc(50% - 2.5px)}
@@ -628,8 +629,6 @@ a.runDates{min-height:32px;color:var(--green)}
 .signal-record-actions{display:flex;align-items:center;flex-wrap:wrap;gap:6px 16px;border-top:1px solid var(--line)}
 .signal-record-actions time{font-weight:650}
 .signal-record-actions .caseMore{margin-left:auto;padding-inline:9px;letter-spacing:2px}
-.signal-auto{display:flex;align-items:center;gap:5px;margin:5px 0;font-size:13px}
-.signal-auto input{width:auto;margin:0;accent-color:var(--green)}
 .signal-history{max-width:230px;margin:8px 0 14px}
 @media(max-width:580px){
   .fields.signal-fields{grid-template-columns:minmax(0,1fr)}
@@ -656,6 +655,9 @@ a.runDates{min-height:32px;color:var(--green)}
 .paper-config{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px}
 .paper-calendar{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;margin:16px 0}
 .paper-calendar strong{display:block;font-size:17px;overflow-wrap:anywhere}
+.paper-create-summary{grid-template-columns:repeat(auto-fit,minmax(190px,1fr));margin:0 0 12px}
+.paper-create-summary dd small{display:block;margin-top:2px;font-size:12px;font-weight:400;color:var(--quiet)}
+.paper-summary-full{grid-column:1/-1}
 .paper-chart{display:block;width:100%;min-width:520px;fill:var(--quiet);font-size:14px}
 #paperDay{width:auto;margin:0}
 #paperProgress{margin-top:14px}
@@ -695,10 +697,10 @@ a.runDates{min-height:32px;color:var(--green)}
 #paperSignalDetails>summary{cursor:pointer;font-size:17px;font-weight:650}
 #paperSignalDetails[open]>summary{margin-bottom:10px}
 #paperSignalDetails .panel{border:0;padding:0;margin:0;background:transparent}
-/* Signal record: previous/next signal day around the date selector, like the daily account navigation. */
-.signalDayNav{margin:8px 0 14px}
+/* Signal record: previous/next signal day around the date selector, with catch-up action beside it. */
+.signalDayNav{grid-template-columns:auto minmax(0,1fr) auto auto;max-width:660px;margin:8px 0 14px}
 .signalDayChoice{display:flex;justify-content:center;align-items:center;height:42px;min-width:0;border:1px solid #cedbd7;border-radius:8px;color:var(--green);font-size:16px;font-weight:600;background:white;padding:0 8px}
-@media(max-width:560px){.signalDayNav button{font-size:13px;padding:6px 8px}.signalDayChoice{font-size:15px}}
+@media(max-width:560px){.signalDayNav{grid-template-columns:auto minmax(0,1fr) auto}#signalSync{grid-column:1/-1}.signalDayNav button{font-size:13px;padding:6px 8px}.signalDayChoice{font-size:15px}}
 
 /* Signal record calendar reuses the operation-log calendar; signal days carry a dot. */
 .signalCalendar{margin:0 auto 16px;max-width:380px}
