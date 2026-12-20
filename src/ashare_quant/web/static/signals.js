@@ -54,12 +54,24 @@ async function signalsPage(current, id, event){
     page.innerHTML = `
       <a class="back" href="#signals">← 每日选股</a>
       <div class="row"><h1>${esc(signalTitle(track))}</h1>${status ? `<span class="pill">${status}</span>` : ''}</div>
-      ${history.length > 1 ? `<label class="signal-history">信号日期
-        <select id="signalEvent">${history.map(item => option(item.id, item.day, signal.id)).join('')}</select>
-      </label>` : ''}
+      ${(() => {
+        // history is newest first: the next (later) signal is the previous entry, the previous (earlier) one the next entry.
+        const at = history.findIndex(item => item.id === signal.id);
+        const later = at > 0 ? history[at - 1] : null, earlier = at >= 0 && at < history.length - 1 ? history[at + 1] : null;
+        return `<div class="dayNav signalDayNav">
+        <button type="button" id="signalPrev" ${earlier ? `data-event="${earlier.id}"` : 'disabled'}>上一个信号日</button>
+        ${history.length > 1 ? `<select id="signalEvent" class="signalDayChoice" aria-label="信号日期">${history.map(item => option(item.id, item.day, signal.id)).join('')}</select>`
+          : `<span class="signalDayChoice">${esc(signal.day)}</span>`}
+        <button type="button" id="signalNext" ${later ? `data-event="${later.id}"` : 'disabled'}>下一个信号日</button>
+      </div>`;
+      })()}
       <div id="sigResult"></div>`;
     const historySelect = $('signalEvent');
     if (historySelect) historySelect.onchange = () => { location.hash = signalRecordLink(track) + '/' + historySelect.value; };
+    for (const id of ['signalPrev', 'signalNext']) {
+      const button = $(id);
+      button.onclick = () => { if (button.dataset.event) location.hash = signalRecordLink(track) + '/' + button.dataset.event; };
+    }
     renderPureSignalResult(result, track.name);
     return;
   }

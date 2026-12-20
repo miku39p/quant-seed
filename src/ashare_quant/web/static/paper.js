@@ -185,8 +185,10 @@ async function paperPage(current, mode, id){
       <p id="fallback">正在读取曲线…</p><div id="live" hidden><div id="legend"></div>
       <svg id="graph" role="img" aria-label="累计收益曲线"></svg><input type="range" min="-1" step="1" id="timeline" aria-label="选择期初或交易日">
       <div class="row"><span id="stamp"></span><small>拖动查看 · 虚线为基准 · 圆点为信号</small></div></div>
-      <div id="paperSignal" class="list"></div>
       <div id="paperGap"></div></section>
+    <section id="paperSignalSection"><details id="paperSignalDetails">
+      <summary id="paperSignalSummary">信号详情</summary>
+      <div id="paperSignal" class="list"></div></details></section>
     <section class="daily" id="daily">
     <div class="row"><h2>每日账户</h2><small>快照 <span id="paperSnapshot"></span></small></div>
     <div id="accountDay"><div class="dayNav">
@@ -270,7 +272,7 @@ async function paperPage(current, mode, id){
   let dates = curve.map(c=>c.day);
   let signalDays = curve.map((c,i)=>c.signal?i:-1).filter(i=>i>=0);
   let comparison = null, benchCode = account.benchmark, benchNav = curve.map(c=>c.benchmark_nav);
-  let removeChart = null, cursor = null, shownSignal = null, closedSignal = null, dayIndex = curve.length-1, bookRequest = 0;
+  let removeChart = null, cursor = null, dayIndex = curve.length-1, bookRequest = 0;
   const previousDispose = dispose;
   dispose = () => { previousDispose?.(); removeChart?.(); };
 
@@ -284,38 +286,39 @@ async function paperPage(current, mode, id){
     const benchReturn = benchNav.at(-1) - 1, pp = (curve.at(-1).nav - benchNav.at(-1)) * 100;
     $('relative').innerHTML = `<div><small>区间基准收益</small>${colored(benchReturn)}</div>
       <div><small>超额收益（百分点）</small><strong class="${pp>0?'up':'down'}">${pp>0?'+':''}${money(pp)}</strong></div>`;
-    removeChart = mountChart({dates, lines, signals:signalDays, onSignal:showSignal});
+    removeChart = mountChart({dates, lines, signals:signalDays, onSignal:i => showSignal(i, true)});
+    followSignal();
     if(keep !== null){ $('timeline').value = keep; $('timeline').dispatchEvent(new Event('input')); }
     cursor = $('timeline').value;
   }
 
-  function showSignal(i){
+  function signalBody(i){
     const row = curve[i], sig = row?.signal;
-    if(!sig) return;
-    shownSignal = i;
-    const box = $('paperSignal');
-    box.innerHTML = `<section class="panel"><div class="row"><h3>信号详情 · ${esc(sig.signal_date)}</h3><button class="subtle" id="paperSignalClose">收起</button></div>
+    if(!sig) return '<p class="empty">无</p>';
+    return `<div class="panel">
       <p>${esc(sig.track_name || '')} · 计划执行日 ${esc(sig.execution_date || '待日历更新')}${sig.execution_date_estimated?'（估算）':''}${
         sig.strategies?.length ? ' · ' + sig.strategies.map(m=>`${esc(m.name)} ${m.count} 只`).join(' ＋ ') : ''}${
         row.cancelled ? ' · <span class="error">该信号在切换信号记录后已取消，未执行</span>' : ''}</p>
       ${table(['排名','证券','目标权重','参考价','打分','状态'], (sig.targets||[]).map(t=>[
         t.rank ?? '—', esc(t.instrument), weight(t.target_weight), money(t.reference_price),
         t.score == null ? '—' : Number(t.score).toFixed(2), esc(t.status)]), '本次信号没有入选股票')}
-      <button class="subtle" data-daily="${i}">查看 ${esc(sig.signal_date)} 每日账户</button></section>`;
-    $('paperSignalClose').onclick = () => { closedSignal = i; shownSignal = null; box.replaceChildren(); };
-    box.querySelector('[data-daily]').onclick = () => selectDay(i);
+      <button class="subtle" data-daily="${i}">查看 ${esc(sig.signal_date)} 每日账户</button></div>`;
   }
 
-  // Follow the chart cursor: any move onto a signal day shows that day's stored signal at once.
+  function showSignal(i, open=false){
+    i = Math.min(curve.length - 1, i);
+    const row = i < 0 ? null : curve[i], sig = row?.signal, count = (sig?.targets || []).length;
+    $('paperSignalSummary').textContent = row ? `信号详情 · ${row.day}` + (sig ? `（${count} 只）` : '（无）') : '信号详情 · 期初（无）';
+    const box = $('paperSignal');
+    box.innerHTML = row ? signalBody(i) : '<p class="empty">无</p>';
+    const daily = box.querySelector('[data-daily]');
+    if(daily) daily.onclick = () => selectDay(i);
+    if(open) $('paperSignalDetails').open = true;
+  }
+
+  // Follow the chart cursor; the section stays visible and keeps its expanded/collapsed state.
   function followSignal(){
-    const i = Number($('timeline').value);
-    if(i !== closedSignal) closedSignal = null;
-    if(i >= 0 && curve[i]?.signal){
-      if(i !== closedSignal && shownSignal !== i) showSignal(i);
-    }else if(shownSignal !== null || $('paperSignal').childElementCount){
-      shownSignal = null;
-      $('paperSignal').replaceChildren();
-    }
+    showSignal(Number($('timeline').value));
   }
   $('timeline').addEventListener('input', followSignal);
   // mountChart writes the cursor date into #stamp on every hover, tap, drag and slider move.
@@ -384,8 +387,6 @@ async function paperPage(current, mode, id){
     benchNav = curve.map(row => row.benchmark_nav);
     comparison = null;
     cursor = String(curve.length - 1);
-    shownSignal = null;
-    closedSignal = null;
     dayIndex = curve.length - 1;
     month = account.day.slice(0, 7);
     selectedDay = null;
@@ -418,7 +419,6 @@ async function paperPage(current, mode, id){
     $('paperAuto').disabled = false;
     $('paperCompare').disabled = !(curve.length > 1 && !account.switched && curve[0].signal_date);
     $('paperGap').replaceChildren();
-    $('paperSignal').replaceChildren();
     $('paperProgress').hidden = true;
     $('paperState').textContent = '';
     showMonth();

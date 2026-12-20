@@ -690,3 +690,13 @@ a.runDates{min-height:32px;color:var(--green)}
   .signal-list th,.signal-list td{padding:8px 8px}
 }
 .signal-swipe .signal-record-link{user-select:none;-webkit-user-drag:none}
+
+/* Paper account: permanent collapsible signal detail section that follows the chart cursor. */
+#paperSignalDetails>summary{cursor:pointer;font-size:17px;font-weight:650}
+#paperSignalDetails[open]>summary{margin-bottom:10px}
+#paperSignalDetails .panel{border:0;padding:0;margin:0;background:transparent}
+/* Signal record: previous/next signal day around the date selector, like the daily account navigation. */
+.signalDayNav{margin:8px 0 14px}
+.signalDayChoice{display:flex;justify-content:center;align-items:center;height:42px;min-width:0;border:1px solid #cedbd7;border-radius:8px;color:var(--green);font-size:16px;font-weight:600;background:white;padding:0 8px}
+select.signalDayChoice{width:100%}
+@media(max-width:560px){.signalDayNav button{font-size:13px;padding:6px 8px}.signalDayChoice{font-size:15px}}
