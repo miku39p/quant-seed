@@ -10,7 +10,7 @@ async function paperPage(current, mode, id){
     </table></div>` : `<p class="empty">${empty}</p>`;
   const metric = (title, value, extra='') => `<div><small>${title}</small><strong>${value}</strong><small>${extra}</small></div>`;
   const weight = v => v == null ? '—' : (v * 100).toFixed(2) + '%';
-  const desk = await api('paper');
+  let desk = await api('paper');
   if(!live()) return;
   const trackById = key => desk.tracks.find(t=>t.id===Number(key));
   const summary = spec => {
@@ -120,11 +120,12 @@ async function paperPage(current, mode, id){
     return;
   }
 
-  const account = desk.accounts.find(a=>a.id===Number(mode));
+  let account = desk.accounts.find(a=>a.id===Number(mode));
   if(!account) throw Error('找不到模拟账户');
   const key = account.id;
   const base = `paper/accounts/${key}/`;
-  const [{curve,stats}, {logs, bindings: bound}] = await Promise.all([api(base+'history'), api(`paper/accounts/${key}`)]);
+  let {curve,stats} = await api(base+'history');
+  let {logs, bindings: bound} = await api(`paper/accounts/${key}`);
   if(!live()) return;
   if(curve.at(-1).day !== account.day) return navigate();
   const benchmark = esc(desk.benchmarks[account.benchmark]);
@@ -133,9 +134,9 @@ async function paperPage(current, mode, id){
   const until = account.until_signal == null ? '' : `还需 ${account.until_signal} 个交易日`;
   page.innerHTML = `<div class="row">${home}<button id="paperRefresh">刷新</button></div>
     <section class="hero paper-hero">
-      <div class="row"><h2>${esc(account.name)}</h2><span class="pill">截至 ${esc(account.day)}</span></div>
+      <div class="row"><h2>${esc(account.name)}</h2><span id="paperAsOf" class="pill">截至 ${esc(account.day)}</span></div>
       <p>绑定信号记录：<a href="#signals/${account.track_id}">${esc(account.track_name)}</a>${account.switched?' · 曾切换过信号记录':''}<br>${summary(account.spec)}</p>
-      <div class="metrics">
+      <div id="paperMetrics" class="metrics">
       ${metric('账户总资产',amount(account.equity),'现金 '+amount(account.cash))}
       ${metric('累计收益',pct(stats.net_return),'盈亏 '+amount(stats.pnl))}
       ${metric(benchmark,pct(stats.benchmark_return),'超额 '+pct(stats.excess_return))}
@@ -152,15 +153,16 @@ async function paperPage(current, mode, id){
     </section>
     <section><div class="row"><h2>调仓日历</h2><label class="check">
       <input type="checkbox" id="paperAuto" ${account.auto?'checked':''}>随行情自动推进</label></div>
-      <div class="paper-calendar">
+      <div id="paperCalendar" class="paper-calendar">
       ${metric('开始日期',esc(account.start),'初始资金 '+amount(account.initial))}
       ${metric('待执行开盘',due,account.has_pending?'信号日 '+esc(account.signal_date):account.cancelled_signal?'已取消 '+esc(account.cancelled_signal.signal_date)+' 的旧信号':'')}
       ${metric('下一信号日',esc(account.next_signal||'待日历更新'),until)}
       ${metric('下一调仓日',esc(account.next_execution||'待日历更新'),'按交易日历推算')}</div>
-      ${account.upcoming.length?`<details class="list"><summary>查看后续信号日期</summary>
+      <div id="paperUpcoming">${account.upcoming.length?`<details class="list"><summary>查看后续信号日期</summary>
         ${table(['收盘信号日','预计执行日'],account.upcoming.map(r=>[esc(r.signal),esc(r.execution||'待日历更新')]),'')}</details>`:''}
-      ${account.error?`<p class="hint">自动推进暂停，${esc(account.error)}。检查行情后手动推进重试。</p>`:''}
-      <div class="row list"><p>行情截至 ${esc(desk.latest||"—")} · ${!desk.latest?'暂无行情':account.remaining?`待推进 ${account.remaining} 个交易日`:'已同步到最新快照'}<br>
+      </div>
+      <p id="paperAutoError" class="hint" ${account.error?'':'hidden'}>${account.error?`自动推进暂停，${esc(account.error)}。检查行情后手动推进重试。`:''}</p>
+      <div id="paperMarketStatus" class="row list"><p>行情截至 ${esc(desk.latest||"—")} · ${!desk.latest?'暂无行情':account.remaining?`待推进 ${account.remaining} 个交易日`:'已同步到最新快照'}<br>
       开户时快照截至 ${esc(account.opened_on)}，此前的模拟成交属于历史回放。</p>
       <div class="tools"><button id="paperStep" ${account.remaining?'':'disabled'}>推进至下一调仓日</button>
       <button id="paperSync" class="primary" ${account.remaining?'':'disabled'}>同步至最新</button></div></div>
@@ -265,8 +267,8 @@ async function paperPage(current, mode, id){
   $('logNext').onclick = () => { month = shift(month,1); selectedDay = null; showMonth(); };
   showMonth();
 
-  const dates = curve.map(c=>c.day);
-  const signalDays = curve.map((c,i)=>c.signal?i:-1).filter(i=>i>=0);
+  let dates = curve.map(c=>c.day);
+  let signalDays = curve.map((c,i)=>c.signal?i:-1).filter(i=>i>=0);
   let comparison = null, benchCode = account.benchmark, benchNav = curve.map(c=>c.benchmark_nav);
   let removeChart = null, cursor = null, shownSignal = null, closedSignal = null, dayIndex = curve.length-1, bookRequest = 0;
   const previousDispose = dispose;
@@ -362,6 +364,70 @@ async function paperPage(current, mode, id){
     }catch(err){box.textContent='';throw err;}
   });
 
+  async function refreshAccountView(){
+    const [nextDesk, nextHistory, nextDetail] = await Promise.all([
+      api('paper'), api(base+'history'), api(`paper/accounts/${key}`)
+    ]);
+    const updated = nextDesk.accounts.find(item => item.id === key);
+    if(!updated || nextHistory.curve.at(-1).day !== updated.day){
+      return navigate();
+    }
+    desk = nextDesk;
+    Object.assign(account, updated);
+    curve = nextHistory.curve;
+    stats = nextHistory.stats;
+    logs = nextDetail.logs;
+    bound = nextDetail.bindings;
+    dates = curve.map(row => row.day);
+    signalDays = curve.map((row, i) => row.signal ? i : -1).filter(i => i >= 0);
+    benchCode = account.benchmark;
+    benchNav = curve.map(row => row.benchmark_nav);
+    comparison = null;
+    cursor = String(curve.length - 1);
+    shownSignal = null;
+    closedSignal = null;
+    dayIndex = curve.length - 1;
+    month = account.day.slice(0, 7);
+    selectedDay = null;
+
+    $('paperAsOf').textContent = `截至 ${account.day}`;
+    $('paperMetrics').innerHTML = [
+      metric('账户总资产', amount(account.equity), '现金 '+amount(account.cash)),
+      metric('累计收益', pct(stats.net_return), '盈亏 '+amount(stats.pnl)),
+      metric(esc(desk.benchmarks[account.benchmark] || account.benchmark), pct(stats.benchmark_return), '超额 '+pct(stats.excess_return)),
+      metric('最大回撤', pct(stats.max_drawdown), '费用 '+amount(stats.fees)),
+    ].join('');
+    const due = account.has_pending ? esc(account.pending || '待交易日历更新') : '无待执行信号';
+    const until = account.until_signal == null ? '' : `还需 ${account.until_signal} 个交易日`;
+    $('paperCalendar').innerHTML = [
+      metric('开始日期', esc(account.start), '初始资金 '+amount(account.initial)),
+      metric('待执行开盘', due, account.has_pending ? '信号日 '+esc(account.signal_date) : account.cancelled_signal ? '已取消 '+esc(account.cancelled_signal.signal_date)+' 的旧信号' : ''),
+      metric('下一信号日', esc(account.next_signal || '待日历更新'), until),
+      metric('下一调仓日', esc(account.next_execution || '待日历更新'), '按交易日历推算'),
+    ].join('');
+    $('paperUpcoming').innerHTML = account.upcoming.length ? `<details class="list"><summary>查看后续信号日期</summary>
+      ${table(['收盘信号日','预计执行日'], account.upcoming.map(row => [esc(row.signal), esc(row.execution || '待日历更新')]), '')}</details>` : '';
+    const autoError = $('paperAutoError');
+    autoError.hidden = !account.error;
+    autoError.textContent = account.error ? `自动推进暂停，${account.error}。检查行情后手动推进重试。` : '';
+    $('paperMarketStatus').innerHTML = `<p>行情截至 ${esc(desk.latest || '—')} · ${!desk.latest ? '暂无行情' : account.remaining ? `待推进 ${account.remaining} 个交易日` : '已同步到最新快照'}<br>
+      开户时快照截至 ${esc(account.opened_on)}，此前的模拟成交属于历史回放。</p>
+      <div class="tools"><button id="paperStep" ${account.remaining ? '' : 'disabled'}>推进至下一调仓日</button>
+      <button id="paperSync" class="primary" ${account.remaining ? '' : 'disabled'}>同步至最新</button></div>`;
+    $('paperAuto').checked = account.auto;
+    $('paperAuto').disabled = false;
+    $('paperCompare').disabled = !(curve.length > 1 && !account.switched && curve[0].signal_date);
+    $('paperGap').replaceChildren();
+    $('paperSignal').replaceChildren();
+    $('paperProgress').hidden = true;
+    $('paperState').textContent = '';
+    showMonth();
+    drawChart();
+    selectDay(curve.length - 1);
+    $('paperStep').onclick = () => sync(true);
+    $('paperSync').onclick = () => sync(false);
+  }
+
   async function sync(rebalance){
     const progress=$('paperProgress'), state=$('paperState');
     const controls=['paperStep','paperSync','paperCompare','paperAuto'].map($);
@@ -378,9 +444,18 @@ async function paperPage(current, mode, id){
         progress.value=account.remaining-remaining;
         if(!r.advanced)break;
       }
-      if(live())await navigate();
+      if(live())await refreshAccountView();
     }catch(err){
-      if(live()){await navigate();notice(err.message);}
+      if(live()){notice(err.message);}
+    }finally{
+      if(live()){
+        $('paperStep').disabled = !account.remaining;
+        $('paperSync').disabled = !account.remaining;
+        $('paperCompare').disabled = !(curve.length > 1 && !account.switched && curve[0].signal_date);
+        $('paperAuto').disabled = false;
+        $('paperProgress').hidden = true;
+        $('paperState').textContent = '';
+      }
     }
   }
   $('paperStep').onclick=()=>sync(true);

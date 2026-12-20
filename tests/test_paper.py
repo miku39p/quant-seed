@@ -287,6 +287,13 @@ class PaperTests(unittest.TestCase):
         self.assertEqual(paper.overview(self.root)["accounts"][0]["error"], None)
         self.assertEqual(paper.due_accounts("2025-01-15"), [key])
 
+    def test_auto_tick_without_calendar_is_noop(self):
+        jobs.initialize()
+        policy = Resources(min_free_disk_mb=0, min_available_memory_mb=0, memory_reserve_mb=0)
+        self.create(auto=True)
+        shutil.rmtree("calendars")
+        desk.tick(lambda: self.root, policy)
+
     def test_small_account_skips_unaffordable_lot_gracefully(self):
         key = self.create(cash=500)
         plan = paper.pending(self.root, key)

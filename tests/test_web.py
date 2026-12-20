@@ -1,15 +1,24 @@
 """Single-user HTTP, queue and historical artifact boundaries without external services."""
 
 import asyncio
+import atexit
+import http.client as http_client
 import json
 import sqlite3
+import socket
 import struct
+import sys
 import tempfile
+import threading
+import time
+import types
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import chdir
 from pathlib import Path
 from unittest.mock import Mock, patch
+
+import uvicorn
 
 from ashare_quant.cli import parse_args, write_json
 from ashare_quant.web import jobs, results
@@ -20,28 +29,70 @@ ROOT = Path(__file__).resolve().parents[1]
 LOCAL = "127.0.0.1:8765"
 RUN = "backtest-20261216T080943136782Z"
 
+_SERVERS = {}
+_REAL_MONOTONIC = time.monotonic
+_REAL_TIME = time.time
+
+
+def _isolate_uvicorn_clock():
+    clock = types.ModuleType("time")
+    for name in dir(time):
+        setattr(clock, name, getattr(time, name))
+    clock.monotonic = _REAL_MONOTONIC
+    clock.time = _REAL_TIME
+    for module in tuple(sys.modules.values()):
+        if module is not None and getattr(module, "__name__", "").startswith("uvicorn."):
+            if getattr(module, "time", None) is time:
+                module.time = clock
+        elif module is not None and getattr(module, "__name__", "").startswith("asyncio."):
+            if getattr(module, "time", None) is time:
+                module.time = clock
+
+
+def _server_for(app):
+    if app in _SERVERS:
+        return _SERVERS[app][2]
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(128)
+    port = listener.getsockname()[1]
+    _isolate_uvicorn_clock()
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, lifespan="off",
+                                           log_level="error", access_log=False))
+    thread = threading.Thread(target=lambda: server.run(sockets=[listener]), name="test-uvicorn", daemon=True)
+    thread.start()
+    deadline = _REAL_MONOTONIC() + 10
+    while not server.started and thread.is_alive() and _REAL_MONOTONIC() < deadline:
+        time.sleep(.01)
+    if not server.started:
+        server.should_exit = True
+        thread.join(2)
+        listener.close()
+        raise RuntimeError("Uvicorn 测试服务启动失败")
+    _SERVERS[app] = (server, thread, port)
+    return port
+
+
+@atexit.register
+def _stop_test_servers():
+    for server, thread, _ in _SERVERS.values():
+        server.should_exit = True
+        thread.join(2)
+
 
 async def http(app, path, body=None, host=LOCAL, origin="http://" + LOCAL, extra=None):
     headers = {"host": host, "origin": origin, "content-type": "application/json",
                "x-quant-seed": "1", **(extra or {})}
     path, _, query = path.partition("?")
-    scope = dict(type="http", http_version="1.1", scheme="http", path=path,
-                 method="GET" if body is None else "POST", query_string=query.encode(),
-                 headers=[(k.encode(), v.encode()) for k, v in headers.items()])
-    messages = []
-    done = asyncio.Event()
-
-    async def receive():
-        if not done.is_set():
-            done.set()
-            return {"type": "http.request", "body": json.dumps(body).encode()}
-        await asyncio.Event().wait()
-
-    async def send(message):
-        messages.append(message)
-
-    await asyncio.wait_for(app(scope, receive, send), timeout=10)
-    return messages[0]["status"], b"".join(m.get("body", b"") for m in messages[1:])
+    conn = http_client.HTTPConnection("127.0.0.1", _server_for(app), timeout=10)
+    try:
+        raw = None if body is None else json.dumps(body).encode()
+        conn.request("GET" if body is None else "POST", path + ("?" + query if query else ""), raw, headers)
+        response = conn.getresponse()
+        return response.status, response.read()
+    finally:
+        conn.close()
 
 
 class WebTests(unittest.TestCase):

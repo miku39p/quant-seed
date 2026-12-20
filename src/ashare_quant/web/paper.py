@@ -86,7 +86,12 @@ def tick(active, policy):
         return
     with manager.lock("snapshot.lock", shared=True):
         data = active()
-        due = paper.due_accounts(calendar(data)[-1]) if paper.DATABASE.is_file() else []
+        if not (data / "calendars/day.txt").is_file():
+            return
+        trading_days = calendar(data)
+        if not trading_days:
+            return
+        due = paper.due_accounts(trading_days[-1]) if paper.DATABASE.is_file() else []
         if not due and not tracking:
             return
         with jobs.engine_lock():
