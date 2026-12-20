@@ -6,6 +6,7 @@ import re
 import shutil
 import tarfile
 import time
+from dataclasses import replace
 from datetime import date
 from pathlib import Path
 from urllib.error import HTTPError, URLError
@@ -17,7 +18,9 @@ from .base import Progress, Release
 REPO = "chenditc/investment_data"
 LATEST = f"https://api.github.com/repos/{REPO}/releases/latest"
 ARCHIVE = "qlib_bin.tar.gz"
+MANIFEST = "qlib_bin.manifest.json"
 MIB = 1024**2
+MAX_MANIFEST = 64 * 1024
 MAX_BYTES = 2048 * MIB
 MEMBER = re.compile(r"calendars/day(?:_future)?\.txt|instruments/[a-z0-9_]+\.txt|"
                     r"features/[a-z0-9]{1,20}/[a-z0-9_]+\.day\.bin")
@@ -56,12 +59,27 @@ def release_info(doc):
         if (date.fromisoformat(tag).isoformat() != tag or doc["draft"] or doc["prerelease"]):
             raise ValueError
         asset, = [a for a in doc["assets"] if a["name"] == ARCHIVE and a["state"] == "uploaded"]
+        manifest, = [a for a in doc["assets"] if a["name"] == MANIFEST and a["state"] == "uploaded"]
         digest, size = asset["digest"], asset["size"]
         if not re.fullmatch(r"sha256:[a-f0-9]{64}", digest) or type(size) is not int or not 0 < size <= MAX_BYTES:
             raise ValueError
         return Release(tag, size, digest[7:])
     except (KeyError, ValueError, TypeError):
         raise ValueError("GitHub 发布信息无效，请检查日期、行情包大小和 SHA-256") from None
+
+
+def manifest_target(release, raw):
+    """The release tag is the publication date; the manifest names the last trading day it covers."""
+    try:
+        doc = json.loads(raw)
+        target = doc["target_trade_date"]
+        if (doc["release_tag"] != release.version or doc["archive_sha256"] != "sha256:" + release.sha256
+                or doc["archive_size_bytes"] != release.size or not isinstance(target, str)
+                or date.fromisoformat(target).isoformat() != target or target > release.version):
+            raise ValueError
+        return target
+    except (KeyError, ValueError, TypeError):
+        raise ValueError("GitHub 发布的 manifest 与行情包不一致，请检查交易日和 SHA-256") from None
 
 
 def space(path, required):
@@ -139,7 +157,12 @@ class GitHubProvider:
             raw = response.read(MIB + 1)
         if len(raw) > MIB:
             raise ValueError("GitHub 发布信息过大")
-        return release_info(json.loads(raw))
+        release = release_info(json.loads(raw))
+        with fetch(f"https://github.com/{REPO}/releases/download/{release.version}/{MANIFEST}") as response:
+            manifest = response.read(MAX_MANIFEST + 1)
+        if len(manifest) > MAX_MANIFEST:
+            raise ValueError("GitHub 发布的 manifest 过大")
+        return replace(release, target=manifest_target(release, manifest))
 
     def prepare(self, release: Release, work: Path, progress: Progress, reserve: int) -> Path:
         archive, root = work / ARCHIVE, work / "snapshot"
