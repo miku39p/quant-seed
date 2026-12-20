@@ -436,36 +436,13 @@ def stored_signal(key, day):
     return result
 
 
-def _archive_from_paper(data, track, result):
-    """Persist a signal computed during paper trading back to its track if still eligible."""
-    if not DATABASE.is_file():
-        return
-    days, schedule = _calendar(data)
-    with archive_lock(), database() as db:
-        row = db.execute("SELECT * FROM tracks WHERE id=?", (track["id"],)).fetchone()
-        if row is None:
-            return
-        _, status = _refresh_source(db, row)
-        if status != "ready":
-            return
-        saved = json.loads(row["spec"])
-        if any(saved[k] != track["spec"][k] for k in ("portfolio", "strategies", "trading")):
-            return
-        day = result["signal_date"]
-        interval = saved["portfolio"]["interval"]
-        if row["start"] not in schedule or day not in schedule:
-            return
-        offset = schedule.index(day) - schedule.index(row["start"])
-        if offset < 0 or offset % interval != 0:
-            return
-        _save(db, row["id"], result)
-
-
-def track_signal(data, track, day):
-    """Use the archived signal, otherwise compute and share it back to the signal track."""
-    stored = stored_signal(track["id"], day)
+def ensure_signal(data, key, day):
+    """Return the archived signal, asking this track to generate and save it when missing."""
+    stored = stored_signal(key, day)
     if stored is not None:
         return stored
-    result = _generate(data, track["spec"], track["case_key"], day)
-    _archive_from_paper(data, track, result)
-    return result
+    advance(data, key, day=day)
+    stored = stored_signal(key, day)
+    if stored is None:
+        raise ValueError(f"信号记录未能生成 {day} 的信号")
+    return stored
