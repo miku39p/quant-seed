@@ -22,7 +22,7 @@ function showMarket(){
       const busy=['queued','running'].includes(task.state);
       const failed=task.state==='failed';
       const latest=task.latest;
-      const fresh=latest&&local.last&&latest.version<=local.last;
+      const fresh=Boolean(latest&&local.last&&latest.target<=local.last);
       const message=pinned?'已用 --data 固定本地目录，网页更新已关闭。':
         !online?'更新服务未启动，请检查服务状态。':busy||failed||task.action==='update'||task.action==='cleanup'?
           (task.trigger==='auto'?'自动更新：':'')+task.stage:'';
@@ -35,8 +35,8 @@ function showMarket(){
         <div><div class="marketStats">
           <div><small>本地截止日</small><strong>${esc(local.last||'暂无行情')}</strong>
             <small>${local.days?num(local.days)+' 个交易日':'首次使用请下载'}</small></div>
-          <div><small>远端版本</small><strong>${esc(latest?.version||'—')}</strong>
-            <small>${latest?'下载 '+marketSize(latest.size):'检查后显示'}</small></div>
+          <div><small>远端截止日</small><strong>${esc(latest?.target||'—')}</strong>
+            <small>${latest?(latest.version!==latest.target?'发布 '+esc(latest.version)+' · ':'')+'下载 '+marketSize(latest.size):'检查后显示'}</small></div>
         </div>
         <div class="row marketMeta"><small>${pinned?'本地目录':esc(source.name)+(source.mode==='full'?' · 全量':' · 增量')}</small>
           <small>磁盘可用 ${marketSize(free)}</small></div>
