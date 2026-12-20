@@ -11,7 +11,7 @@ from ..config import UNIVERSES
 from ..quality import calendar, membership
 from ..strategy_display import strategy_catalog
 from ..strategies._expressions import validate_expressions
-from .lab import display_signal, known_signal, list_factors, load_signal, signal_display
+from .lab import display_signal, known_signal, load_signal
 from .labels import DEFAULT_HORIZONS, MAX_HORIZON, ENTRY_RULE, forward_returns, parse_horizons
 from .params import resolve_parameters
 
@@ -28,15 +28,8 @@ BLOCK_CELLS = 500_000
 def factor_catalog():
     """Every strategy score is available for factor research."""
     models = strategy_catalog()
-    signals = dict(models["models"])
-    warnings = list(models["warnings"])
-    for item in list_factors():
-        try:
-            signals[item["key"]] = signal_display(item)
-        except (ValueError, OSError, RecursionError) as exc:
-            warnings.append(f"{item['title']} 无法加载：{exc}")
     return {
-        "signals": signals,
+        "signals": models["models"],
         "universes": UNIVERSES,
         "default_universe": "csi300",
         "default_horizons": list(DEFAULT_HORIZONS),
@@ -45,7 +38,7 @@ def factor_catalog():
         "max_groups": MAX_GROUPS,
         "max_horizon": MAX_HORIZON,
         "entry_rule": ENTRY_RULE,
-        "warnings": warnings,
+        "warnings": models["warnings"],
     }
 
 

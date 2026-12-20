@@ -7,6 +7,7 @@ import math
 import re
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
@@ -422,7 +423,9 @@ class _Walk:
             raise ValueError(f"节点包含不支持的字段：{', '.join(sorted(extra))}")
 
 
+@lru_cache(maxsize=256)
 def _warmup(expression):
+    """Validate an expression and cache its required historical window."""
     import qlib
     from qlib.config import C
     from qlib.constant import REG_CN
@@ -642,16 +645,20 @@ class CustomFactor:
     def __init__(self, record):
         self.record = record
         self.parameters = record["parameters"]
+        self._compiled_cache = {}
 
     def _compiled(self, args):
-        params = {key: getattr(args, key) for key in self.parameters}
-        return compile_factor({
-            "title": self.record["title"],
-            "description": self.record["description"],
-            "direction": self.record["direction"],
-            "tree": self.record["tree"],
-            "parameters": self.record["parameters"],
-        }, params=params)
+        key = tuple(getattr(args, name) for name in self.parameters)
+        if key not in self._compiled_cache:
+            params = dict(zip(self.parameters, key, strict=True))
+            self._compiled_cache[key] = compile_factor({
+                "title": self.record["title"],
+                "description": self.record["description"],
+                "direction": self.record["direction"],
+                "tree": self.record["tree"],
+                "parameters": self.record["parameters"],
+            }, params=params)
+        return self._compiled_cache[key]
 
     def history(self, args):
         return self._compiled(args)["warmup"]
