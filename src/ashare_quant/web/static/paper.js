@@ -217,11 +217,6 @@ async function paperPage(current, mode, id){
   // Operation log calendar
   let month = account.day.slice(0,7);
   let selectedDay = null;
-  const shift = (ym, delta) => {
-    const [y,m] = ym.split('-').map(Number);
-    const d = new Date(Date.UTC(y, m-1+delta, 1));
-    return d.toISOString().slice(0,7);
-  };
   function logEntries(entries){
     if(!entries.length) return '<p class="empty">当天没有操作记录。</p>';
     return entries.map(e => {
@@ -240,24 +235,15 @@ async function paperPage(current, mode, id){
   }
   function showMonth(){
     const days = logs.filter(d => d.day.startsWith(month));
-    $('logMonth').textContent = `${month.slice(0,4)} 年 ${Number(month.slice(5))} 月`;
-    const active = Object.fromEntries(days.map(d=>[d.day,d]));
-    const [y,m] = month.split('-').map(Number);
-    const lead = (new Date(Date.UTC(y, m-1, 1)).getUTCDay() + 6) % 7;
-    const count = new Date(Date.UTC(y, m, 0)).getUTCDate();
-    let cells = ['一','二','三','四','五','六','日'].map(w=>`<span class="log-week">${w}</span>`).join('');
-    cells += '<span></span>'.repeat(lead);
-    for(let d=1; d<=count; d++){
-      const day = `${month}-${String(d).padStart(2,'0')}`;
-      const hit = active[day];
-      cells += hit ? `<button type="button" class="log-day active${day===selectedDay?' selected':''}" data-day="${day}"
-        title="${esc(hit.kinds.join('、'))}"><b>${d}</b><small>${esc(hit.kinds.join(' '))}</small></button>`
-        : `<span class="log-day">${d}</span>`;
-    }
+    $('logMonth').textContent = monthLabel(month);
+    const active = new Map(days.map(d => [d.day, d]));
+    const cells = monthCalendarCells(month, active, selectedDay,
+      (d, day, hit, selected) => `<button type="button" class="log-day active${selected ? ' selected' : ''}" data-day="${day}"
+        title="${esc(hit.kinds.join('、'))}"><b>${d}</b><small>${esc(hit.kinds.join(' '))}</small></button>`);
     $('logCalendar').innerHTML = cells;
     const pick = selectedDay && selectedDay.startsWith(month) ? selectedDay : days.length ? days.at(-1).day : null;
     selectedDay = pick;
-    $('logDetail').innerHTML = pick ? `<h3>${esc(pick)}</h3>` + logEntries(active[pick].entries)
+    $('logDetail').innerHTML = pick ? `<h3>${esc(pick)}</h3>` + logEntries(active.get(pick).entries)
       : '<p class="empty">本月没有操作记录。</p>';
     $('logCalendar').querySelectorAll('[data-day]').forEach(b=>b.classList.toggle('selected', b.dataset.day===pick));
   }
@@ -265,8 +251,8 @@ async function paperPage(current, mode, id){
     const btn = e.target.closest('[data-day]');
     if(btn){ selectedDay = btn.dataset.day; showMonth(); }
   };
-  $('logPrev').onclick = () => { month = shift(month,-1); selectedDay = null; showMonth(); };
-  $('logNext').onclick = () => { month = shift(month,1); selectedDay = null; showMonth(); };
+  $('logPrev').onclick = () => { month = shiftMonth(month,-1); selectedDay = null; showMonth(); };
+  $('logNext').onclick = () => { month = shiftMonth(month,1); selectedDay = null; showMonth(); };
   showMonth();
 
   let dates = curve.map(c=>c.day);

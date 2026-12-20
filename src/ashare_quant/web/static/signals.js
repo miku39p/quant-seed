@@ -1,5 +1,27 @@
 'use strict';
 
+// Shared monthly calendar grid: marks maps each marked day (YYYY-MM-DD) to its cell content.
+function shiftMonth(ym, delta){
+  const [y, m] = ym.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1 + delta, 1)).toISOString().slice(0, 7);
+}
+function monthLabel(ym){
+  return `${ym.slice(0, 4)} 年 ${Number(ym.slice(5))} 月`;
+}
+function monthCalendarCells(month, marks, selected, cell){
+  const [y, m] = month.split('-').map(Number);
+  const lead = (new Date(Date.UTC(y, m - 1, 1)).getUTCDay() + 6) % 7;
+  const count = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  let cells = ['一','二','三','四','五','六','日'].map(w => `<span class="log-week">${w}</span>`).join('');
+  cells += '<span></span>'.repeat(lead);
+  for (let d = 1; d <= count; d++) {
+    const day = `${month}-${String(d).padStart(2, '0')}`;
+    cells += marks.has(day) ? cell(d, day, marks.get(day), day === selected) : `<span class="log-day">${d}</span>`;
+  }
+  return cells;
+}
+
+
 const signalRecordsApi = 'signals/records';
 const signalTitle = record => record.name + '的信号';
 const signalRecordLink = record => '#signals/' + record.id;
@@ -60,18 +82,34 @@ async function signalsPage(current, id, event){
         const later = at > 0 ? history[at - 1] : null, earlier = at >= 0 && at < history.length - 1 ? history[at + 1] : null;
         return `<div class="dayNav signalDayNav">
         <button type="button" id="signalPrev" ${earlier ? `data-event="${earlier.id}"` : 'disabled'}>上一个信号日</button>
-        ${history.length > 1 ? `<select id="signalEvent" class="signalDayChoice" aria-label="信号日期">${history.map(item => option(item.id, item.day, signal.id)).join('')}</select>`
-          : `<span class="signalDayChoice">${esc(signal.day)}</span>`}
+        <span class="signalDayChoice">${esc(signal.day)}</span>
         <button type="button" id="signalNext" ${later ? `data-event="${later.id}"` : 'disabled'}>下一个信号日</button>
-      </div>`;
+      </div>
+      <section class="signalCalendar"><div class="row"><h2>信号日历</h2><div class="tools"><button type="button" id="signalMonthPrev">上月</button>
+        <strong id="signalMonth"></strong><button type="button" id="signalMonthNext">下月</button></div></div>
+        <div class="log-calendar" id="signalCalendar"></div>
+        <p class="hint">带点的日期有信号，点击查看。</p></section>`;
       })()}
       <div id="sigResult"></div>`;
-    const historySelect = $('signalEvent');
-    if (historySelect) historySelect.onchange = () => { location.hash = signalRecordLink(track) + '/' + historySelect.value; };
     for (const id of ['signalPrev', 'signalNext']) {
       const button = $(id);
       button.onclick = () => { if (button.dataset.event) location.hash = signalRecordLink(track) + '/' + button.dataset.event; };
     }
+    const signalDays = new Map(history.map(item => [item.day, item.id]));
+    let signalMonth = signal.day.slice(0, 7);
+    const drawSignalMonth = () => {
+      $('signalMonth').textContent = monthLabel(signalMonth);
+      $('signalCalendar').innerHTML = monthCalendarCells(signalMonth, signalDays, signal.day,
+        (d, day, id, selected) => `<button type="button" class="log-day active signal-day${selected ? ' selected' : ''}"
+          data-event="${id}" data-day="${day}" aria-pressed="${selected}" aria-label="${day} 信号"><b>${d}</b><i class="signal-dot" aria-hidden="true"></i></button>`);
+    };
+    $('signalCalendar').onclick = e => {
+      const btn = e.target.closest('[data-event]');
+      if (btn && Number(btn.dataset.event) !== signal.id) location.hash = signalRecordLink(track) + '/' + btn.dataset.event;
+    };
+    $('signalMonthPrev').onclick = () => { signalMonth = shiftMonth(signalMonth, -1); drawSignalMonth(); };
+    $('signalMonthNext').onclick = () => { signalMonth = shiftMonth(signalMonth, 1); drawSignalMonth(); };
+    drawSignalMonth();
     renderPureSignalResult(result, track.name);
     return;
   }
