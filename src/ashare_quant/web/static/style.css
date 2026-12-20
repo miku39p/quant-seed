@@ -710,6 +710,7 @@ a.runDates{min-height:32px;color:var(--green)}
 .risk-kv span{color:var(--quiet);white-space:nowrap}
 .risk-kv strong{text-align:right;font-weight:600;color:var(--ink)}
 .risk-rule-group{border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin:12px 0 0}
+.risk-rule-group.inactive .risk-fields{opacity:.5}
 .risk-rule-group .check{margin:0 0 8px}
 .risk-fields{grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;margin-top:6px}
 .risk-banner{background:#edf6f2;border:1px solid #cde4d9;border-radius:12px;padding:12px 16px;margin-top:14px;font-size:13px;color:var(--ink)}
