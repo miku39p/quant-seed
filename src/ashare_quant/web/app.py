@@ -182,6 +182,15 @@ def create_app(args):
         from ..paper import overview
         return JSONResponse(overview(active()))
 
+    @manager.lock("snapshot.lock", shared=True, wait=True)
+    def paper_preview(request):
+        from ..paper import preview_open
+        raw_id = request.query_params.get("track_id", "")
+        if not raw_id.isdigit():
+            raise ValueError("请选择有效的信号记录")
+        start = request.query_params.get("start", "")
+        return JSONResponse(preview_open(active(), int(raw_id), start))
+
     def check_account(request):
         from ..cleanup import archive_lock
         with jobs.engine_lock(), archive_lock():
@@ -205,7 +214,10 @@ def create_app(args):
             if len(raw) + len(chunk) > MAX_BODY:
                 return JSONResponse({"error": "请求超过 64 KiB"}, 413)
             raw.extend(chunk)
-        body = json.loads(raw, object_pairs_hook=_unique)
+        if request.method == "DELETE" and not raw:
+            body = {}
+        else:
+            body = json.loads(raw, object_pairs_hook=_unique)
         if request.url.path == "/api/market":
             if isinstance(body, dict) and body.get("action") == "schedule":
                 return JSONResponse(await run_in_threadpool(manager.set_schedule, body, args.data))
@@ -315,6 +327,7 @@ def create_app(args):
         Route("/api/risk/{preset_id:int}", submit, methods=["PUT", "DELETE"]),
         Route("/api/paper", paper_overview),
         Route("/api/paper", submit, methods=["POST"]),
+        Route("/api/paper/preview", paper_preview),
         Route("/api/paper/accounts/{account_id:int}", desk.reader(active)),
         Route("/api/paper/accounts/{account_id:int}/history", desk.reader(active)),
         Route("/api/paper/accounts/{account_id:int}/session", desk.reader(active)),
@@ -355,9 +368,10 @@ def create_app(args):
             origin = "https://" + host
         else:
             return PlainTextResponse("无权访问", 403)
+        needs_json = request.method not in ("GET", "HEAD", "DELETE") or bool(h.get("content-type"))
         if request.method not in ("GET", "HEAD") and (
                 h.get("origin") != origin or h.get("x-quant-seed") != "1"
-                or h.get("content-type", "").split(";")[0] != "application/json"):
+                or (needs_json and h.get("content-type", "").split(";")[0] != "application/json")):
             return PlainTextResponse("请求来源或格式错误", 403)
         try:
             response = await call_next(request)

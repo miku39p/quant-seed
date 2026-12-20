@@ -167,19 +167,26 @@ class PortfolioStrategy(BaseStrategy):
         rows = self.plan[start]
         self.signal_date = self.plan_dates.get(start) or (rows[0]["signal_date"] if rows else (self._last_close_date or start))
         blocked = set()
-        exposure_scale = 1.0
+        exposure_cap = None
         if self.risk.active:
             act = self.risk.consume_open_actions(is_rebalance=True)
             blocked = act["blocked"]
-            exposure_scale = act["exposure_scale"]
+            exposure_cap = act["exposure_cap"]
+
+        eligible = [row for row in rows if row["instrument"] not in blocked and row["target_weight"] > 0]
+        total_weight = fsum(row["target_weight"] for row in eligible)
+        scale = 1.0
+        if exposure_cap is not None:
+            if exposure_cap <= 0:
+                scale = 0.0
+            elif total_weight > exposure_cap + 1e-12:
+                scale = exposure_cap / total_weight
 
         value = self.trade_position.calculate_value()
         targets = {}
-        for row in rows:
+        for row in eligible:
             code = row["instrument"]
-            if code in blocked:
-                continue
-            weight = row["target_weight"] * exposure_scale
+            weight = row["target_weight"] * scale
             if weight <= 0:
                 continue
             # Signal prices are adjusted. Today's factor restates them as an ex-date

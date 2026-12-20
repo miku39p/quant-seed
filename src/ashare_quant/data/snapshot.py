@@ -61,13 +61,23 @@ def describe(path):
                 size=disk_bytes(path, file.stat().st_mtime_ns) if days else 0)
 
 
-def validate(root, previous, version):
+def expected_end(path):
+    """Last trading day a snapshot must end on. Snapshots from before manifests use their directory name."""
+    file = path / "source.json"
+    if file.is_file():
+        end = json.loads(file.read_text()).get("target")
+        if dated(end):
+            return end
+    return path.name
+
+
+def validate(root, previous, end):
     from ..config import DEFAULT_BENCHMARK, UNIVERSES
     from ..quality import FIELDS, benchmark_windows, calendar, membership
 
     days = calendar(root)
-    if days[-1] != version:
-        raise ValueError("交易日历末日与发布版本不符")
+    if days[-1] != end:
+        raise ValueError("交易日历末日与发布的交易日不符")
     if previous is not None and (previous / "calendars/day.txt").exists():
         old = calendar(previous)
         if len(old) >= len(days) or days[:len(old)] != old:

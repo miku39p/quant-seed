@@ -60,6 +60,12 @@ function riskSummaryText(snap) {
   return tags.length ? `${name}（${tags.join(' · ')}）` : name;
 }
 
+function canonicalRiskJson(value) {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value);
+  if (Array.isArray(value)) return '[' + value.map(canonicalRiskJson).join(',') + ']';
+  return '{' + Object.keys(value).sort().map(k => JSON.stringify(k) + ':' + canonicalRiskJson(value[k])).join(',') + '}';
+}
+
 function riskSelectHtml(kind, currentSnap, presets, { inheritOption = false } = {}) {
   const list = (presets && presets[kind]) || [];
   const parts = [];
@@ -68,8 +74,9 @@ function riskSelectHtml(kind, currentSnap, presets, { inheritOption = false } = 
   }
   parts.push(`<option value=""${!inheritOption && !currentSnap ? ' selected' : ''}>无</option>`);
   let matched = false;
+  const snapCfg = currentSnap ? canonicalRiskJson(currentSnap.config) : null;
   for (const item of list) {
-    const sel = !inheritOption && currentSnap && currentSnap.preset_id === item.id;
+    const sel = !inheritOption && currentSnap && currentSnap.preset_id === item.id && snapCfg === canonicalRiskJson(item.config);
     if (sel) matched = true;
     parts.push(`<option value="${item.id}"${sel ? ' selected' : ''}>${esc(item.name)}</option>`);
   }
@@ -251,6 +258,8 @@ async function riskPage(current) {
   function openForm(item, defaultKind) {
     const isEdit = Boolean(item);
     let kind = isEdit ? item.kind : defaultKind;
+    let draftName = item?.name || '';
+    let draftDesc = item?.description || '';
     const cfg = item?.config || {};
 
     function renderFormBody() {
@@ -328,13 +337,13 @@ async function riskPage(current) {
         <form id="riskForm">
           <h2 id="riskDialogTitle">${isEdit ? '编辑风控模板' : '新建风控模板'}</h2>
           <div class="fields risk-fields">
-            <label>模板名称<input name="name" maxlength="64" required value="${esc(item?.name || '')}" placeholder="例如，沪深300均线防回撤"></label>
+            <label>模板名称<input name="name" maxlength="64" required value="${esc(draftName)}" placeholder="例如，沪深300均线防回撤"></label>
             <label>风控类型<select name="kind"${isEdit ? ' disabled' : ''}>
               <option value="signal"${kind === 'signal' ? ' selected' : ''}>信号风控</option>
               <option value="account"${kind === 'account' ? ' selected' : ''}>账户风控</option>
             </select></label>
           </div>
-          <label>说明（可选）<input name="description" maxlength="300" value="${esc(item?.description || '')}" placeholder="简要记录适用场景或参数意图"></label>
+          <label>说明（可选）<input name="description" maxlength="300" value="${esc(draftDesc)}" placeholder="简要记录适用场景或参数意图"></label>
           <div id="riskRulesBox">${rulesHtml}</div>
           <p class="error" id="riskFormError" role="alert" hidden></p>
           <div class="row list">
@@ -348,6 +357,8 @@ async function riskPage(current) {
       const form = $('riskForm');
       if (!isEdit) {
         form.elements.kind.onchange = e => {
+          draftName = form.elements.name.value;
+          draftDesc = form.elements.description.value;
           kind = e.target.value;
           renderFormBody();
         };

@@ -9,9 +9,10 @@ Progress = Callable[[str, int], None]
 
 @dataclass(frozen=True)
 class Release:
-    version: str
+    version: str  # publication tag, used only to name the snapshot directory
     size: int
     sha256: str
+    target: str = ""  # last trading day the archive covers, from its manifest
 
 
 class Provider(Protocol):

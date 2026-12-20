@@ -1,6 +1,6 @@
 # Qlib 开发笔记
 
-2026-12-16 更新。[本地开发](../../README.md#快速运行)直接使用 `refs/qlib` 中的 Qlib 源码，发布时从同一个子模块构建 wheel。初始基线取自上游 `main` 的 [8a1650373148](https://github.com/microsoft/qlib/tree/8a165037314818e6d6b93dc165841e5582063a74)，本地开发版本为 `0.9.9.dev1`。
+2026-12-16 更新。[本地开发](../../README.md#快速开始)直接使用 `refs/qlib` 中的 Qlib 源码，发布时从同一个子模块构建 wheel。初始基线取自上游 `main` 的 [8a1650373148](https://github.com/microsoft/qlib/tree/8a165037314818e6d6b93dc165841e5582063a74)，本地开发版本为 `0.9.9.dev1`。
 
 ## 1. 在本项目中的用途
 

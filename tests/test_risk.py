@@ -307,19 +307,30 @@ class AccountRiskTests(unittest.TestCase):
         self.assertEqual(tracker.cooldowns["SH600002"], 2)
         self.assertEqual(tracker.dd_remaining, 2)
 
-        # Next day open (non-rebalance): force sells and portfolio reduction returned and cleared
+        # Next day open (non-rebalance): force sells and portfolio reduction returned
         act = tracker.consume_open_actions(is_rebalance=False)
         self.assertEqual(act["force_sells"], ["SH600001", "SH600002"])
         self.assertEqual(act["portfolio_reduce"], 0.5)
+        # Simulate both sells filled completely
+        sell_dir = SimpleNamespace(name="SELL")
+        tracker.on_fills(
+            fills=[
+                (SimpleNamespace(stock_id="SH600001", direction=sell_dir, amount=100, deal_amount=100), 440.0, 5.0, 4.4),
+                (SimpleNamespace(stock_id="SH600002", direction=sell_dir, amount=100, deal_amount=100), 1050.0, 5.0, 10.5),
+            ],
+            holdings_after={},
+        )
+        self.assertEqual(tracker.pending_sells, [])
+        self.assertIsNone(tracker.pending_portfolio_reduce)
 
         # Day 2 close: cooldowns tick to 1, dd_remaining ticks to 1
         tracker.on_close("2025-01-13", 84_000.0, {})
         self.assertEqual(tracker.cooldowns["SH600001"], 1)
         self.assertEqual(tracker.dd_remaining, 1)
-        # Rebalance on Day 3 open while still in cooldown & drawdown: blocked + exposure_scale 0.5
+        # Rebalance on Day 3 open while still in cooldown & drawdown: blocked + exposure_cap 0.5
         rebal = tracker.consume_open_actions(is_rebalance=True)
         self.assertIn("SH600001", rebal["blocked"])
-        self.assertEqual(rebal["exposure_scale"], 0.5)
+        self.assertEqual(rebal["exposure_cap"], 0.5)
 
         # Day 3 close: cooldowns expire, dd_remaining reaches 0 -> recovery & nav_peak reset to 84,000!
         events3 = tracker.on_close("2025-01-14", 84_000.0, {})
@@ -327,6 +338,176 @@ class AccountRiskTests(unittest.TestCase):
         self.assertEqual(tracker.dd_remaining, 0)
         self.assertAlmostEqual(tracker.nav_peak, 84_000.0)
         self.assertTrue(any(e["rule"] == "portfolio_recovery" for e in events3))
+
+    def test_corporate_action_cash_dividend_adjusts_entry_cost(self):
+        acc_risk = {
+            "kind": "account", "name": "止损10%",
+            "config": {"stop_loss": {"enabled": True, "threshold": 0.10}, "cooldown_days": 3},
+        }
+        tracker = risk.AccountRiskTracker(acc_risk, initial_equity=100_000.0)
+        tracker.entry_costs = {"SH600001": 10.0}
+        tracker.peak_closes = {"SH600001": 10.0}
+        # Ex-dividend of 1.5 RMB/share drops price from 10.0 to 8.5 (-15% unadjusted, 0% total return)
+        tracker.on_corporate_action("SH600001", multiple=1.0, dividend=1.5, shares_after=1000)
+        self.assertAlmostEqual(tracker.entry_costs["SH600001"], 8.5)
+        self.assertAlmostEqual(tracker.peak_closes["SH600001"], 8.5)
+        events = tracker.on_close("2025-01-10", 100_000.0, {"SH600001": 8.5})
+        self.assertEqual(events, [])
+        self.assertEqual(tracker.pending_sells, [])
+
+    def test_unfilled_risk_sell_retries_without_duplicate_events_or_cooldown_reset(self):
+        acc_risk = {
+            "kind": "account", "name": "止损10%",
+            "config": {"stop_loss": {"enabled": True, "threshold": 0.10}, "cooldown_days": 3},
+        }
+        tracker = risk.AccountRiskTracker(acc_risk, initial_equity=100_000.0)
+        tracker.entry_costs = {"SH600001": 10.0}
+        tracker.peak_closes = {"SH600001": 10.0}
+
+        # Day 1 close: triggers stop-loss
+        ev1 = tracker.on_close("2025-01-10", 88_000.0, {"SH600001": 8.8})
+        self.assertEqual(len(ev1), 1)
+        self.assertEqual(tracker.pending_sells, ["SH600001"])
+        self.assertEqual(tracker.cooldowns["SH600001"], 3)
+
+        # Day 2 open: limit-down -> order unfilled, position still held!
+        sell_dir = SimpleNamespace(name="SELL")
+        act1 = tracker.consume_open_actions(is_rebalance=False)
+        self.assertEqual(act1["force_sells"], ["SH600001"])
+        tracker.on_fills(
+            fills=[(SimpleNamespace(stock_id="SH600001", direction=sell_dir, amount=1000, deal_amount=0), 0.0, 0.0, 8.0)],
+            holdings_after={"SH600001": 1000},
+        )
+        # Still pending for retry on Day 3
+        self.assertEqual(tracker.pending_sells, ["SH600001"])
+
+        # Day 2 close: still down, must NOT emit duplicate stop_loss event or reset cooldown to 3
+        ev2 = tracker.on_close("2025-01-13", 80_000.0, {"SH600001": 8.0})
+        self.assertEqual(ev2, [])
+        self.assertEqual(tracker.pending_sells, ["SH600001"])
+        self.assertEqual(tracker.cooldowns["SH600001"], 2)
+
+        # Day 3 open: retries and fills completely -> cleared from pending_sells
+        act2 = tracker.consume_open_actions(is_rebalance=False)
+        self.assertEqual(act2["force_sells"], ["SH600001"])
+        tracker.on_fills(
+            fills=[(SimpleNamespace(stock_id="SH600001", direction=sell_dir, amount=1000, deal_amount=1000), 8000.0, 12.0, 8.0)],
+            holdings_after={},
+        )
+        self.assertEqual(tracker.pending_sells, [])
+
+    def test_portfolio_drawdown_reduced_exposure_is_absolute_cap_on_rebalance_day(self):
+        # With exposure=0.8 and reduced_exposure=0.5, actual position weight during drawdown must cap near 0.5 (not 0.4)
+        acc_risk = {
+            "kind": "account", "name": "回撤降仓至50%",
+            "config": {
+                "portfolio_drawdown": {"enabled": True, "max_drawdown": 0.05, "reduced_exposure": 0.5, "recovery_days": 5},
+            },
+        }
+        doc = {
+            "version": 1,
+            "cases": {
+                "cap_case": {
+                    "portfolio": {"universe": "csi300", "exposure": 0.8, "interval": 2},
+                    "strategies": [{"name": "momentum", "weight": 1, "count": 2, "params": {"lookback": 2}}],
+                    "account_risk": acc_risk,
+                },
+                "low_case": {
+                    "portfolio": {"universe": "csi300", "exposure": 0.3, "interval": 2},
+                    "strategies": [{"name": "momentum", "weight": 1, "count": 2, "params": {"lookback": 2}}],
+                    "account_risk": acc_risk,
+                },
+            },
+        }
+        Path("cap.json").write_text(json.dumps(doc))
+        args = parse_args(["backtest", "--config", "cap.json", "--start", self.dates[5],
+                           "--end", self.dates[9], "--data", ".", "--cash", "100000"])
+        root = run_experiment(args)
+        # Verify cap_case triggered portfolio_drawdown on dates[6] and rebalanced on dates[7] to ~50% (NOT 40%)
+        ev_cap = json.loads((root / "cases/cap_case/risk_events.json").read_text())
+        self.assertTrue(any(e["rule"] == "portfolio_drawdown" for e in ev_cap["account_risk_events"]))
+        eq_cap = pd.read_csv(root / "cases/cap_case/equity.csv").set_index("datetime")
+        row7 = eq_cap.loc[self.dates[7]]
+        invested_ratio_cap = 1.0 - float(row7["cash"]) / float(row7["account"])
+        self.assertGreater(invested_ratio_cap, 0.45)
+        self.assertLess(invested_ratio_cap, 0.55)
+        # Verify low_case (exposure=0.3 < 0.5) stays near ~30% even if drawdown triggers (never scaled down to 15%)
+        eq_low = pd.read_csv(root / "cases/low_case/equity.csv").set_index("datetime")
+        row7_low = eq_low.loc[self.dates[7]]
+        invested_ratio_low = 1.0 - float(row7_low["cash"]) / float(row7_low["account"])
+        self.assertGreater(invested_ratio_low, 0.25)
+        self.assertLess(invested_ratio_low, 0.35)
+
+    def test_set_account_risk_seeds_existing_holdings_and_clears_stale_state(self):
+        # Open an account WITHOUT account_risk, advance until it holds SH600002 (day 5),
+        # then enable stop-loss 10% and verify existing holdings get seeded and trigger stop-loss on day 6 -> sell day 7!
+        doc = {
+            "version": 1,
+            "cases": {
+                "plain": {
+                    "portfolio": {"universe": "csi300", "exposure": 0.9, "interval": 5},
+                    "strategies": [{"name": "momentum", "weight": 1, "count": 2, "params": {"lookback": 2}}],
+                }
+            },
+        }
+        Path("plain.json").write_text(json.dumps(doc))
+        args = parse_args(["backtest", "--config", "plain.json", "--start", self.dates[5],
+                           "--end", self.dates[10], "--data", ".", "--cash", "100000"])
+        root = run_experiment(args)
+        track = signal_tracks.create(self.root, run_id=root.name, case_key="plain", start=self.dates[4])
+        opened = paper.open_account(
+            self.root, name="中途开风控", track_id=track["id"], cash=100_000,
+            start=self.dates[4], benchmark="SH000300", account_risk=None,
+        )
+        # Advance through dates[5] so account holds SH600001 and SH600002
+        paper.advance(self.root, opened["id"], until=self.dates[5], limit=5)
+        # Now attach 10% stop-loss mid-flight!
+        acc_risk = {
+            "kind": "account", "name": "中途止损10%",
+            "config": {"stop_loss": {"enabled": True, "threshold": 0.10}, "cooldown_days": 3},
+        }
+        paper.set_account_risk(opened["id"], acc_risk)
+        # Advance through dates[7]: SH600002 drops -22% on dates[6] -> MUST trigger stop-loss and sell on dates[7]!
+        paper.advance(self.root, opened["id"], until=self.dates[7], limit=5)
+        s6 = paper.session(opened["id"], self.dates[6])
+        self.assertTrue(any(e["rule"] == "stop_loss" and e["instrument"] == "SH600002"
+                            for e in s6["book"].get("risk_events", [])))
+        s7 = paper.session(opened["id"], self.dates[7])
+        self.assertTrue(any(o["instrument"] == "SH600002" and o["side"] == "SELL"
+                            for o in s7["book"]["orders"]))
+        # Verify switching risk resets stale cooldowns/pending_sells
+        paper.set_account_risk(opened["id"], acc_risk)
+        s7_after = paper.session(opened["id"], self.dates[7])
+        rs = s7_after["book"].get("risk_state", {})
+        self.assertEqual(rs.get("cooldowns"), {})
+        self.assertEqual(rs.get("pending_sells"), [])
+        self.assertEqual(rs.get("dd_remaining"), 0)
+
+    def test_web_audit_passes_with_non_rebalance_account_risk_sells(self):
+        from ashare_quant.web import audit as web_audit
+
+        acc_risk = {
+            "kind": "account", "name": "个股止损10%",
+            "config": {"stop_loss": {"enabled": True, "threshold": 0.10}, "cooldown_days": 5},
+        }
+        doc = {
+            "version": 1,
+            "cases": {
+                "audit_case": {
+                    "portfolio": {"universe": "csi300", "exposure": 0.9, "interval": 5},
+                    "strategies": [{"name": "momentum", "weight": 1, "count": 2, "params": {"lookback": 2}}],
+                    "account_risk": acc_risk,
+                }
+            },
+        }
+        Path("audit_bt.json").write_text(json.dumps(doc))
+        args = parse_args(["backtest", "--config", "audit_bt.json", "--start", self.dates[5],
+                           "--end", self.dates[10], "--data", ".", "--cash", "100000"])
+        root = run_experiment(args)
+        stats = web_audit.audit(self.root, root.name, "audit_case")
+        self.assertEqual(stats["errors"], 0)
+        self.assertEqual(stats["samples"], [])
+        self.assertGreater(stats["orders"], 0)
 
     def test_backtest_and_paper_end_to_end_consistency_with_non_rebalance_stop_loss(self):
         # Interval = 5 (only rebalances on day 5 and day 10), so SH600002 dropping on day 6 triggers
@@ -434,8 +615,9 @@ class RiskWebApiTests(unittest.TestCase):
         self.assertEqual(upd.status_code, 200)
         self.assertEqual(upd.json()["name"], "API信号风控v2")
 
-        # Delete
-        deleted = self.client.request("DELETE", f"/api/risk/{pid}", headers=self.headers, json={})
+        # Delete WITHOUT body or Content-Type header (standard browser fetch DELETE)
+        no_ct_headers = {"Origin": "http://127.0.0.1:8765", "X-Quant-Seed": "1"}
+        deleted = self.client.delete(f"/api/risk/{pid}", headers=no_ct_headers)
         self.assertEqual(deleted.status_code, 200)
         self.assertTrue(deleted.json()["deleted"])
         self.assertEqual(self.client.get(f"/api/risk/{pid}").status_code, 404)

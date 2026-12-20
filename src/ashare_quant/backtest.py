@@ -144,7 +144,7 @@ def simulate(args, case, period, progress=None):
     del samples
     with warnings.catch_warnings():
         warnings.filterwarnings("ignore", "Mean of empty slice", RuntimeWarning,
-                                module=r"qlib.utils.index_data")
+                                module=r"qlib\.utils\.index_data")
         daily, positions = backtest_daily(
             days[0], days[-1], strategy=strategy, account=args.cash,
             benchmark=period.benchmark.copy(), exchange_kwargs={"exchange": exchange},

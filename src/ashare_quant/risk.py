@@ -625,7 +625,8 @@ class AccountRiskTracker:
             self.peak_closes.pop(code, None)
             return
         if code in self.entry_costs and multiple > 0:
-            self.entry_costs[code] = self.entry_costs[code] / multiple
+            adjusted_cost = (self.entry_costs[code] - dividend) / multiple
+            self.entry_costs[code] = max(adjusted_cost, 1e-6)
         if code in self.peak_closes and multiple > 0:
             adjusted = (self.peak_closes[code] - dividend) / multiple
             if adjusted > 0:
@@ -634,23 +635,26 @@ class AccountRiskTracker:
     def blocked_codes(self):
         return set(self.cooldowns) | set(self.pending_sells)
 
-    def portfolio_exposure_scale(self):
+    def portfolio_exposure_cap(self):
         if self.dd_remaining > 0 and "portfolio_drawdown" in self.cfg:
             return float(self.cfg["portfolio_drawdown"]["reduced_exposure"])
-        return 1.0
+        return None
 
     def consume_open_actions(self, *, is_rebalance):
-        """Return and clear pending open actions queued at previous close."""
+        """Return pending open actions queued at previous close.
+
+        Pending sells/reductions stay queued until on_fills/on_close confirms liquidation
+        so limit-down or suspended stocks are retried on the next session without duplicate events.
+        """
         sells = sorted(set(self.pending_sells))
         reduce_to = self.pending_portfolio_reduce
-        self.pending_sells = []
-        self.pending_portfolio_reduce = None
         if is_rebalance:
-            return dict(blocked=set(self.cooldowns) | set(sells), exposure_scale=self.portfolio_exposure_scale())
+            self.pending_portfolio_reduce = None
+            return dict(blocked=set(self.cooldowns) | set(sells), exposure_cap=self.portfolio_exposure_cap())
         return dict(force_sells=sells, portfolio_reduce=reduce_to)
 
     def on_fills(self, fills, holdings_after):
-        """Update weighted average entry cost per share after opening fills."""
+        """Update weighted average entry cost per share and clear completed risk actions after fills."""
         for order, value, cost, price in fills:
             code = order.stock_id
             if not value:
@@ -668,12 +672,31 @@ class AccountRiskTracker:
             if holdings_after.get(code, 0.0) <= 0:
                 self.entry_costs.pop(code, None)
                 self.peak_closes.pop(code, None)
+        self.pending_sells = [c for c in self.pending_sells if holdings_after.get(c, 0.0) > 0]
+        if self.pending_portfolio_reduce is not None:
+            has_holdings = any(v > 0 for v in holdings_after.values())
+            if self.pending_portfolio_reduce == 0.0:
+                if not has_holdings:
+                    self.pending_portfolio_reduce = None
+            else:
+                had_incomplete_sell = any(
+                    order.direction.name == "SELL" and (not value or float(order.deal_amount) < float(order.amount) - 1e-6)
+                    for order, value, _, _ in fills
+                )
+                if not has_holdings or not had_incomplete_sell:
+                    self.pending_portfolio_reduce = None
 
     def on_close(self, day_str, equity, holdings_close):
         """Evaluate end-of-day closes to queue risk actions for the NEXT trading day's open."""
         if not self.active:
             return []
         today_events = []
+
+        # Drop any pending sell/reduce items for positions that are no longer held.
+        self.pending_sells = [c for c in self.pending_sells if c in holdings_close]
+        if not holdings_close:
+            self.pending_portfolio_reduce = None
+        existing_pending = set(self.pending_sells)
 
         # 1. Tick down active per-stock cooldowns by 1 trading day.
         for code in list(self.cooldowns):
@@ -694,6 +717,9 @@ class AccountRiskTracker:
             prev_peak = self.peak_closes.get(code)
             peak = max(prev_peak, close) if prev_peak is not None else close
             self.peak_closes[code] = peak
+            if code in existing_pending:
+                # Already queued for liquidation (e.g. unfilled due to limit-down); retry without duplicate event.
+                continue
             cost = self.entry_costs.get(code)
             if not (cost and math.isfinite(cost) and cost > 0):
                 continue

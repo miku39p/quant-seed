@@ -12,6 +12,26 @@ const labels = {success:'已完成',running:'运行中',incomplete:'未完成',q
 const pill = s => `<span class="pill ${esc(s)}">${labels[s] || '未知状态'}</span>`;
 const fmt = t => new Date(t).toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false});
 const created = id => fmt(id.replace(/^backtest-(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)\d+Z$/,'$1-$2-$3T$4:$5:$6Z'));
+// Month helpers shared by the signal-record calendar and the paper-account operation log.
+function shiftMonth(ym, delta){
+  const [y, m] = ym.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1 + delta, 1)).toISOString().slice(0, 7);
+}
+const monthLabel = ym => `${ym.slice(0, 4)} 年 ${Number(ym.slice(5))} 月`;
+// Monday-first month grid. marks maps each marked day (YYYY-MM-DD) to its data;
+// cell(dayOfMonth, day, data, isSelected) returns the markup for a marked day.
+function monthCalendarCells(month, marks, selectedDay, cell){
+  const [y, m] = month.split('-').map(Number);
+  const lead = (new Date(Date.UTC(y, m - 1, 1)).getUTCDay() + 6) % 7;
+  const count = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  let cells = ['一','二','三','四','五','六','日'].map(w => `<span class="log-week">${w}</span>`).join('');
+  cells += '<span></span>'.repeat(lead);
+  for (let d = 1; d <= count; d++) {
+    const day = `${month}-${String(d).padStart(2, '0')}`;
+    cells += marks.has(day) ? cell(d, day, marks.get(day), day === selectedDay) : `<span class="log-day">${d}</span>`;
+  }
+  return cells;
+}
 const selected=new Set();
 let opts, runs=[], jobs=[], dispose, route='', version=0, active=false;
 function accounts(r){
@@ -1040,9 +1060,10 @@ function showCalendar(dates,account,index,selectDay,tip='带点的日期有委�
     for(let n=1;n<=count;n++){
       const date=y+'-'+pad(m+1)+'-'+pad(n), i=lookup.get(date);
       if(i===undefined){html+='<button disabled>'+n+'</button>';continue;}
-      const details=date+'，持仓 '+account[i].positions+' 只，委托 '+account[i].orders+' 笔';
-      html+=`<button data-day="${i}" aria-pressed="${i===index}" aria-label="${details}" title="${details}"
-          class="${account[i].orders?'hasOrders':''}">${n}</button>`;
+      const item=account[i];
+      const details=item.detail ?? (date+'，持仓 '+item.positions+' 只，委托 '+item.orders+' 笔');
+      html+=`<button data-day="${i}" aria-pressed="${i===index}" aria-label="${esc(details)}" title="${esc(details)}"
+          class="${item.orders||item.highlight?'hasOrders':''}">${n}</button>`;
     }
     dialog.querySelector('.monthDays').innerHTML=html;
   }
@@ -1188,7 +1209,11 @@ function analysisTabs(c){
 async function detail(c){
   const current=version;
   const shareNote='委托股数按板块规则取整，成交和持仓均为整数股。费用四舍五入到分。';
-  page.innerHTML=hero(c)+chart(periodPicker(c))+`<div id="accountTabs" role="group" aria-label="账户分析">
+  const hasRisk=Boolean(c.config.signal_risk||c.config.account_risk||c.metrics.risk_events_count);
+  page.innerHTML=hero(c)+chart(periodPicker(c))+`${hasRisk?`<section id="caseRiskSection">
+    <h2>风控设置与触发记录</h2>
+    <p><strong>信号风控：</strong>${esc(riskSummaryText(c.config.signal_risk))} · <strong>账户风控：</strong>${esc(riskSummaryText(c.config.account_risk))}</p>
+    <div id="caseRiskEvents"><p>正在读取…</p></div></section>`:''}<div id="accountTabs" role="group" aria-label="账户分析">
     <button data-view="daily" aria-pressed="true">每日账户</button>
     <button data-view="analysis" aria-pressed="false">个股盈亏</button>
     ${c.config.strategies.length>1?'<button data-view="attribution" aria-pressed="false">策略贡献</button>':''}</div>
@@ -1294,8 +1319,7 @@ async function detail(c){
       if(accEv.length){
         parts.push(`<h3 class="title">账户风控触发记录（共 ${accEv.length} 次）</h3>`+table(
           ['触发日期','规则','标的','动作','说明'],
-          accEv.slice(-50).reverse().map(x=>[esc(x.date),esc(x.rule_label||x.rule),esc(x.instrument||'组合'),esc(x.action),esc(x.detail)]),
-          ''
+          accEv.slice(-50).reverse().map(x=>[esc(x.date),esc(x.rule_label||x.rule),esc(x.instrument||'组合'),esc(x.action),esc(x.detail)])
         ));
       }else if(c.config.account_risk){
         parts.push('<p>本区间内未触发账户风控规则。</p>');

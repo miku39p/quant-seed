@@ -303,7 +303,7 @@ def install(provider, release, reserve, progress):
     if target.is_dir() and not target.is_symlink() and (target / "source.json").is_file():
         info = read(target / "source.json")
         if info.get("source") == provider.key and all(info.get(k) == v for k, v in asdict(release).items()):
-            snapshot.validate(target, previous, release.version)
+            snapshot.validate(target, previous, release.target)
             save(root / "current.json", info)
             return
     if target.exists() or target.is_symlink():
@@ -311,7 +311,7 @@ def install(provider, release, reserve, progress):
     with tempfile.TemporaryDirectory(dir=root, prefix=".incoming-") as work:
         prepared = provider.prepare(release, Path(work), progress, reserve)
         progress("检查交易日历、股票池和行情文件", 93)
-        count = snapshot.validate(prepared, previous, release.version)
+        count = snapshot.validate(prepared, previous, release.target)
         info = dict(**asdict(release), source=provider.key, installed=now(), days=count)
         save(prepared / "source.json", info)
         progress("启用新快照", 99)
@@ -334,7 +334,7 @@ def execute(task, reserve, stop):
         progress("重新校验当前行情", 0)
         with jobs.engine_lock():
             active = snapshot.current()
-            snapshot.validate(active, None, active.name)
+            snapshot.validate(active, None, snapshot.expected_end(active))
             progress("清理旧行情", 90)
             retire_old()
         return "旧行情已清理"
@@ -342,12 +342,12 @@ def execute(task, reserve, stop):
         raise ValueError("未知更新操作")
     progress("检查 GitHub 发布版本", 0)
     release = PROVIDER.latest()
-    if not snapshot.dated(release.version):
-        raise ValueError("发布版本日期无效")
+    if not snapshot.dated(release.version) or not snapshot.dated(release.target):
+        raise ValueError("发布版本或交易日期无效")
     task.update(latest=asdict(release), checked=now())
     calendar = snapshot.current() / "calendars/day.txt"
     days = calendar.read_text().split() if calendar.is_file() else []
-    if days and release.version <= days[-1]:
+    if days and release.target <= days[-1]:
         return "当前行情已是最新"
     if task["action"] == "check":
         return "发现新版本"

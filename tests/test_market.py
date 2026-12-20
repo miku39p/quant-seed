@@ -43,10 +43,11 @@ def archive(extra=None, offset=0):
     return buf.getvalue()
 
 
-def metadata(blob):
+def metadata(blob, tag=NEW):
     asset = dict(name=github.ARCHIVE, state="uploaded", size=len(blob),
                  digest="sha256:" + hashlib.sha256(blob).hexdigest())
-    return dict(tag_name=NEW, draft=False, prerelease=False, assets=[asset])
+    manifest = dict(name=github.MANIFEST, state="uploaded", size=1, digest=None)
+    return dict(tag_name=tag, draft=False, prerelease=False, assets=[asset, manifest])
 
 
 class MarketFixture(unittest.TestCase):
@@ -58,9 +59,23 @@ class MarketFixture(unittest.TestCase):
         (self.old / "calendars/day.txt").write_text(OLD)
         self.blob = archive()
         self.doc = metadata(self.blob)
-        self.fetch = self.enterContext(patch.object(github, "fetch", side_effect=lambda url:
-            io.BytesIO(json.dumps(self.doc).encode() if url == github.LATEST else self.blob)))
+        self.target = None  # None: the manifest names the same day as the tag
+        self.manifest_fields = {}
+        self.fetch = self.enterContext(patch.object(github, "fetch", side_effect=self.serve))
         self.stop = threading.Event()
+
+    def serve(self, url):
+        if url == github.LATEST:
+            return io.BytesIO(json.dumps(self.doc).encode())
+        if url.endswith("/" + github.MANIFEST):
+            return io.BytesIO(json.dumps(self.manifest()).encode())
+        return io.BytesIO(self.blob)
+
+    def manifest(self):
+        fields = dict(release_tag=self.doc["tag_name"], target_trade_date=self.target or self.doc["tag_name"],
+                      archive_sha256="sha256:" + hashlib.sha256(self.blob).hexdigest(),
+                      archive_size_bytes=len(self.blob))
+        return fields | self.manifest_fields
 
 
 class MarketTests(MarketFixture):
@@ -76,7 +91,7 @@ class MarketTests(MarketFixture):
 
     def test_check_update_and_idempotent_retry(self):
         self.assertEqual(self.job("check")["latest"]["version"], NEW)
-        self.assertEqual(self.fetch.call_count, 1)
+        self.assertEqual(self.fetch.call_count, 2)  # release JSON and manifest
         self.assertEqual(snapshot.current(), self.old)
         self.assertEqual(self.job()["state"], "success")
         active = snapshot.current()
@@ -91,10 +106,10 @@ class MarketTests(MarketFixture):
         self.assertEqual(parse_args(args).data, active)
         self.assertEqual(parse_args(args + ["--data", str(self.old)]).data, self.old)
         self.assertEqual(self.job()["stage"], "当前行情已是最新")
-        self.assertEqual(self.fetch.call_count, 4)
+        self.assertEqual(self.fetch.call_count, 7)
         (snapshot.ROOT / "current.json").unlink()
         self.assertEqual(self.job()["state"], "success")
-        self.assertEqual(self.fetch.call_count, 5)
+        self.assertEqual(self.fetch.call_count, 9)
         self.assertEqual(snapshot.current(), active)
 
     def test_invalid_release_is_never_downloaded(self):
@@ -105,6 +120,35 @@ class MarketTests(MarketFixture):
         with self.assertRaises(ValueError):
             github.ReleaseRedirect().redirect_request(None, None, None, None, None, "https://example.com/")
         self.fetch.assert_not_called()
+
+    def test_publication_date_may_differ_from_last_trading_day(self):
+        self.doc = metadata(self.blob, tag="2026-12-16")
+        self.target = NEW
+        self.assertEqual(self.job()["state"], "success")
+        active = snapshot.current()
+        self.assertEqual(active.name, "2026-12-16")
+        self.assertEqual(manager.read(active / "source.json")["target"], NEW)
+        self.assertEqual(snapshot.expected_end(active), NEW)
+        self.assertEqual(snapshot.expected_end(self.old), OLD)
+        self.assertEqual(self.job()["stage"], "当前行情已是最新")
+
+    def test_manifest_must_match_release(self):
+        for change in (dict(archive_sha256="sha256:" + "0" * 64), dict(archive_size_bytes=1),
+                       dict(release_tag="2026-12-17"), dict(target_trade_date="2026-12-21"),
+                       dict(target_trade_date="2026-12-15T00")):
+            self.manifest_fields = change
+            with self.assertRaises(ValueError):
+                github.GitHubProvider().latest()
+            self.assertEqual(self.job()["state"], "failed")
+            self.assertEqual(snapshot.current(), self.old)
+        self.manifest_fields = {}
+        self.assertEqual(github.GitHubProvider().latest().target, NEW)
+
+    def test_missing_manifest_is_never_downloaded(self):
+        self.doc = self.doc | dict(assets=[self.doc["assets"][0]])
+        self.assertEqual(self.job()["state"], "failed")
+        self.assertEqual(snapshot.current(), self.old)
+        self.assertFalse((snapshot.ROOT / NEW).exists())
 
     def test_publish_failure_keeps_original(self):
         save = manager.save
@@ -157,7 +201,7 @@ class MarketTests(MarketFixture):
         self.assertEqual(self.job("cleanup")["state"], "success")
         self.assertFalse(manager.status()["pending_cleanup"])
         self.assertFalse(self.old.exists())
-        self.assertEqual(self.fetch.call_count, 2)
+        self.assertEqual(self.fetch.call_count, 3)
 
     def test_interrupted_removal_retries_only_after_validation(self):
         with patch.object(manager, "retire_old", side_effect=OSError("busy")):
@@ -271,7 +315,7 @@ class ScheduleTests(MarketFixture):
         self.assertEqual(plan["last_auto"]["stage"], "新快照已启用")
         self.assertEqual(snapshot.current().name, NEW)
         self.tick("2026-12-18T23:00")
-        self.assertEqual(self.fetch.call_count, 2)
+        self.assertEqual(self.fetch.call_count, 3)
         self.assertFalse(manager.REQUEST.exists())
 
     def test_no_new_release_retries_once_after_an_hour(self):
@@ -280,17 +324,17 @@ class ScheduleTests(MarketFixture):
         self.assertEqual(task["stage"], "当前行情已是最新")
         self.assertFalse(plan.get("done"))
         self.tick("2026-12-18T22:30")
-        self.assertEqual(self.fetch.call_count, 1)
-        plan, task = self.tick("2026-12-18T23:00")
         self.assertEqual(self.fetch.call_count, 2)
+        plan, task = self.tick("2026-12-18T23:00")
+        self.assertEqual(self.fetch.call_count, 4)
         self.assertTrue(plan["done"])
         self.assertEqual(plan["last_auto"]["attempt"], 2)
         self.tick("2026-12-18T23:59")
-        self.assertEqual(self.fetch.call_count, 2)
+        self.assertEqual(self.fetch.call_count, 4)
         plan, _ = self.tick("2026-12-19T10:00")
-        self.assertEqual(self.fetch.call_count, 2)
+        self.assertEqual(self.fetch.call_count, 4)
         self.tick("2026-12-19T22:00")
-        self.assertEqual(self.fetch.call_count, 3)
+        self.assertEqual(self.fetch.call_count, 6)
 
     def test_retry_installs_late_release(self):
         self.doc["tag_name"] = OLD
@@ -305,22 +349,22 @@ class ScheduleTests(MarketFixture):
         self.tick("2026-12-18T10:00")
         self.fetch.assert_not_called()
         plan, _ = self.tick("2026-12-18T22:20")
-        self.assertEqual(self.fetch.call_count, 1)
-        self.tick("2026-12-18T23:10")
-        self.assertEqual(self.fetch.call_count, 1)
-        self.tick("2026-12-18T23:20")
         self.assertEqual(self.fetch.call_count, 2)
+        self.tick("2026-12-18T23:10")
+        self.assertEqual(self.fetch.call_count, 2)
+        self.tick("2026-12-18T23:20")
+        self.assertEqual(self.fetch.call_count, 4)
         manager.STATE.mkdir(parents=True, exist_ok=True)
         manager.save(manager.SCHEDULE, dict(auto_update=True))
         self.tick("2026-12-20T23:30")
-        self.assertEqual(self.fetch.call_count, 3)
+        self.assertEqual(self.fetch.call_count, 6)
         # The retry would fall after midnight, outside today's window.
         self.tick("2026-12-20T23:59")
-        self.assertEqual(self.fetch.call_count, 3)
+        self.assertEqual(self.fetch.call_count, 6)
         manager.STATE.mkdir(parents=True, exist_ok=True)
         manager.save(manager.SCHEDULE, dict(auto_update=True))
         self.tick("2026-12-21T00:10")
-        self.assertEqual(self.fetch.call_count, 3)
+        self.assertEqual(self.fetch.call_count, 6)
 
     def test_timezone_is_asia_shanghai(self):
         from datetime import datetime, timezone
@@ -330,7 +374,7 @@ class ScheduleTests(MarketFixture):
             manager.schedule_tick(0, self.stop, datetime(2026, 12, 18, 13, 59, tzinfo=timezone.utc))
             self.fetch.assert_not_called()
             manager.schedule_tick(0, self.stop, datetime(2026, 12, 18, 14, 0, tzinfo=timezone.utc))
-        self.assertEqual(self.fetch.call_count, 1)
+        self.assertEqual(self.fetch.call_count, 2)
         self.assertEqual(manager.read(manager.SCHEDULE)["day"], "2026-12-18")
 
     def test_network_failure_retries(self):
@@ -338,7 +382,7 @@ class ScheduleTests(MarketFixture):
         plan, task = self.tick("2026-12-18T22:00")
         self.assertEqual((task["state"], plan["last_auto"]["state"]), ("failed", "failed"))
         self.assertFalse(plan.get("done"))
-        self.fetch.side_effect = lambda url: io.BytesIO(json.dumps(self.doc).encode() if url == github.LATEST else self.blob)
+        self.fetch.side_effect = self.serve
         plan, task = self.tick("2026-12-18T23:00")
         self.assertEqual(task["stage"], "新快照已启用")
 
@@ -372,7 +416,7 @@ class ScheduleTests(MarketFixture):
         plan, _ = self.tick("2026-12-18T22:00")
         self.assertTrue(plan["done"])
         self.assertEqual(plan["last_auto"]["state"], "skipped")
-        self.assertEqual(self.fetch.call_count, 2)
+        self.assertEqual(self.fetch.call_count, 3)
 
     def test_manual_check_keeps_last_auto_result(self):
         self.doc["tag_name"] = OLD
@@ -430,7 +474,7 @@ class ScheduleTests(MarketFixture):
         fetch = self.fetch.side_effect
 
         def pin_before_install(url):
-            if url != github.LATEST:
+            if url.endswith(github.ARCHIVE):
                 self.enterContext(manager.local_worker(self.old, 0))
             return fetch(url)
 
@@ -456,7 +500,7 @@ class ScheduleTests(MarketFixture):
         def disable(url):
             result = manager.set_schedule(dict(action="schedule", enabled=False))
             self.assertFalse(result["schedule"]["enabled"])
-            return io.BytesIO(json.dumps(self.doc).encode())
+            return self.serve(url)
 
         self.fetch.side_effect = disable
         plan, task = self.tick("2026-12-18T22:00")
@@ -464,7 +508,7 @@ class ScheduleTests(MarketFixture):
         self.assertFalse(plan["auto_update"])
         self.assertEqual(plan["last_auto"]["attempt"], 1)
         self.tick("2026-12-18T23:00")
-        self.fetch.assert_called_once()
+        self.assertEqual(self.fetch.call_count, 2)
 
     def test_next_run_respects_end_of_retry_window(self):
         Path("configs").mkdir()
@@ -476,7 +520,7 @@ class ScheduleTests(MarketFixture):
             with self.subTest(hour=hour), patch.object(manager, "clock", return_value=self.at("2026-12-18T" + hour)):
                 self.assertEqual(manager.schedule()["next_run"], manager.iso(self.at(expected)))
         self.tick("2026-12-18T21:00")
-        self.fetch.assert_called_once()
+        self.assertEqual(self.fetch.call_count, 2)
 
     def test_schedule_failure_logged_once_and_manual_check_still_runs(self):
         with patch.object(self.stop, "wait", side_effect=[False, False, False, True]), \

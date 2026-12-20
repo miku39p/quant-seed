@@ -19,10 +19,6 @@ function signalRecordCard(record){
     <div class="signal-record-actions">
       ${status ? `<small class="pill">${status}</small>` :
         `<small>下个信号日期 <time>${esc(record.next_date || '待更新交易日历')}</time></small>`}
-      <label class="signal-auto">
-        <input type="checkbox" id="signal-auto-${record.id}" data-signal-auto="${record.id}" aria-label="${name} 自动生成"
-          ${record.auto ? 'checked' : ''} ${status ? 'disabled' : ''}> 自动生成
-      </label>
       <button type="button" class="subtle caseMore" id="signal-menu-${record.id}" data-signal-delete="${record.id}"
         aria-label="${name} 更多操作" aria-haspopup="dialog">···</button>
     </div>
@@ -48,18 +44,127 @@ async function signalsPage(current, id, event){
   if (id) {
     const key = encodeURIComponent(id);
     const url = signalRecordsApi + '/' + key + (event ? '/events/' + encodeURIComponent(event) : '');
-    const {track, signal, history, result} = await api(url);
+    const {track, signal, history, result, snapshot, latest, next_due: nextDue} = await api(url);
     if (current !== version) return;
     const status = signalSourceStatus(track);
+    const canSync = !status && Boolean(latest) && track.pending_count > 0;
+    // history is newest first: the next (later) signal is the previous entry, the previous (earlier) one the next entry.
+    const at = history.findIndex(item => item.id === signal.id);
+    const later = at > 0 ? history[at - 1] : null, earlier = at >= 0 && at < history.length - 1 ? history[at + 1] : null;
+    const nextAttr = nextDue ? `data-generate="${esc(nextDue)}"` : later ? `data-event="${esc(later.id)}"` : 'disabled';
     page.innerHTML = `
       <a class="back" href="#signals">← 每日选股</a>
       <div class="row"><h1>${esc(signalTitle(track))}</h1>${status ? `<span class="pill">${status}</span>` : ''}</div>
-      ${history.length > 1 ? `<label class="signal-history">信号日期
-        <select id="signalEvent">${history.map(item => option(item.id, item.day, signal.id)).join('')}</select>
-      </label>` : ''}
+      <div class="dayNav signalDayNav">
+        <button type="button" id="signalPrev" ${earlier ? `data-event="${esc(earlier.id)}"` : 'disabled'}>上一个信号日</button>
+        <button type="button" class="signalDayChoice" id="signalDateButton" aria-expanded="false"
+          aria-controls="signalCalendarPanel" aria-label="${esc(signal.day)}，打开信号日历">${esc(signal.day)}<span class="signalDayCaret" aria-hidden="true">▾</span></button>
+        <button type="button" id="signalNext" ${nextAttr}>下一个信号日</button>
+        <button type="button" class="primary" id="signalSync" ${canSync ? '' : 'disabled'}>补齐到最新</button>
+      </div>
+      <progress id="signalProgress" hidden></progress><small id="signalState" role="status"></small>
+      <p id="signalActionError" class="error" role="alert" ${track.error && !status ? '' : 'hidden'}>${track.error && !status ? esc(track.error) : ''}</p>
+      <section class="signalCalendar" id="signalCalendarPanel" hidden><div class="row"><h2>信号日历</h2><div class="tools"><button type="button" id="signalMonthPrev">上月</button>
+        <strong id="signalMonth"></strong><button type="button" id="signalMonthNext">下月</button></div></div>
+        <div class="log-calendar" id="signalCalendar"></div></section>
       <div id="sigResult"></div>`;
-    const historySelect = $('signalEvent');
-    if (historySelect) historySelect.onchange = () => { location.hash = signalRecordLink(track) + '/' + historySelect.value; };
+    let busy = false;
+    const actionError = $('signalActionError');
+    const showActionError = (msg = '') => { actionError.textContent = msg; actionError.hidden = !msg; };
+    const prevBtn = $('signalPrev'), nextBtn = $('signalNext'), syncBtn = $('signalSync');
+    const setBusy = locked => {
+      busy = locked;
+      prevBtn.disabled = locked || !earlier;
+      nextBtn.disabled = locked || (!nextDue && !later);
+      syncBtn.disabled = locked || !canSync;
+    };
+    const runAdvance = async (single, targetDay = null) => {
+      if (busy) return;
+      const progress = $('signalProgress'), state = $('signalState');
+      const total = single ? 1 : track.pending_count;
+      let remaining = single ? 1 : track.pending_count, done = 0, lastEvent = null;
+      showActionError();
+      setBusy(true);
+      progress.hidden = false;
+      progress.max = Math.max(1, total);
+      progress.value = 0;
+      try {
+        while (remaining > 0 && current === version) {
+          state.textContent = single ? `正在生成 ${targetDay || '下一个'} 信号…` : `正在补齐信号，剩余 ${remaining} 个信号日…`;
+          const payload = {action: 'advance', key: track.id, single, snapshot};
+          if (targetDay) payload.day = targetDay;
+          const res = await api(signalRecordsApi, payload);
+          if (current !== version) return;
+          done += res.generated || 0;
+          remaining = res.remaining || 0;
+          if (res.latest_event) lastEvent = res.latest_event;
+          progress.value = single ? 1 : Math.min(total, total - remaining);
+          if (single || !res.generated) break;
+        }
+        if (current !== version) return;
+        const target = single && lastEvent ? signalRecordLink(track) + '/' + lastEvent.id : signalRecordLink(track);
+        if (location.hash === target) await navigate();
+        else location.hash = target;
+      } catch (err) {
+        if (current !== version) return;
+        if (done > 0) {
+          await navigate();
+          notice(err.message);
+        } else {
+          showActionError(err.message);
+          progress.hidden = true;
+          state.textContent = '';
+          setBusy(false);
+        }
+      }
+    };
+    prevBtn.onclick = () => { if (!busy && prevBtn.dataset.event) location.hash = signalRecordLink(track) + '/' + prevBtn.dataset.event; };
+    nextBtn.onclick = () => {
+      if (busy) return;
+      if (nextBtn.dataset.generate) runAdvance(true, nextBtn.dataset.generate);
+      else if (nextBtn.dataset.event) location.hash = signalRecordLink(track) + '/' + nextBtn.dataset.event;
+    };
+    syncBtn.onclick = () => { if (canSync) runAdvance(false); };
+    const signalDays = new Map(history.map(item => [item.day, item.id]));
+    let signalMonth = signal.day.slice(0, 7);
+    const drawSignalMonth = () => {
+      $('signalMonth').textContent = monthLabel(signalMonth);
+      $('signalCalendar').innerHTML = monthCalendarCells(signalMonth, signalDays, signal.day,
+        (d, day, eventId, isSelected) => `<button type="button" class="log-day active signal-day${isSelected ? ' selected' : ''}"
+          data-event="${esc(eventId)}" data-day="${esc(day)}" aria-pressed="${isSelected}" aria-label="${esc(day)} 信号"><b>${d}</b><i class="signal-dot" aria-hidden="true"></i></button>`);
+    };
+    const panel = $('signalCalendarPanel'), dateButton = $('signalDateButton');
+    const setCalendar = open => {
+      panel.hidden = !open;
+      dateButton.setAttribute('aria-expanded', String(open));
+      if (open) { signalMonth = signal.day.slice(0, 7); drawSignalMonth(); }
+    };
+    dateButton.onclick = () => setCalendar(panel.hidden);
+    const closeOnOutside = e => {
+      if (!panel.hidden && !panel.contains(e.target) && !dateButton.contains(e.target)) setCalendar(false);
+    };
+    const closeOnEscape = e => {
+      if (e.key === 'Escape' && !panel.hidden) { setCalendar(false); dateButton.focus(); }
+    };
+    document.addEventListener('pointerdown', closeOnOutside);
+    document.addEventListener('keydown', closeOnEscape);
+    // navigate() runs dispose before every route change, which also covers moving between signal days.
+    const previousDispose = dispose;
+    dispose = () => {
+      previousDispose?.();
+      document.removeEventListener('pointerdown', closeOnOutside);
+      document.removeEventListener('keydown', closeOnEscape);
+    };
+    $('signalCalendar').onclick = e => {
+      const btn = e.target.closest('[data-event]');
+      if (!btn) return;
+      // Close first: picking the day that is already shown does not navigate.
+      setCalendar(false);
+      if (Number(btn.dataset.event) !== signal.id) location.hash = signalRecordLink(track) + '/' + btn.dataset.event;
+    };
+    $('signalMonthPrev').onclick = () => { signalMonth = shiftMonth(signalMonth, -1); drawSignalMonth(); };
+    $('signalMonthNext').onclick = () => { signalMonth = shiftMonth(signalMonth, 1); drawSignalMonth(); };
+    drawSignalMonth();
     renderPureSignalResult(result, track.name);
     return;
   }
@@ -138,28 +243,6 @@ async function signalsPage(current, id, event){
   }
 
   const recordError = $('signalRecordError');
-  list.onchange = async e => {
-    const control = e.target;
-    if (!control.dataset.signalAuto) return;
-    const key = Number(control.dataset.signalAuto);
-    const enabled = control.checked;
-    if (pending) { control.checked = !enabled; return; }
-    showError(recordError);
-    pending = control.disabled = true;
-    try {
-      await api(signalRecordsApi, {action:'auto', key, enabled});
-      records = records.map(record => record.id === key ? {...record, auto:enabled, error:null} : record);
-      if (current === version) {
-        renderRecords();
-        list.querySelector(`[data-signal-auto="${key}"]`)?.focus();
-      }
-    } catch (error) {
-      control.checked = !enabled;
-      showError(recordError, error.message);
-    } finally {
-      pending = control.disabled = false;
-    }
-  };
 
   list.onclick = e => {
     const button = e.target.closest('[data-signal-delete]');
