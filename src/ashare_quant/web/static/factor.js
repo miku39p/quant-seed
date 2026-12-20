@@ -257,7 +257,9 @@ function renderFactorResult(result, activeHorizon) {
 
 async function factorPage(current) {
   if (!opts.last) {
-    page.innerHTML = '<h1>因子研究</h1><section class="empty">请先在 <a href="#data">数据管理</a> 下载行情快照。</section>';
+    page.innerHTML = `<section class="hero"><div class="row"><div><h1>因子管理</h1>
+      <p>先检验因子本身的截面预测力与持有期衰减，再决定是否进入交易回测。</p></div></div></section>
+      <section class="empty">请先在 <a href="#data">数据管理</a> 下载行情快照。</section>`;
     return;
   }
   const cat = await api('factor/catalog');
@@ -276,12 +278,18 @@ async function factorPage(current) {
   const factorOptions = entries.map(([key, model]) =>
     option(key, model.title || key, 'momentum')).join('');
 
-  page.innerHTML = `<h1>因子研究</h1>
-    <p>先检验因子本身的截面预测力与持有期衰减，再决定是否进入交易回测。</p>
-    <div id="factorModeTabs" role="group" aria-label="研究方式">
-      <button type="button" data-mode="single" aria-pressed="true">单因子检验</button>
-      <button type="button" data-mode="corr" aria-pressed="false">多因子相关性</button>
-      <button type="button" data-mode="library" aria-pressed="false">策略库说明</button>
+  page.innerHTML = `<section class="hero">
+      <div class="row">
+        <div>
+          <h1>因子管理</h1>
+          <p>先检验因子本身的截面预测力与持有期衰减，再决定是否进入交易回测。</p>
+        </div>
+      </div>
+    </section>
+    <div id="factorModeTabs" class="risk-tabs" role="tablist" aria-label="研究方式">
+      <button type="button" role="tab" data-mode="single" aria-selected="true" aria-pressed="true">单因子检验</button>
+      <button type="button" role="tab" data-mode="corr" aria-selected="false" aria-pressed="false">多因子相关性</button>
+      <button type="button" role="tab" data-mode="library" aria-selected="false" aria-pressed="false">策略库说明</button>
     </div>
     <div id="factorSingle">
     <section id="factorSettings">
@@ -402,7 +410,11 @@ async function factorPage(current) {
   const modeTabs = [...$('factorModeTabs').querySelectorAll('button')];
   const panels = {single: $('factorSingle'), corr: $('factorCorr'), library: $('factorLibrary')};
   function selectMode(mode) {
-    modeTabs.forEach(tab => tab.setAttribute('aria-pressed', String(tab.dataset.mode === mode)));
+    modeTabs.forEach(tab => {
+      const on = String(tab.dataset.mode === mode);
+      tab.setAttribute('aria-selected', on);
+      tab.setAttribute('aria-pressed', on);
+    });
     for (const [name, panel] of Object.entries(panels)) panel.hidden = name !== mode;
   }
   const lastMode = readFactorSession('mode');

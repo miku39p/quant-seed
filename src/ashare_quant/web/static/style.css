@@ -41,6 +41,7 @@ section,details.panel,.card{background:white;border:1px solid var(--line);border
 .title{margin:26px 0 4px}
 .hero{background:#103d36;color:#fff;padding:28px;border:0;margin:0}
 .hero a,.hero small,.hero p{color:#c2e1d5}
+.hero a.btn.primary{color:#fff}
 .hero h2{font-size:23px;letter-spacing:-.5px}
 .hero .pill{background:#ffffff20;color:#e1f8ea}
 .hero .more{color:#c8f7be}
@@ -192,8 +193,6 @@ body{overflow-wrap:anywhere}
 input,select,textarea{min-width:0;max-width:100%;font-size:16px}
 input[type=search]{-webkit-appearance:none;appearance:none}
 #legend label{flex-wrap:wrap}
-#historyTabs{max-width:500px}
-#historyTabs button{padding-inline:4px}
 .periodPicks{border-top:1px solid var(--line);padding-top:10px}
 .periodPick{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:10px;align-items:center;min-height:56px;padding-inline:5px;margin-inline:-5px;cursor:pointer;color:var(--ink);font-size:14px;font-weight:600}
 .periodPick+.periodPick,.periodPicks details{border-top:1px solid var(--line)}
@@ -307,9 +306,9 @@ input[type=search]{-webkit-appearance:none;appearance:none}
 }
 @media(prefers-reduced-motion:reduce){.swipeSurface{transition:none}}
 
-:is(#accountTabs,#historyTabs){display:flex;background:#e4eeea;gap:4px;padding:4px;border-radius:12px;margin:18px 0 0}
-:is(#accountTabs,#historyTabs) button{flex:1;border:0;background:transparent;color:var(--quiet);font-size:15px}
-:is(#accountTabs,#historyTabs) [aria-pressed=true]{background:white;box-shadow:0 1px 4px #16363515;color:var(--green)}
+#accountTabs{display:flex;background:#e4eeea;gap:4px;padding:4px;border-radius:12px;margin:18px 0 0}
+#accountTabs button{flex:1;border:0;background:transparent;color:var(--quiet);font-size:15px}
+#accountTabs [aria-pressed=true]{background:white;box-shadow:0 1px 4px #16363515;color:var(--green)}
 #analysis,#daily{margin-top:10px}
 .pnlSummary{padding:14px 16px;background:var(--paper);border-radius:12px;margin:14px 0}
 .stockTotal{font-size:clamp(24px,4vw,30px);line-height:1.3;letter-spacing:-.6px}
@@ -525,7 +524,7 @@ a.runDates{min-height:32px;color:var(--green)}
 .soloRow>*:first-child{text-align:left}
 .soloRow+a{display:inline-block;margin-top:12px}
 @media(max-width:560px){
-  :is(#accountTabs,#historyTabs) button{padding:6px 2px;font-size:14px}
+  #accountTabs button{padding:6px 2px;font-size:14px}
   .signalPnl summary{font-size:14px;gap:6px}
   .signalPnl small{font-size:12px}
   #attr-legend{display:grid;grid-template-columns:minmax(0,1fr)}
@@ -577,8 +576,9 @@ a.runDates{min-height:32px;color:var(--green)}
  .factorCards{grid-template-columns:repeat(2,minmax(0,1fr))}
  .factorGrid{grid-template-columns:1fr}
 }
-#factorModeTabs,#corrKind{display:inline-flex;gap:8px;margin-top:12px;flex-wrap:wrap}
-#factorModeTabs button[aria-pressed=true],#corrKind button[aria-pressed=true]{background:var(--green);color:#fff;border-color:var(--green)}
+#factorModeTabs{margin-top:16px}
+#corrKind{display:inline-flex;gap:8px;margin-top:12px;flex-wrap:wrap}
+#corrKind button[aria-pressed=true]{background:var(--green);color:#fff;border-color:var(--green)}
 .corrPicker{position:relative;width:min(100%,460px);margin-top:12px}
 .corrPicker>summary{display:flex;align-items:center;gap:10px;min-height:44px;padding:8px 12px;
   border:1px solid #cedbd7;border-radius:8px;background:#fff;font-weight:500;list-style:none}
@@ -696,9 +696,11 @@ a.runDates{min-height:32px;color:var(--green)}
 }
 .signal-swipe .signal-record-link{user-select:none;-webkit-user-drag:none}
 
-/* Risk Control (风控管理) */
+/* Risk Control & Management Pages */
+.manage-bar{padding:14px 18px}
+.manage-bar .risk-header{margin-bottom:0}
 .risk-header{gap:10px;margin-bottom:14px}
-.risk-tabs{display:inline-flex;gap:6px;padding:4px;border-radius:11px;background:var(--paper);border:1px solid var(--line)}
+.risk-tabs{display:inline-flex;flex-wrap:wrap;gap:6px;padding:4px;border-radius:11px;background:var(--paper);border:1px solid var(--line)}
 .risk-tabs button{min-height:34px;padding:5px 14px;border:none;border-radius:8px;background:transparent;color:var(--quiet);font-weight:600}
 .risk-tabs button[aria-selected="true"]{background:#fff;color:var(--green);box-shadow:0 1px 4px #17363214}
 .risk-count{display:inline-block;margin-left:4px;padding:1px 7px;border-radius:99px;font-size:12px;background:#eaf4ef;color:var(--green)}

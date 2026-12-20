@@ -63,7 +63,7 @@ async function api(url,body,token){
 }
 function jobList(all){
   const data=all?jobs:jobs.filter(j=>['running','queued','cancelling'].includes(j.status));
-  if(!data.length)return all?'<section class="empty">还没有网页任务，点击「新建回测」开始。</section>':'';
+  if(!data.length)return all?'<section class="empty">还没有网页任务，前往「<a href="#new">新建回测</a>」开始。</section>':'';
   return `<section><div class="row"><h2>${all?'最近任务':'正在执行与排队'}</h2>${all?'':'<a href="#jobs">任务队列 →</a>'}</div>`+
     data.map(j=>{
       const r=runs.find(r=>r.id===j.run_id);
@@ -306,14 +306,26 @@ function historyPage(id){
     if(id==='multi'||id==='normal')filter.multi=id==='multi';
     else if(filter.multi===null)filter.multi=runs.length>0&&runs.every(isMulti);
   }
-  page.innerHTML=`<h1>回测记录</h1>
-    ${single?'<a href="#history">查看全部回测 →</a>':`<div id="historyTabs" role="group" aria-label="回测类型">
-      <button id="normalRuns" aria-controls="list">普通回测</button>
-      <button id="multiRuns" aria-controls="list">多区间回测</button>
-    </div>`}
-    <div class="tools filters"><input class="search" type="search" id="search" placeholder="搜索名称、备注、方案、基准或日期" aria-label="筛选回测">
-    <label class="check"><input type="checkbox" id="favorites">只看收藏</label>
-    <button class="subtle" id="reindex" title="重新读取本地回测记录">刷新记录</button></div>
+  page.innerHTML=`<section class="hero">
+      <div class="row">
+        <div>
+          <h1>回测管理</h1>
+          <p>管理普通回测与多区间回测，支持筛选、收藏、参数复用及多方案收益对比。</p>
+        </div>
+        <a class="btn primary" href="#new">＋ 新建回测</a>
+      </div>
+    </section>
+    <section class="manage-bar">
+      <div class="row risk-header">
+        ${single?'<a href="#history">← 查看全部回测</a>':`<div id="historyTabs" class="risk-tabs" role="tablist" aria-label="回测类型">
+          <button type="button" role="tab" id="normalRuns" aria-controls="list">普通回测 <span class="risk-count" id="normalCount">0</span></button>
+          <button type="button" role="tab" id="multiRuns" aria-controls="list">多区间回测 <span class="risk-count" id="multiCount">0</span></button>
+        </div>`}
+        <div class="tools"><input class="search" type="search" id="search" placeholder="搜索名称、备注、方案、基准或日期" aria-label="筛选回测">
+          <label class="check"><input type="checkbox" id="favorites">只看收藏</label>
+          <button class="subtle" id="reindex" title="重新读取本地回测记录">刷新记录</button></div>
+      </div>
+    </section>
     <div id="list"></div>`;
   const search=$('search'), favorites=$('favorites');
   search.value=filter.query;
@@ -327,8 +339,14 @@ function historyPage(id){
       $('list').innerHTML=historyCards(matched);
       return;
     }
-    const list=matched.filter(r=>isMulti(r)===filter.multi);
+    const normalList=matched.filter(r=>!isMulti(r));
+    const multiList=matched.filter(r=>isMulti(r));
+    $('normalCount').textContent=String(normalList.length);
+    $('multiCount').textContent=String(multiList.length);
+    const list=filter.multi?multiList:normalList;
+    $('normalRuns').setAttribute('aria-selected',String(!filter.multi));
     $('normalRuns').setAttribute('aria-pressed',String(!filter.multi));
+    $('multiRuns').setAttribute('aria-selected',String(filter.multi));
     $('multiRuns').setAttribute('aria-pressed',String(filter.multi));
     const empty=q||filter.favorite?'没有匹配的回测':filter.multi?'暂无多区间回测':'暂无普通回测';
     $('list').innerHTML=list.length?historyCards(list):`<div class="empty">${empty}</div>`;
@@ -820,7 +838,7 @@ function buildForm(r){
   const o=r?.options??{};
   const yearStart=opts.last.slice(0,4)+'-01-01';
   const periods=o.periods??[{start:o.start??(opts.first>yearStart?opts.first:yearStart),end:o.end??opts.last}];
-  page.innerHTML=`<h1>新建回测</h1><p>行情快照 ${esc(opts.snapshot)} · ${esc(opts.first)} 至 ${esc(opts.last)}</p>
+  page.innerHTML=`<a class="back" href="#history">← 返回回测管理</a><h1>新建回测</h1><p>行情快照 ${esc(opts.snapshot)} · ${esc(opts.first)} 至 ${esc(opts.last)}</p>
     <p class="error" id="modelWarnings">${esc(opts.warnings?.join(' '))}</p>
     <form id="form" novalidate><section class="runSettings"><h2>回测设置</h2>
     <label class="nameField">回测名称 <small>留空自动命名</small>
@@ -1342,7 +1360,7 @@ async function navigate(){
   const [name,id,key,group]=location.hash.slice(1).split('/');
   route=name||'home';
   $('pickBar').hidden=true;
-  const tab=['compare','run','periods','batch','case'].includes(route)?'history':route;
+  const tab=['compare','run','periods','batch','case','new','retry','split'].includes(route)?'history':route;
   for(const link of document.querySelectorAll('#homeLink, #primaryNav a')){
     const isCurrent=link.hash==='#'+tab;
     if(isCurrent)link.setAttribute('aria-current',route===tab?'page':'location');
@@ -1424,7 +1442,7 @@ async function navigate(){
   const c=list.find(item=>item.id===remembered)||
     list.sort((a,b)=>(b.metrics.actual_end||'').localeCompare(a.metrics.actual_end||''))[0];
   page.innerHTML=`<div id="queue">${jobList(false)}</div>`+
-    (c?hero(c)+chart(periodPicker(c)):runs[0]?.batch?'':'<section class="empty"><h2>开始第一次回测</h2><p>设置策略和时间区间，即可生成一份报告。</p></section>')+
+    (c?hero(c)+chart(periodPicker(c)):runs[0]?.batch?'':'<section class="empty"><h2>开始第一次回测</h2><p>设置策略和时间区间，即可生成一份报告。</p><p><a class="btn primary" href="#new">＋ 新建回测</a></p></section>')+
     `<div class="row title"><h2>最近回测</h2><a href="#history">全部 →</a></div>`+
     historyCards(runs.slice(0,2));
   if(c)return homeChart(c,list);
