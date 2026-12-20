@@ -121,16 +121,53 @@ function renderRiskDetailRows(kind, cfg, benchmarks) {
   return rows.map(([k, v]) => `<div class="risk-kv"><span>${esc(k)}</span><strong>${esc(v)}</strong></div>`).join('');
 }
 
+const RISK_PENCIL = `<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true">
+  <path d="M4 16 16 4a2.83 2.83 0 0 1 4 4L8 20l-5 1zM14 6l4 4M13 21h8"/></svg>`;
+const riskFilter = {tab: 'signal', query: ''};
+
+function riskCard(item) {
+  const tags = item.tags || [];
+  const summary = tags[0] || '未启用规则';
+  const rest = tags.slice(1).join(' · ') || item.kind_label;
+  return `<section class="experiment" data-risk-card="${item.id}">
+    <div class="runHeader">
+      <div class="runTop">
+        <h2 class="runName" title="${esc(item.name)}">${esc(item.name)}</h2>
+        <button type="button" class="subtle renameRun" data-risk-edit="${item.id}" aria-label="编辑 ${esc(item.name)}">${RISK_PENCIL}</button>
+      </div>
+      <div class="runDates">${item.description ? esc(item.description) : '&nbsp;'}</div>
+      <div class="runMeta"><small>${esc(item.kind_label)}</small><small>更新于 ${esc(fmt(item.updated))}</small><span class="pill">${tags.length} 条规则</span></div>
+    </div>
+    <div class="swipe" data-risk="${item.id}">
+      <button type="button" class="removeCase" data-risk-delete="${item.id}" tabindex="-1" aria-hidden="true">删除</button>
+      <div class="swipeSurface">
+        <a class="caseLink" href="#risk" data-risk-view="${item.id}">
+          <div class="caseTitle">
+            <h3>${esc(summary)}</h3>
+            <small>${esc(rest)}</small>
+          </div>
+          <span aria-hidden="true">›</span>
+        </a>
+        <div class="caseTools">
+          <button type="button" class="subtle" data-risk-view="${item.id}">详情</button>
+          <button type="button" class="subtle caseMore" aria-label="删除 ${esc(item.name)}" data-risk-more="${item.id}">•••</button>
+        </div>
+      </div>
+    </div>
+  </section>`;
+}
+
 async function riskPage(current) {
   let data = await api('risk');
   if (current !== version) return;
-  let activeTab = 'signal';
   const dialog = $('riskDialog');
 
+  function matches(item, words) {
+    const text = [item.name, item.description, item.kind_label, ...(item.tags || [])].join(' ').toLowerCase();
+    return words.every(word => text.includes(word));
+  }
+
   function render() {
-    const list = data[activeTab] || [];
-    const sigCount = (data.signal || []).length;
-    const accCount = (data.account || []).length;
     page.innerHTML = `
       <section class="hero">
         <div class="row">
@@ -141,67 +178,81 @@ async function riskPage(current) {
           <button type="button" class="primary" id="newRiskBtn">＋ 新建风控</button>
         </div>
       </section>
-      <section>
+      <section class="manage-bar">
         <div class="row risk-header">
           <div class="risk-tabs" role="tablist" aria-label="风控分类">
-            <button type="button" role="tab" data-risk-tab="signal" aria-selected="${activeTab === 'signal'}">信号风控 <span class="risk-count">${sigCount}</span></button>
-            <button type="button" role="tab" data-risk-tab="account" aria-selected="${activeTab === 'account'}">账户风控 <span class="risk-count">${accCount}</span></button>
+            <button type="button" role="tab" data-risk-tab="signal">信号风控 <span class="risk-count" id="signalRiskCount">0</span></button>
+            <button type="button" role="tab" data-risk-tab="account">账户风控 <span class="risk-count" id="accountRiskCount">0</span></button>
           </div>
-          <small>${activeTab === 'signal' ? '作用于选股与目标权重生成，回测与每日选股共用' : '作用于持仓与账户净值，支持非调仓日次日开盘触发'}</small>
+          <div class="tools" id="riskFilterTools">
+            <input class="search" type="search" id="riskSearch" placeholder="搜索名称、说明或规则" aria-label="筛选风控模板">
+          </div>
         </div>
-        ${list.length ? `<div class="risk-list">${list.map(item => `
-          <article class="risk-card" data-preset-id="${item.id}">
-            <div class="row">
-              <div>
-                <h3>${esc(item.name)}</h3>
-                ${item.description ? `<p>${esc(item.description)}</p>` : ''}
-              </div>
-              <div class="tools">
-                <button type="button" class="subtle" data-risk-view="${item.id}">详情</button>
-                <button type="button" class="subtle" data-risk-edit="${item.id}">编辑</button>
-                <button type="button" class="subtle danger" data-risk-del="${item.id}">删除</button>
-              </div>
-            </div>
-            <div class="risk-tags">${(item.tags || []).map(t => `<span class="risk-tag">${esc(t)}</span>`).join('')}</div>
-            <div class="risk-meta"><small>更新于 ${esc(fmt(item.updated))}</small></div>
-          </article>
-        `).join('')}</div>` : `
-          <div class="empty">
-            <p>还没有${activeTab === 'signal' ? '信号风控' : '账户风控'}模板。</p>
-            <p><button type="button" class="primary" id="emptyNewRiskBtn">＋ 创建第一个${activeTab === 'signal' ? '信号风控' : '账户风控'}</button></p>
-          </div>
-        `}
       </section>
+      <div id="riskList"></div>
     `;
-
-    $('newRiskBtn').onclick = () => openForm(null, activeTab);
-    const emptyBtn = $('emptyNewRiskBtn');
-    if (emptyBtn) emptyBtn.onclick = () => openForm(null, activeTab);
-
-    page.querySelectorAll('[data-risk-tab]').forEach(btn => {
-      btn.onclick = () => {
-        activeTab = btn.dataset.riskTab;
-        render();
-      };
-    });
-    page.querySelectorAll('[data-risk-view]').forEach(btn => {
-      btn.onclick = () => {
-        const item = list.find(x => x.id === Number(btn.dataset.riskView));
+    $('riskSearch').value = riskFilter.query;
+    $('newRiskBtn').onclick = () => openForm(null, riskFilter.tab);
+    $('riskSearch').oninput = renderList;
+    page.querySelector('[role="tablist"]').onclick = e => {
+      const btn = e.target.closest('[data-risk-tab]');
+      if (!btn) return;
+      riskFilter.tab = btn.dataset.riskTab;
+      renderList();
+    };
+    $('riskList').onclick = e => {
+      const t = e.target.closest('button, a');
+      if (!t) return;
+      if (t.dataset.riskView) {
+        e.preventDefault();
+        const item = findItem(t.dataset.riskView);
         if (item) openDetail(item);
-      };
-    });
-    page.querySelectorAll('[data-risk-edit]').forEach(btn => {
-      btn.onclick = () => {
-        const item = list.find(x => x.id === Number(btn.dataset.riskEdit));
+        return;
+      }
+      if (t.dataset.riskEdit) {
+        const item = findItem(t.dataset.riskEdit);
         if (item) openForm(item, item.kind);
-      };
-    });
-    page.querySelectorAll('[data-risk-del]').forEach(btn => {
-      btn.onclick = () => {
-        const item = list.find(x => x.id === Number(btn.dataset.riskDel));
+        return;
+      }
+      const delId = t.dataset.riskDelete || t.dataset.riskMore;
+      if (delId) {
+        const item = findItem(delId);
         if (item) openDelete(item);
-      };
+      }
+    };
+    renderList();
+  }
+
+  function findItem(id) {
+    const key = Number(id);
+    return [...(data.signal || []), ...(data.account || [])].find(item => item.id === key);
+  }
+
+  function renderList() {
+    riskFilter.query = $('riskSearch').value;
+    const words = riskFilter.query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const signalList = (data.signal || []).filter(item => matches(item, words));
+    const accountList = (data.account || []).filter(item => matches(item, words));
+    $('signalRiskCount').textContent = String(signalList.length);
+    $('accountRiskCount').textContent = String(accountList.length);
+    page.querySelectorAll('[data-risk-tab]').forEach(btn => {
+      const on = String(btn.dataset.riskTab === riskFilter.tab);
+      btn.setAttribute('aria-selected', on);
+      btn.setAttribute('aria-pressed', on);
     });
+    const list = riskFilter.tab === 'account' ? accountList : signalList;
+    const kindLabel = riskFilter.tab === 'account' ? '账户风控' : '信号风控';
+    if (list.length) {
+      $('riskList').innerHTML = `<div class="deck">${list.map(riskCard).join('')}</div>`;
+      return;
+    }
+    const filtered = words.length > 0;
+    $('riskList').innerHTML = `<section class="empty">
+      <p>${filtered ? '没有匹配的风控模板。' : `还没有${kindLabel}模板。`}</p>
+      ${filtered ? '' : `<p><button type="button" class="primary" id="emptyNewRiskBtn">＋ 创建第一个${kindLabel}</button></p>`}
+    </section>`;
+    const emptyBtn = $('emptyNewRiskBtn');
+    if (emptyBtn) emptyBtn.onclick = () => openForm(null, riskFilter.tab);
   }
 
   function openDetail(item) {
@@ -453,7 +504,7 @@ async function riskPage(current) {
             await riskRequest('risk', 'POST', { name, kind, description, config });
           }
           dialog.close();
-          activeTab = kind;
+          riskFilter.tab = kind;
           data = await api('risk');
           if (opts) opts.risk_presets = { signal: data.signal, account: data.account };
           if (current === version) render();
