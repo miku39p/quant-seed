@@ -112,6 +112,48 @@
                 {
                   "properties": {
                     "name": {
+                      "const": "beta"
+                    },
+                    "params": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "lookback"
+                      ],
+                      "properties": {
+                        "lookback": {
+                          "type": "integer",
+                          "minimum": 2,
+                          "maximum": 250
+                        }
+                      }
+                    }
+                  }
+                },
+                {
+                  "properties": {
+                    "name": {
+                      "const": "corr"
+                    },
+                    "params": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "lookback"
+                      ],
+                      "properties": {
+                        "lookback": {
+                          "type": "integer",
+                          "minimum": 2,
+                          "maximum": 250
+                        }
+                      }
+                    }
+                  }
+                },
+                {
+                  "properties": {
+                    "name": {
                       "const": "double_ma"
                     },
                     "params": {
@@ -131,6 +173,19 @@
                           "minimum": 2
                         }
                       }
+                    }
+                  }
+                },
+                {
+                  "properties": {
+                    "name": {
+                      "const": "kmid"
+                    },
+                    "params": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [],
+                      "properties": {}
                     }
                   }
                 },
@@ -218,6 +273,27 @@
                 {
                   "properties": {
                     "name": {
+                      "const": "rank"
+                    },
+                    "params": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "lookback"
+                      ],
+                      "properties": {
+                        "lookback": {
+                          "type": "integer",
+                          "minimum": 2,
+                          "maximum": 250
+                        }
+                      }
+                    }
+                  }
+                },
+                {
+                  "properties": {
+                    "name": {
                       "const": "reversal"
                     },
                     "params": {
@@ -230,6 +306,48 @@
                         "lookback": {
                           "type": "integer",
                           "minimum": 1
+                        }
+                      }
+                    }
+                  }
+                },
+                {
+                  "properties": {
+                    "name": {
+                      "const": "rsv"
+                    },
+                    "params": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "lookback"
+                      ],
+                      "properties": {
+                        "lookback": {
+                          "type": "integer",
+                          "minimum": 2,
+                          "maximum": 250
+                        }
+                      }
+                    }
+                  }
+                },
+                {
+                  "properties": {
+                    "name": {
+                      "const": "sump"
+                    },
+                    "params": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "lookback"
+                      ],
+                      "properties": {
+                        "lookback": {
+                          "type": "integer",
+                          "minimum": 2,
+                          "maximum": 250
                         }
                       }
                     }

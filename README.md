@@ -102,6 +102,12 @@ uv run --locked quant-seed backtest --config configs/strategies/compare.json --s
 | `ma_deviation` | 收盘价除以长期均线再减一 |
 | `amplitude` | 回看期内日振幅均值的相反数 |
 | `multi_factor` | 对动量、低波动和均线偏离的当日截面排名百分位取等权平均 |
+| `rsv` | 收盘价在回看期高低区间中的位置 |
+| `rank` | 收盘价在回看期自身收盘价中的分位 |
+| `corr` | 回看期内收盘价与成交量对数的相关系数 |
+| `sump` | 回看期内上涨幅度占绝对涨跌幅的比例 |
+| `beta` | 回看期收盘价线性斜率除以当日收盘价 |
+| `kmid` | 当日收盘价相对开盘价的涨跌幅 |
 
 ### 新增策略
 

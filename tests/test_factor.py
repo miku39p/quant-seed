@@ -185,24 +185,32 @@ class FactorResearchTests(unittest.TestCase):
         self.assertLess(h1["paired_valid_ratio"], 1.0)
 
     def test_every_signal_uses_the_shared_catalog_and_evaluator(self):
-        # Add stock-specific oscillation and volume acceleration so low_volatility & volume_ratio vary cross-sectionally
+        # Add stock-specific oscillation and volume acceleration so window factors vary cross-sectionally
         t = np.arange(len(self.days), dtype=np.float64)
         for k, code in enumerate(self.codes, 1):
             rate = 0.002 * k
-            osc = 1.0 + 0.001 * k * np.sin(t * 1.3)
+            osc = 1.0 + 0.03 * np.sin(t * 1.3 + 0.4 * k)
             close = 10.0 * ((1.0 + rate) ** t) * osc
+            pos = 0.25 + 0.05 * k
+            span = close * 0.02
+            low = close - pos * span
+            high = low + span
             self._write_field(code, "close", close)
-            self._write_field(code, "high", close * (1.0 + 0.004 * k))
-            self._write_field(code, "low", close * (1.0 - 0.004 * k))
+            self._write_field(code, "open", close / (1.0 + 0.001 * k))
+            self._write_field(code, "high", high)
+            self._write_field(code, "low", low)
             self._write_field(code, "volume", 1000.0 * ((1.0 + 0.01 * k) ** t))
         from ashare_quant.web.models import catalog
 
         signals = factor_catalog()["signals"]
         self.assertEqual(signals, catalog()["models"])
         self.assertTrue({"momentum", "reversal", "low_volatility", "volume_ratio", "ma_deviation",
-                         "amplitude", "double_ma", "volume_momentum", "multi_factor"} <= signals.keys())
+                         "amplitude", "double_ma", "volume_momentum", "multi_factor",
+                         "rsv", "rank", "corr", "sump", "beta", "kmid"} <= signals.keys())
         for key, model in signals.items():
-            params = {"lookback": 8}
+            params = {}
+            if "lookback" in model["parameters"]:
+                params["lookback"] = 8
             if "short_window" in model["parameters"]:
                 params["short_window"] = 3
             if key == "double_ma":

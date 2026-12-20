@@ -335,7 +335,8 @@ class WebTests(unittest.TestCase):
     def test_factor_correlation_api_and_strategy_library(self):
         status, body = self.request("/api/factor/catalog")
         cat = json.loads(body)
-        for name in ("low_volatility", "volume_momentum", "multi_factor", "volume_ratio", "ma_deviation", "amplitude"):
+        for name in ("low_volatility", "volume_momentum", "multi_factor", "volume_ratio", "ma_deviation", "amplitude",
+                     "rsv", "rank", "corr", "sump", "beta", "kmid"):
             self.assertTrue(cat["signals"][name]["formula"])
         status, body = self.request("/api/models")
         models = json.loads(body)["models"]

@@ -63,8 +63,9 @@ class StrategyTests(unittest.TestCase):
         from ashare_quant.research import validate_expressions
         from ashare_quant.web.models import catalog
 
-        names = ["amplitude", "double_ma", "low_volatility", "ma_deviation", "momentum", "multi_factor",
-                 "reversal", "volume_momentum", "volume_ratio"]
+        names = ["amplitude", "beta", "corr", "double_ma", "kmid", "low_volatility", "ma_deviation",
+                 "momentum", "multi_factor", "rank", "reversal", "rsv", "sump", "volume_momentum",
+                 "volume_ratio"]
         self.assertTrue(set(names).issubset(strategies.available()))
         models = catalog()["models"]
         self.assertEqual(catalog()["warnings"], [])
@@ -115,3 +116,70 @@ class StrategyTests(unittest.TestCase):
         expected = sum(p.rank(pct=True) for p in parts) / 3
         for code in valid.index:
             self.assertAlmostEqual(valid[code], expected[code])
+
+    def test_qlib_factor_scores(self):
+        codes = list("abcdef")
+        args = SimpleNamespace(lookback=20, count=2)
+
+        rsv = pd.DataFrame({
+            "close": [11.0, 9.0, 12.0, 10.0, 10.0, 10.0],
+            "low_min": [8.0, 8.0, 8.0, 8.0, 8.0, 10.0],
+            "high_max": [12.0, 12.0, 12.0, 12.0, 12.0, 10.0],
+            "observations": [20, 20, 20, 19, 20, 20],
+        }, index=codes)
+        rsv.loc["e", "low_min"] = 0.0
+        picks = strategies.load("rsv").rank_targets(rsv, args)
+        self.assertEqual(picks.index.tolist(), ["c", "a"])
+        self.assertAlmostEqual(picks.score.iloc[0], 1.0)
+        self.assertEqual(strategies.load("rsv").history(args), 19)
+
+        ranked = pd.DataFrame({
+            "close": [10.0] * 6,
+            "rank": [0.9, 0.2, 0.8, np.nan, 0.5, 0.7],
+            "observations": [20, 20, 20, 20, 19, 20],
+        }, index=codes)
+        picks = strategies.load("rank").rank_targets(ranked, args)
+        self.assertEqual(picks.index.tolist(), ["a", "c"])
+        self.assertAlmostEqual(picks.score.iloc[0], 0.9)
+
+        corr = pd.DataFrame({
+            "close": [10.0] * 6,
+            "corr": [0.8, -0.2, 0.5, np.nan, 0.1, 0.4],
+            "observations": [20, 20, 20, 20, 19, 20],
+            "volume_observations": [20, 20, 20, 20, 20, 20],
+        }, index=codes)
+        picks = strategies.load("corr").rank_targets(corr, args)
+        self.assertEqual(picks.index.tolist(), ["a", "c"])
+        self.assertAlmostEqual(picks.score.iloc[1], 0.5)
+        self.assertEqual(strategies.load("corr").history(SimpleNamespace(lookback=2)), 1)
+
+        sump = pd.DataFrame({
+            "close": [10.0] * 6,
+            "gain": [8.0, 2.0, 5.0, 4.0, 9.0, 1.0],
+            "abs_change": [10.0, 10.0, 10.0, 10.0, 0.0, 10.0],
+            "observations": [20, 20, 20, 19, 20, 20],
+        }, index=codes)
+        picks = strategies.load("sump").rank_targets(sump, args)
+        self.assertEqual(picks.index.tolist(), ["a", "c"])
+        self.assertAlmostEqual(picks.score.iloc[0], 0.8)
+        self.assertEqual(strategies.load("sump").history(args), 20)
+
+        beta = pd.DataFrame({
+            "close": [10.0, 10.0, 20.0, 10.0, 10.0, 0.0],
+            "slope": [0.4, 0.1, 0.6, 0.3, 0.5, 0.2],
+            "observations": [20, 20, 20, 19, 20, 20],
+        }, index=codes)
+        picks = strategies.load("beta").rank_targets(beta, args)
+        self.assertEqual(picks.index.tolist(), ["e", "a"])
+        self.assertAlmostEqual(picks.score.iloc[0], 0.05)
+        self.assertAlmostEqual(picks.score.iloc[1], 0.04)
+
+        kmid = pd.DataFrame({
+            "close": [11.0, 9.0, 10.5, 12.0, 10.0, 10.0],
+            "open": [10.0, 10.0, 10.0, 0.0, 10.0, np.nan],
+        }, index=codes)
+        picks = strategies.load("kmid").rank_targets(kmid, SimpleNamespace(count=2))
+        self.assertEqual(picks.index.tolist(), ["a", "c"])
+        self.assertAlmostEqual(picks.score.iloc[0], 0.1)
+        self.assertEqual(strategies.load("kmid").history(SimpleNamespace()), 1)
+        self.assertEqual(strategies.load("kmid").parameters, {})
