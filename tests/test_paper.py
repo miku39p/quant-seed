@@ -80,7 +80,7 @@ class PaperTests(unittest.TestCase):
         self.assertEqual(paper.overview(self.root)["accounts"], [])
         with closing(sqlite3.connect(paper.DATABASE)) as db:
             tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 2)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], paper.SCHEMA_VERSION)
         self.assertNotIn("plans", tables)
         self.assertIn("bindings", tables)
 
