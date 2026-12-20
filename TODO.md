@@ -61,7 +61,7 @@
 
 - [x] **v0.7.1 单因子检验**。在 `research/labels.py` 与 `research/factor.py` 严格隔离未来收益标签（T 日收盘出因子，T+1 开盘买入，T+1+N 开盘卖出）与因子计算，支持 6 个内置量价因子与已有策略信号，拦截引用未来数据的表达式。输出 IC / Rank IC / ICIR、胜率、持有期衰减、分位分组收益、多空差、单调性与样本覆盖率，提供 `quant-seed factor` 命令行和工作台「因子研究」页签。
 - [x] **v0.7.2 多因子相关性与策略库扩充**。在 `research/factor.py` 增加 `evaluate_correlation`，按每日历史成分计算多个内置因子或策略信号之间的截面 Rank 与 Pearson 相关并逐日平均，列出 `|Rank 相关| >= 0.7` 的高相关组合并提醒同质因子叠加风险。命令行 `quant-seed factor --corr`、网页接口 `POST /api/factor/corr` 和「因子研究」中的「多因子相关性」模式提供矩阵、热力图和提醒。策略展示 JSON 增加 `style`、`logic`、`risk`，新增低波动、量价动量、多因子均衡三套日线策略，并在「因子研究」提供「策略库说明」卡片。
-- [ ] **v0.7.3 可复用研究记录**。归档因子检验结果，支持备注、收藏与跨区间对比。
+- [x] **v0.7.3 可复用研究记录**。单因子检验与多因子相关性完成后自动归档到 `state/factor-research.db`（接口可用 `save: false` 关闭），保存完整结果，重新打开时无需重算即可还原图表和表格。「因子研究」新增「研究归档」页签，可按全部 / 单因子 / 相关性筛选、仅看收藏、关键词搜索，支持修改名称和备注、收藏（收藏的归档需先取消收藏才能删除）、左滑或 ••• 确认删除。勾选 2 条以上单因子检验归档可跨区间对比，并排展示设置差异、对齐的 IC / Rank IC / ICIR / 胜率 / 多空 / 单调性 / 覆盖率（高亮最佳值）、各持有期 Rank IC 衰减和分组平均收益。接口：`GET /api/factor/archive`、`GET|PATCH|DELETE /api/factor/archive/{id}`、`GET|POST /api/factor/archive/compare`。
 
 ### v0.8 每日选股
 
