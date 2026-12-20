@@ -18,7 +18,7 @@ from ..config import (BENCHMARKS, DEFAULT_BENCHMARK, TRADING_DEFAULTS, UNIVERSES
                       benchmark_code, parse_config, trading_options)
 from ..data import manager, snapshot
 from ..periods import PeriodError, resolve_periods
-from . import jobs, results, signal_tracks
+from . import factor_archive, jobs, results, signal_tracks
 from . import paper as desk
 from .models import catalog
 from .resources import load_resources
@@ -68,6 +68,13 @@ def validate(body, data):
                 trading=trading_options(costs), data=str(data.resolve()))
 
 
+def _save_flag(payload):
+    save = payload.get("save", True)
+    if type(save) is not bool:
+        raise ValueError("save 必须为布尔值")
+    return save
+
+
 def create_app(args):
     policy = load_resources(args.min_free_mb)
     host = args.public_host
@@ -110,6 +117,33 @@ def create_app(args):
                 scheduler.stop.set()
                 scheduler.thread.join()
 
+    def factor_archives(request):
+        params = request.path_params
+        if "archive_id" in params:
+            return JSONResponse(factor_archive.detail(params["archive_id"]))
+        q = request.query_params
+        return JSONResponse(factor_archive.listing(q.get("kind"), q.get("favorite") in ("1", "true"),
+                                                   q.get("q", "")))
+
+    def factor_compare(request):
+        return JSONResponse(factor_archive.compare(request.query_params.get("ids", "")))
+
+    async def factor_archive_write(request):
+        raw = bytearray()
+        async for chunk in request.stream():
+            if len(raw) + len(chunk) > MAX_BODY:
+                return JSONResponse({"error": "请求超过 64 KiB"}, 413)
+            raw.extend(chunk)
+        body = json.loads(raw or b"{}", object_pairs_hook=_unique)
+        params = request.path_params
+        if "archive_id" in params:
+            if request.method == "DELETE":
+                return JSONResponse(await run_in_threadpool(factor_archive.delete, params["archive_id"]))
+            return JSONResponse(await run_in_threadpool(factor_archive.update, params["archive_id"], body))
+        if not isinstance(body, dict) or set(body) != {"ids"}:
+            raise ValueError("请选择要对比的研究归档")
+        return JSONResponse(await run_in_threadpool(factor_archive.compare, body["ids"]))
+
     def check_data(body):
         with jobs.engine_lock():
             from ..quality import scan
@@ -119,7 +153,7 @@ def create_app(args):
     def run_factor(body):
         if not isinstance(body, dict):
             raise ValueError("请求格式无效")
-        allowed = {"key", "universe", "start", "end", "horizons", "groups", "params", "snapshot"}
+        allowed = {"key", "universe", "start", "end", "horizons", "groups", "params", "snapshot", "save"}
         unknown = set(body) - allowed
         if unknown:
             raise ValueError(f"包含不支持的字段：{', '.join(sorted(unknown))}")
@@ -127,7 +161,8 @@ def create_app(args):
         data = active(payload)
         with jobs.engine_lock():
             from ..research import evaluate_factor
-            return evaluate_factor(
+            save = _save_flag(payload)
+            result = evaluate_factor(
                 data,
                 key=payload.get("key"),
                 universe=payload.get("universe", "csi300"),
@@ -137,19 +172,21 @@ def create_app(args):
                 groups=payload.get("groups", 5),
                 params=payload.get("params"),
             )
+            return dict(result, archive_id=factor_archive.save_single(result) if save else None)
 
     @manager.lock("snapshot.lock", shared=True, wait=True)
     def run_corr(body):
         if not isinstance(body, dict):
             raise ValueError("请求格式无效")
-        unknown = set(body) - {"items", "universe", "start", "end", "threshold", "snapshot"}
+        unknown = set(body) - {"items", "universe", "start", "end", "threshold", "snapshot", "save"}
         if unknown:
             raise ValueError(f"包含不支持的字段：{', '.join(sorted(unknown))}")
         payload = dict(body)
         data = active(payload)
         with jobs.engine_lock():
             from ..research.factor import DEFAULT_CORR_THRESHOLD, evaluate_correlation
-            return evaluate_correlation(
+            save = _save_flag(payload)
+            result = evaluate_correlation(
                 data,
                 items=payload.get("items"),
                 universe=payload.get("universe", "csi300"),
@@ -157,6 +194,7 @@ def create_app(args):
                 end=payload.get("end"),
                 threshold=payload.get("threshold", DEFAULT_CORR_THRESHOLD),
             )
+            return dict(result, archive_id=factor_archive.save_corr(result) if save else None)
 
     @manager.lock("snapshot.lock", shared=True, wait=True)
     def paper_overview(request):
@@ -283,6 +321,11 @@ def create_app(args):
         Route("/api/factor/catalog", factor_meta),
         Route("/api/factor/run", submit, methods=["POST"]),
         Route("/api/factor/corr", submit, methods=["POST"]),
+        Route("/api/factor/archive", factor_archives),
+        Route("/api/factor/archive/compare", factor_compare),
+        Route("/api/factor/archive/compare", factor_archive_write, methods=["POST"]),
+        Route("/api/factor/archive/{archive_id:int}", factor_archives),
+        Route("/api/factor/archive/{archive_id:int}", factor_archive_write, methods=["PATCH", "DELETE"]),
         Route("/api/paper", paper_overview),
         Route("/api/paper", submit, methods=["POST"]),
         Route("/api/paper/accounts/{account_id:int}", desk.reader(active)),
