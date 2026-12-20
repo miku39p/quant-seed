@@ -1429,7 +1429,15 @@ async function navigate(){
   if(route==='case'&&find(id+'/'+key))return detail(find(id+'/'+key));
   if(route==='compare')return compare();
   if(route==='jobs'){
-    page.innerHTML='<h1>任务队列</h1><p>最多同时运行一个回测。页面关闭后，服务器继续执行。</p><div id="queue"></div>';
+    page.innerHTML=`<section class="hero">
+      <div class="row">
+        <div>
+          <h1>任务队列</h1>
+          <p>最多同时运行一个回测。页面关闭后，服务器继续执行。</p>
+        </div>
+      </div>
+    </section>
+    <div id="queue"></div>`;
     return poll(true);
   }
   if(route==='history'||route==='run')return historyPage(id);

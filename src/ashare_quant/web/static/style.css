@@ -3,12 +3,12 @@
 body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.55 system-ui,"PingFang SC","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
 .wrap{width:calc(100% - 48px);max-width:1056px;margin:auto}
 header{background:#fff;border-bottom:1px solid var(--line)}
-.bar,.row,#primaryNav,.brand,.tools,footer,.switch,.chart-title,#tabs{display:flex;align-items:center;gap:12px}
-.bar,.row,.chart-title,footer{justify-content:space-between}
+.row,#primaryNav,.brand,.tools,footer,.switch,.chart-title,#tabs{display:flex;align-items:center;gap:12px}
+.row,.chart-title,footer{justify-content:space-between}
 .row,.tools,.chart-title{flex-wrap:wrap}
-.bar{height:76px}
-.brand{font-size:21px;letter-spacing:-.7px;font-weight:750;gap:10px;color:var(--ink)}
-#primaryNav{height:100%;gap:16px;white-space:nowrap}
+.bar{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:12px;height:76px}
+.brand{justify-self:start;font-size:21px;letter-spacing:-.7px;font-weight:750;gap:10px;color:var(--ink)}
+#primaryNav{justify-self:center;height:100%;gap:16px;white-space:nowrap}
 #primaryNav details{position:relative;align-self:stretch}
 #primaryNav summary{height:100%;display:flex;align-items:center;gap:8px;padding:0 12px;
   border-bottom:3px solid transparent;border-top:3px solid transparent;color:var(--quiet);font-size:14px}
@@ -99,7 +99,7 @@ footer{padding:16px 0 28px;border-top:1px solid var(--line)}
 [hidden]{display:none!important}
 @media(max-width:800px){
  .deck{display:block}.fields,.fields.cost,.metrics{grid-template-columns:repeat(2,minmax(0,1fr))}
- .bar{flex-wrap:wrap;height:auto;padding-top:13px;gap:7px}
+ .bar{display:flex;flex-wrap:wrap;justify-content:space-between;height:auto;padding-top:13px;gap:7px}
  #primaryNav{order:3;justify-content:space-between;width:100%;height:48px;gap:4px}
  .wrap{width:calc(100% - 28px)}
  main.wrap{padding-top:18px}

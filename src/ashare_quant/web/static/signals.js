@@ -174,7 +174,14 @@ async function signalsPage(current, id, event){
   let records = data.records;
   let pending = false;
   page.innerHTML = `
-    <h1>每日选股</h1>
+    <section class="hero">
+      <div class="row">
+        <div>
+          <h1>每日选股</h1>
+          <p>基于已完成回测的策略与信号风控定期生成选股信号，支持历史补齐与模拟盘绑定。</p>
+        </div>
+      </div>
+    </section>
     <section>
       ${data.sources.length ? `<form id="sigForm"><fieldset ${data.latest ? '' : 'disabled'}>
         <div class="fields signal-fields">

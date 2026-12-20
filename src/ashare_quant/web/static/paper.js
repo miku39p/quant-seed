@@ -49,8 +49,15 @@ async function paperPage(current, mode, id){
 
   if(!mode){
     const progress = a => a.error ? '<span class="error">需处理</span>' : a.remaining ? `待推进 ${a.remaining} 日` : '已最新';
-    page.innerHTML = `<div class="row"><div><h1>模拟盘</h1><p>行情截至 ${esc(desk.latest||"—")} · 仅做本地模拟，无真实资金交易</p></div>
-      <div class="tools"><a class="btn primary" href="#paper/new">＋ 新建模拟账户</a></div></div>
+    page.innerHTML = `<section class="hero">
+      <div class="row">
+        <div>
+          <h1>模拟盘</h1>
+          <p>行情截至 ${esc(desk.latest||"—")} · 仅做本地模拟，无真实资金交易</p>
+        </div>
+        <a class="btn primary" href="#paper/new">＋ 新建模拟账户</a>
+      </div>
+    </section>
       ${desk.tracks.length ? '' : `<section><div class="row"><p>还没有每日选股信号记录。模拟账户需要绑定一条信号记录。</p>
         <a class="btn" href="#signals">去每日选股</a></div></section>`}
       <section><div class="row"><h2>模拟账户</h2><span class="pill">${desk.accounts.length} 个账户</span></div>
