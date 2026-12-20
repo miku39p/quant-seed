@@ -1455,13 +1455,13 @@ async function navigate(){
     historyCards(runs.slice(0,2));
   if(c)return homeChart(c,list);
 }
-let lastJobs='',lastQueue,timer,polling;
+let lastJobs='',lastQueue,timer,polling,lastDiskBytes=null,marketBusy=false,marketSync=null;
 function poll(force=false){
   clearTimeout(timer);
   if(polling)return force?polling.then(()=>poll()):polling;
   polling=refresh().finally(()=>{
     polling=null;
-    const delay=jobs.some(j=>['running','cancelling'].includes(j.status))?2000:active?5000:30000;
+    const delay=(active||marketBusy)?2000:60000;
     if(!document.hidden)timer=setTimeout(poll,delay);
   });
   return polling;
@@ -1473,8 +1473,12 @@ async function refresh(){
   const finished=data.jobs.some(j=>['success','failed','cancelled'].includes(j.status)&&
     !jobs.some(before=>before.id===j.id&&before.status===j.status));
   active=data.jobs.some(j=>['running','queued','cancelling'].includes(j.status));
+  const wasMarketBusy=marketBusy;
+  marketBusy=Boolean(data.market_busy);
+  lastDiskBytes=typeof data.disk_bytes==='number'?data.disk_bytes:(data.disk==null?null:data.disk*2**20);
   jobs=data.jobs;
-  $('health').textContent=data.free==null?'已连接':`内存可用 ${data.free} MiB · 磁盘剩余 ${num(data.disk/1024)} GiB`;
+  $('health').textContent=data.free==null?'已连接':`内存可用 ${data.free} MiB · 磁盘剩余 ${marketSize(lastDiskBytes)}`;
+  if(marketSync)marketSync(lastDiskBytes,marketBusy,wasMarketBusy);
   if(changed){
     lastJobs=statuses;
     if(route==='jobs')runs=await api('runs');

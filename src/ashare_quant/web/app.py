@@ -22,7 +22,7 @@ from ..risk import grouped_presets, resolve_risk_input
 from . import factor_archive, jobs, results, risk as risk_api, signal_tracks
 from . import paper as desk
 from .models import catalog
-from .resources import load_resources
+from .resources import free_disk_bytes, load_resources
 
 STATIC = Path(__file__).parent / "static"
 MAX_BODY = 65536
@@ -347,7 +347,8 @@ def create_app(args):
 
     def queue(request):
         return JSONResponse(dict(jobs=jobs.recent(), free=jobs.available_mb(), minimum=policy.min_available_memory_mb,
-                                 disk=jobs.free_disk_mb(), disk_minimum=policy.min_free_disk_mb))
+                                 disk=jobs.free_disk_mb(), disk_bytes=free_disk_bytes(),
+                                 disk_minimum=policy.min_free_disk_mb, market_busy=manager.is_busy()))
 
     prefix = "/api/runs/{run_id}/{key}"
     app = Starlette(lifespan=lifespan, routes=[

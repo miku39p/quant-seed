@@ -60,11 +60,15 @@ def available_mb():
     return free
 
 
-def free_disk_mb():
+def free_disk_bytes():
     try:
-        return min(shutil.disk_usage(p).free for p in ("runs", "state", ".") if Path(p).is_dir()) // 2**20
+        return min(shutil.disk_usage(p).free for p in ("runs", "state", ".") if Path(p).is_dir())
     except OSError:
         return 0
+
+
+def free_disk_mb():
+    return free_disk_bytes() // 2**20
 
 
 def worker_memory(pid):

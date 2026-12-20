@@ -74,6 +74,10 @@ def online():
         return True
 
 
+def is_busy():
+    return REQUEST.exists() or read(STATUS).get("state") in ("queued", "running")
+
+
 @lock("snapshot.lock", shared=True, wait=True)
 def status(pinned=None, reserve_mb=None):
     current = pinned if pinned is not None else snapshot.current()
