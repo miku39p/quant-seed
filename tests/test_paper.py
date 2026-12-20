@@ -590,6 +590,29 @@ class PaperTests(unittest.TestCase):
         self.assertEqual([row["day"] for row in detail2["history"]], ["2025-01-14", FIRST])
         self.assertEqual((detail2["track"]["next_date"], detail2["track"]["pending_count"]), ("2025-01-10", 1))
 
+    def test_paper_asks_signal_track_to_generate_missing_signal(self):
+        track = self.track(start=FIRST, interval=2)
+        first_res = signal_tracks._generate(self.root, signal_tracks.bound_track(track)["spec"], "case1", FIRST)
+        with signal_tracks.database() as db:
+            signal_tracks._save(db, track, first_res)
+        key = self.create(track=track, start=FIRST)
+        with patch.object(signal_tracks, "advance", wraps=signal_tracks.advance) as generate:
+            paper.advance(self.root, key, until="2025-01-10")
+        generate.assert_called()
+        self.assertEqual(generate.call_args.kwargs["day"], "2025-01-10")
+        self.assertEqual(signal_tracks.stored_signal(track, "2025-01-10")["signal_date"], "2025-01-10")
+        self.assertEqual(paper.session(key)["signal"]["signal_date"], "2025-01-10")
+
+    def test_paper_advance_ignores_strategy_file_fingerprint(self):
+        key = self.create()
+        with paper.database() as db:
+            binding = paper._binding(db, key)
+            spec = json.loads(binding["spec"])
+            spec["fingerprint"] = "0" * 64
+            db.execute("UPDATE bindings SET spec=? WHERE id=?", (json.dumps(spec), binding["id"]))
+        paper.advance(self.root, key, until=NEXT)
+        self.assertEqual(paper.session(key)["day"], NEXT)
+
     def test_account_opened_before_track_start_waits_in_cash_until_track_start(self):
         # Track starts on 2025-01-10 (index 4), interval=2 -> signal days are 2025-01-10, 2025-01-14.
         # Opening at 2025-01-06 (index 0) must NOT back-generate a signal on 2025-01-08 (index 2).

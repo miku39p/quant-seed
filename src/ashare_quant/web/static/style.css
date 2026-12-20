@@ -698,6 +698,14 @@ a.runDates{min-height:32px;color:var(--green)}
 /* Risk Control & Management Pages */
 .manage-bar{padding:14px 18px}
 .manage-bar .risk-header{margin-bottom:0}
+#factorFilterTools,#riskFilterTools{flex-direction:column;align-items:stretch;width:min(310px,100%);min-height:87px}
+#archiveSearch,#riskSearch{width:100%}
+@media(min-width:561px){
+  #factorFilterTools,#riskFilterTools{min-height:89px}
+}
+@media(max-width:560px){
+  #factorFilterTools,#riskFilterTools{width:100%}
+}
 .risk-header{gap:10px;margin-bottom:14px}
 .risk-tabs{display:inline-flex;flex-wrap:wrap;gap:6px;padding:4px;border-radius:11px;background:var(--paper);border:1px solid var(--line)}
 .risk-tabs button{min-height:34px;padding:5px 14px;border:none;border-radius:8px;background:transparent;color:var(--quiet);font-weight:600}
@@ -745,6 +753,24 @@ button.signalDayChoice[aria-expanded=true]{border-color:var(--green);box-shadow:
 .log-calendar .signal-dot{display:block;width:6px;height:6px;border-radius:50%;background:var(--green);margin-top:4px}
 .log-calendar button.log-day.signal-day.selected .signal-dot{background:white}
 .log-calendar button.log-day.signal-day.selected{background:var(--green);color:white}
+
+/* 风控管理：列表复用回测和因子管理的卡片 */
+#riskList .caseLink{grid-template-columns:minmax(0,1fr) 10px}
+#riskList .revealed .caseLink{grid-template-columns:minmax(0,1fr)}
+#riskList .caseTitle h3{font-size:16px;font-weight:600}
+
+/* 因子实验：卡片和表单复用因子管理样式，公式嵌套层保持可区分 */
+#factorLab .caseTitle h3{font-size:15px;font-weight:600;color:var(--ink)}
+#factorLab .caseLink{grid-template-columns:minmax(0,1fr) 10px}
+#factorLab .revealed .caseLink{grid-template-columns:minmax(0,1fr)}
+#labEditor>.fields{grid-template-columns:repeat(2,minmax(0,1fr))}
+.labChild{margin-left:14px}
+.labToneDark{background:#e3efe9}
+#labError:empty{display:none}
+#labError{margin-top:12px}
+@media(max-width:800px){
+  .labChild{margin-left:8px}
+}
 
 /* 因子管理：详情操作栏与对比样式 */
 .factorDetailTop{margin-bottom:10px}

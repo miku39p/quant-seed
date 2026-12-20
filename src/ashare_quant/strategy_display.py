@@ -54,6 +54,8 @@ def strategy_display(name, parameters, warnings=None):
 
 def strategy_catalog():
     """List supported scoring models and their display metadata."""
+    from .research.lab import list_factors, signal_display
+
     models, warnings = {}, []
     for name in strategies.available():
         try:
@@ -67,4 +69,9 @@ def strategy_catalog():
             warnings.append(f"{name}.py 无法加载，请检查策略定义。")
             continue
         models[name] = strategy_display(name, cls.parameters, warnings)
+    for item in list_factors():
+        try:
+            models[item["key"]] = signal_display(item)
+        except (ValueError, OSError, RecursionError) as exc:
+            warnings.append(f"{item['title']} 无法加载：{exc}")
     return dict(models=models, warnings=warnings)

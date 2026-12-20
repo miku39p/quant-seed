@@ -185,7 +185,9 @@ def parse_config(raw):
         for i, item in enumerate(case["strategies"]):
             path = f"{base}[{i}]"
             try:
-                cls = strategies.load(item["name"])
+                from .research.lab import load_signal
+
+                cls = load_signal(item["name"])
                 parameters = _object(**cls.parameters)
             except (ValueError, ImportError, AttributeError) as exc:
                 raise ValueError(f"{path}.name  {exc}") from exc

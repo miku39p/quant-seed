@@ -7,14 +7,12 @@ import sqlite3
 from bisect import bisect_left
 from contextlib import closing, contextmanager
 from datetime import date, datetime, timedelta, timezone
-from hashlib import sha256
 from pathlib import Path
 
-from . import strategies
 from .config import BENCHMARKS, DEFAULT_BENCHMARK, benchmark_code, parse_config
 from .quality import calendar
 from .risk import resolve_risk_input, summarize_risk
-from .rules import RULESET, round_fee
+from .rules import round_fee
 
 DATABASE = Path("state/paper.db")
 SCHEMA_VERSION = 3
@@ -82,20 +80,6 @@ def _get(db, sql, *args):
     return dict(row)
 
 
-def _fingerprint(items):
-    root = Path(strategies.__path__[0])
-    names = {"_base", "_expressions"} | {s["name"] for s in items}
-    digest = sha256(RULESET.encode())
-    for name in sorted(names):
-        if not name.isidentifier():
-            raise ValueError("策略名称无效")
-        path = root / (name + ".py")
-        if not path.is_file():
-            raise ValueError(f"找不到信号记录使用的策略 {name}")
-        digest.update(path.read_bytes())
-    return digest.hexdigest()
-
-
 def _track(track_id):
     """Validate a signal track and freeze its definition for the binding."""
     from .web import signal_tracks
@@ -107,9 +91,7 @@ def _track(track_id):
         base["signal_risk"] = spec["signal_risk"]
     if spec.get("account_risk"):
         base["account_risk"] = spec["account_risk"]
-    spec = base
-    spec["fingerprint"] = _fingerprint(spec["strategies"])
-    return dict(track, spec=spec)
+    return dict(track, spec=base)
 
 
 def _binding(db, key):
@@ -121,10 +103,7 @@ def _bindings(db, key):
 
 
 def _spec(binding):
-    spec = json.loads(binding["spec"])
-    if _fingerprint(spec["strategies"]) != spec["fingerprint"]:
-        raise ValueError("策略代码或交易规则已变化，无法继续按该信号记录推进")
-    return spec
+    return json.loads(binding["spec"])
 
 
 def _calendar(data):
@@ -202,12 +181,7 @@ def preview_open(data, track_id, start):
 def _signal(data, binding, spec, day):
     from .web import signal_tracks
 
-    track = dict(id=binding["track_id"], spec=spec | {}, case_key=binding["case_key"])
-    track_spec = dict(portfolio=spec["portfolio"], strategies=spec["strategies"], trading=spec["trading"])
-    if spec.get("signal_risk"):
-        track_spec["signal_risk"] = spec["signal_risk"]
-    track["spec"] = track_spec
-    result = signal_tracks.track_signal(data, track, day)
+    result = signal_tracks.ensure_signal(data, binding["track_id"], day)
     if result["signal_date"] != day:
         raise ValueError(f"{day} 不是交易日，无法生成信号")
     return dict(track_id=binding["track_id"], track_name=binding["track_name"], **{
@@ -434,9 +408,7 @@ def advance(data, key, *, until=None, to_rebalance=False, automatic=False, limit
             raise ValueError("不能倒退模拟账户日期")
         # A long fast-forward can revisit the same binding for hundreds of
         # sessions. The binding is immutable during this call, and the
-        # engine lock prevents concurrent switches, so cache the validated
-        # spec locally. A later call still re-hashes the source files and
-        # detects edits made while the service is running.
+        # engine lock prevents concurrent switches, so cache the spec locally.
         specs = {}
         for j in range(i + 1, min(end, i + limit) + 1):
             binding = _binding(db, key)

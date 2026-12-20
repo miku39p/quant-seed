@@ -8,7 +8,6 @@ from itertools import product
 
 from .config import parse_config
 from .periods import PeriodError
-from .strategy_display import strategy_display
 
 MAX_ACCOUNTS = 512
 METRICS = ("net_return", "benchmark_return", "excess_return", "max_drawdown", "annualized_return",
@@ -34,7 +33,9 @@ def expand_grid(doc, cases, batch, periods):
     # Only allow known numeric fields. Never interpret user keys as arbitrary paths.
     fields = {"interval": ("调仓间隔", None, "interval")}
     for i, signal in enumerate(case.signals):
-        display = strategy_display(signal.name, signal.model.parameters)
+        from .research.lab import display_signal
+
+        display = display_signal(signal.name, signal.model.parameters)
         prefix = f"{i + 1} · {display['title']} " if len(case.signals) > 1 else ""
         fields[f"{i}.count"] = (prefix + "持股数", i, "count")
         for name, meta in display["parameters"].items():

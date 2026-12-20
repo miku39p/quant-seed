@@ -36,7 +36,7 @@ flowchart TD
 | `data/qlib/<日期>/` | 每份快照包含 `calendars/`、`instruments/`、`features/`。程序下载的版本另有 `source.json` |
 | `data/qlib/current.json` | 当前版本、来源、压缩包字节数与 SHA-256、安装时间和交易日数。初始无此文件时兼容 `2026-12-14` |
 
-`GET /api/market` 只读本机状态。向同一路径提交 `{"action":"check"}` 、`{"action":"update"}` 或 `{"action":"cleanup"}`（仅重试清理），服务接受后返回 202，页面在任务期间轮询。提交 `{"action":"schedule","enabled":true}` 或 `false` 开关每日自动更新，保存后返回 200 和最新状态；用 `--data` 固定目录时返回 400。只接受已注册的服务端来源，不接收下载 URL、目录、命令或凭证。任务完成前重复提交会返回 409。工作台要求同源请求和专用请求头，远程访问仍需 [Cloudflare Access](web.md)。
+`GET /api/market` 只读本机状态。向同一路径提交 `{"action":"check"}` 、`{"action":"update"}` 或 `{"action":"cleanup"}`（仅重试清理），服务接受后返回 202。页面磁盘数字与页脚共用 `GET /api/jobs` 返回的 `disk_bytes`；有回测或行情任务时每 2 秒刷新，其余时候每 60 秒刷新。提交 `{"action":"schedule","enabled":true}` 或 `false` 开关每日自动更新，保存后返回 200 和最新状态；用 `--data` 固定目录时返回 400。只接受已注册的服务端来源，不接收下载 URL、目录、命令或凭证。任务完成前重复提交会返回 409。工作台要求同源请求和专用请求头，远程访问仍需 [Cloudflare Access](web.md)。
 
 ## 检查与更新
 

@@ -9,11 +9,11 @@ import numpy as np
 import pandas as pd
 from jsonschema import Draft202012Validator
 
-from .. import strategies
 from ..config import UNIVERSES
 from ..quality import calendar, membership
-from ..strategy_display import strategy_catalog, strategy_display
+from ..strategy_display import strategy_catalog
 from ..strategies._expressions import validate_expressions
+from .lab import display_signal, known_signal, list_factors, load_signal, signal_display
 from .labels import DEFAULT_HORIZONS, MAX_HORIZON, ENTRY_RULE, forward_returns, parse_horizons
 
 MIN_GROUPS = 3
@@ -29,8 +29,15 @@ BLOCK_CELLS = 500_000
 def factor_catalog():
     """Every strategy score is available for factor research."""
     models = strategy_catalog()
+    signals = dict(models["models"])
+    warnings = list(models["warnings"])
+    for item in list_factors():
+        try:
+            signals[item["key"]] = signal_display(item)
+        except (ValueError, OSError, RecursionError) as exc:
+            warnings.append(f"{item['title']} 无法加载：{exc}")
     return {
-        "signals": models["models"],
+        "signals": signals,
         "universes": UNIVERSES,
         "default_universe": "csi300",
         "default_horizons": list(DEFAULT_HORIZONS),
@@ -39,7 +46,7 @@ def factor_catalog():
         "max_groups": MAX_GROUPS,
         "max_horizon": MAX_HORIZON,
         "entry_rule": ENTRY_RULE,
-        "warnings": models["warnings"],
+        "warnings": warnings,
     }
 
 
@@ -110,8 +117,8 @@ def _score_matrix(data, days, codes, spans, signal_left, signal_right, name, par
     from qlib.constant import REG_CN
     from qlib.data import D
 
-    cls = strategies.load(name)
-    meta_disp = strategy_display(name, cls.parameters)
+    cls = load_signal(name)
+    meta_disp = display_signal(name, cls.parameters)
     resolved = _validate_params(meta_disp["parameters"], params)
     args = SimpleNamespace(count=1, **resolved)
     warmup = cls.history(args)
@@ -463,7 +470,7 @@ def _parse_corr_item(item):
 
 def _item_scores(data, days, codes, spans, left, right, item):
     key = item["key"]
-    if not isinstance(key, str) or key not in strategies.available():
+    if not known_signal(key):
         raise ValueError(f"未知评分信号：{key}")
     return _score_matrix(data, days, codes, spans, left, right, key, item["params"])
 
