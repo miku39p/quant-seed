@@ -411,6 +411,8 @@ def create_app(args):
         Route("/api/paper/accounts/{account_id:int}/history", desk.reader(active)),
         Route("/api/paper/accounts/{account_id:int}/session", desk.reader(active)),
         Route("/api/paper/accounts/{account_id:int}/pending", desk.reader(active)),
+        Route("/api/paper/accounts/{account_id:int}/stocks", desk.reader(active)),
+        Route("/api/paper/accounts/{account_id:int}/stocks/{instrument}", desk.reader(active)),
         Route("/api/signals/records", tracked_signals),
         Route("/api/signals/records", submit, methods=["POST"]),
         Route("/api/signals/records/{key:int}", tracked_signals),

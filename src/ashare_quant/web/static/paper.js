@@ -6,7 +6,7 @@ async function paperPage(current, mode, id){
   const amount = value => '¥' + money(value);
   const table = (titles, rows, empty) => rows.length ? `<div class="scroll"><table>
     <thead><tr>${titles.map(t=>`<th>${t}</th>`).join('')}</tr></thead>
-    <tbody>${rows.map(r=>`<tr>${r.map(v=>`<td>${v}</td>`).join('')}</tr>`).join('')}</tbody>
+    <tbody>${rows.map(r=>`<tr>${r.map((v,i)=>`<td data-label="${esc(String(titles[i]).replace(/<[^>]*>/g,''))}">${v}</td>`).join('')}</tr>`).join('')}</tbody>
     </table></div>` : `<p class="empty">${empty}</p>`;
   const metric = (title, value, extra='') => `<div><small>${title}</small><strong>${value}</strong><small>${extra}</small></div>`;
   const weight = v => v == null ? '—' : (v * 100).toFixed(2) + '%';
@@ -202,22 +202,35 @@ async function paperPage(current, mode, id){
   const key = account.id;
   const base = `paper/accounts/${key}/`;
   let {curve,stats} = await api(base+'history');
-  let {logs, bindings: bound} = await api(`paper/accounts/${key}`);
+  let {logs, bindings: bound, backtest} = await api(`paper/accounts/${key}`);
   if(!live()) return;
   if(curve.at(-1).day !== account.day) return navigate();
   const benchmark = esc(desk.benchmarks[account.benchmark]);
   const others = desk.tracks.filter(t=>t.id!==account.track_id);
   const due = account.has_pending ? esc(account.pending || '待交易日历更新') : '无待执行信号';
   const until = account.until_signal == null ? '' : `还需 ${account.until_signal} 个交易日`;
+  const backtestLink = reference => reference?.available
+    ? reference.kind === 'batch' ? '#batch/' + reference.run_id
+      : reference.kind === 'periods' ? '#periods/' + reference.run_id
+        : '#case/' + reference.run_id + '/' + reference.case_key
+    : '';
   page.innerHTML = `${home}
     <section class="hero paper-hero">
-      <div class="row"><h2>${esc(account.name)}</h2><span id="paperAsOf" class="pill">截至 ${esc(account.day)}</span></div>
-      <p>绑定信号记录：<a href="#signals/${account.track_id}">${esc(account.track_name)}</a>${account.switched?' · 曾切换过信号记录':''}<br>${summary(account.spec)}<br>账户风控：<span id="paperRiskSummary">${esc(account.account_risk_summary || '无')}</span></p>
+      <div class="row"><div><h1>${esc(account.name)}</h1>
+        <p>绑定信号记录：<a href="#signals/${account.track_id}">${esc(account.track_name)}</a>${account.switched?' · 曾切换过信号记录':''}</p></div>
+        <span id="paperAsOf" class="pill">截至 ${esc(account.day)}</span></div>
+      <p>${summary(account.spec)}<br>账户风控：<span id="paperRiskSummary">${esc(account.account_risk_summary || '无')}</span></p>
       <div id="paperMetrics" class="metrics">
-      ${metric('账户总资产',amount(account.equity),'现金 '+amount(account.cash))}
-      ${metric('累计收益',pct(stats.net_return),'盈亏 '+amount(stats.pnl))}
-      ${metric(benchmark,pct(stats.benchmark_return),'超额 '+pct(stats.excess_return))}
-      ${metric('最大回撤',pct(stats.max_drawdown),'费用 '+amount(stats.fees))}
+        ${metric('账户总资产',amount(account.equity),'现金 '+amount(account.cash))}
+        ${metric('累计收益',pct(stats.net_return),'盈亏 '+amount(stats.pnl))}
+        ${metric(benchmark,pct(stats.benchmark_return),'超额 '+pct(stats.excess_return))}
+        ${metric('最大回撤',pct(stats.max_drawdown),'费用 '+amount(stats.fees))}
+      </div>
+      <div class="paperActions">
+        <button id="paperStep" ${account.remaining?'':'disabled'}>推进到下一调仓日</button>
+        <button id="paperSync" class="primary" ${account.remaining?'':'disabled'}>同步到最新</button>
+        <span id="paperBacktestSlot">${backtest?.available ? `<a class="btn" href="${backtestLink(backtest)}">查看回测记录</a>` : '<button class="btn" disabled>回测记录已删除</button>'}</span>
+        <label class="check"><input type="checkbox" id="paperAuto" ${account.auto?'checked':''}>自动运行</label>
       </div>
       <details class="list"><summary>调整账户风控</summary>
         <form id="paperRiskForm" class="row list"><label>账户风控模板<select name="account_risk">
@@ -234,8 +247,7 @@ async function paperPage(current, mode, id){
           i ? esc(b.day) : '开户', esc(b.track_name), esc(new Date(b.created).toLocaleString('zh-CN'))]),'') : ''}
       </details>
     </section>
-    <section><div class="row"><h2>调仓日历</h2><label class="check">
-      <input type="checkbox" id="paperAuto" ${account.auto?'checked':''}>自动运行（每晚 00:00）</label></div>
+    <section><div class="row"><h2>运行状态</h2><small>自动运行每晚 00:00 检查行情</small></div>
       <div id="paperCalendar" class="paper-calendar">
       ${metric('开始日期',esc(account.start),'初始资金 '+amount(account.initial))}
       ${metric('待执行开盘',due,account.has_pending?'信号日 '+esc(account.signal_date):account.cancelled_signal?'已取消 '+esc(account.cancelled_signal.signal_date)+' 的旧信号':'')}
@@ -247,8 +259,7 @@ async function paperPage(current, mode, id){
       <p id="paperAutoError" class="hint" ${account.error?'':'hidden'}>${account.error?`自动推进暂停，${esc(account.error)}。检查行情后手动推进重试。`:''}</p>
       <div id="paperMarketStatus" class="row list"><p>行情截至 ${esc(desk.latest||"—")} · ${!desk.latest?'暂无行情':account.remaining?`待推进 ${account.remaining} 个交易日`:'已同步到最新快照'}<br>
       开户时快照截至 ${esc(account.opened_on)}，此前的模拟成交属于历史回放。</p>
-      <div class="tools"><button id="paperStep" ${account.remaining?'':'disabled'}>推进至下一调仓日</button>
-      <button id="paperSync" class="primary" ${account.remaining?'':'disabled'}>同步至最新</button></div></div>
+      </div>
       <progress id="paperProgress" hidden></progress><small id="paperState" role="status"></small>
     </section>
     <section><div class="chart-title"><h2>收益走势</h2><div class="tools">
@@ -258,13 +269,18 @@ async function paperPage(current, mode, id){
         <div id="relative" aria-live="polite"></div>
         <p id="benchmarkError" class="error" role="alert" hidden></p>
       </div>
-      <p>以开始日期为 1。橙色圆点表示当日收盘产生了信号，点击查看信号详情。</p>
+      <p>以开始日期为 1。橙色圆点表示当日收盘产生了信号，移动时间轴查看当日信号列表。</p>
       <p id="fallback">正在读取曲线…</p><div id="live" hidden><div id="legend"></div>
       <svg id="graph" role="img" aria-label="累计收益曲线"></svg><input type="range" min="-1" step="1" id="timeline" aria-label="选择期初或交易日">
       <div class="row"><span id="stamp"></span><small>拖动查看 · 虚线为基准 · 圆点为信号</small></div></div></section>
-    <section id="paperSignalSection"><details id="paperSignalDetails">
-      <summary id="paperSignalSummary">信号详情</summary>
-      <div id="paperSignal" class="list"></div></details></section>
+    <div id="accountTabs" role="group" aria-label="账户分析">
+      <button data-view="daily" aria-pressed="true">每日账户</button>
+      <button data-view="analysis" aria-pressed="false">个股盈亏</button>
+      <button data-view="logs" aria-pressed="false">操作日志</button>
+    </div>
+    <section id="analysis" hidden></section>
+    <section id="logsPanel" hidden></section>
+    <dialog id="paperLogDialog" aria-labelledby="paperLogTitle"></dialog>
     <section class="daily" id="daily">
     <div class="row"><h2>每日账户</h2><small>快照 <span id="paperSnapshot"></span></small></div>
     <div id="accountDay"><div class="dayNav">
@@ -275,7 +291,11 @@ async function paperPage(current, mode, id){
       <span id="dayLabel"></span></button>
     <button id="nextDay" aria-label="下一交易日">下一日</button></div>
     <div id="balance"></div></div>
-    <div id="positions"></div><div id="orders"></div>
+    <div id="positions"></div><div id="orders" hidden></div>
+    <details id="paperSignalSection" class="paperSignalDetails">
+      <summary id="paperSignalSummary">信号详情</summary>
+      <div id="paperSignal" class="list"></div>
+    </details>
     </section>`;
 
   const bindForm = $('paperBind');
@@ -299,6 +319,95 @@ async function paperPage(current, mode, id){
       await send('risk', {key, account_risk});
       if(live()) await navigate();
     });
+  };
+  const logText = entry => {
+    const detail = entry.detail || {};
+    if (entry.kind === '开户') return `初始资金 ${amount(detail.initial)} · 基准 ${esc(desk.benchmarks[detail.benchmark] || detail.benchmark || '—')}`;
+    if (entry.kind === '调仓') return `${detail.orders?.length || 0} 笔委托 · 费用 ${amount(detail.fee)} · 收盘资产 ${amount(detail.equity)}`;
+    if (entry.kind === '风控') return `${detail.events?.length || 0} 次风控触发 · 收盘资产 ${amount(detail.equity)}`;
+    if (entry.kind === '分红送转') return `${detail.actions?.length || 0} 个标的发生分红送转 · 现金 ${amount(detail.cash)}`;
+    if (entry.kind === '切换信号') return `${esc(detail.old_track_name || '原信号')} → ${esc(detail.track_name || '新信号')}`;
+    if (entry.kind === '切换风控') return `${esc(detail.old_risk || '无')} → ${esc(detail.new_risk || '无')}`;
+    return '';
+  };
+  const logDetail = entry => {
+    const detail = entry.detail || {};
+    if (entry.kind === '调仓' && detail.orders?.length) {
+      return table(['证券','方向','委托股数','成交股数','剩余股数','成交价','成交金额','费用','执行结果'],
+        detail.orders.map(order => [
+          esc(order.instrument), order.side === 'BUY' ? '<b class="up">买入</b>' : '<b class="down">卖出</b>',
+          num(order.requested_shares), num(order.filled_shares), num(order.remaining_shares),
+          money(order.price_cny), money(order.value), money(order.cost),
+          `<span class="${order.status === 'unfilled' ? 'error' : ''}">${order.status === 'filled' ? '已成交' : order.status === 'reduced' ? '部分成交' : '未成交 · '+esc(reason[order.reason] || order.reason || '未成交')}</span>`
+        ]), '本次没有委托');
+    }
+    if (entry.kind === '风控' && detail.events?.length) {
+      return table(['规则','标的','动作','说明'], detail.events.map(event => [
+        esc(event.rule_label || event.rule), esc(event.instrument || '组合'), esc(event.action), esc(event.detail)
+      ]), '没有风控详情');
+    }
+    if (entry.kind === '分红送转' && detail.actions?.length) {
+      return table(['证券','原持股','现持股','分红','零股折现'], detail.actions.map(action => [
+        esc(action.instrument), num(action.shares_before), num(action.shares_after),
+        money(action.dividend_cash), money(action.lieu_cash)
+      ]), '没有分红送转详情');
+    }
+    return '';
+  };
+  const renderLogs = () => {
+    $('logsPanel').innerHTML = `<div class="row"><h2>操作日志</h2><small>${logs.length} 个有操作的交易日</small></div>
+      ${logs.length ? logs.slice().reverse().map(day => `<div class="paperLogDay">
+        <div class="row"><b>${esc(day.day)}</b><span class="pill">${day.kinds.map(esc).join(' · ')}</span></div>
+        ${day.entries.map(entry => `<button class="paperLogEntry" data-log="${entry.id}"><span><strong>${esc(entry.kind)}</strong><small>${esc(new Date(entry.created).toLocaleString('zh-CN'))}</small></span><span aria-hidden="true">查看详情　›</span></button>`).join('')}
+      </div>`).join('') : '<p class="empty">还没有操作日志。</p>'}
+      <h3 class="title">信号记录变更</h3>
+      ${bound.length ? table(['生效于（结算日之后）','信号记录','切换时间'], bound.map((b,i)=>[
+        i ? esc(b.day) : '开户', esc(b.track_name), esc(new Date(b.created).toLocaleString('zh-CN'))]),'') : '<p class="empty">没有绑定记录。</p>'}`;
+  };
+  renderLogs();
+  $('logsPanel').onclick = event => {
+    const button = event.target.closest('[data-log]');
+    if (!button) return;
+    const entry = logs.flatMap(day => day.entries).find(item => String(item.id) === button.dataset.log);
+    if (!entry) return;
+    const dialog = $('paperLogDialog');
+    dialog.innerHTML = `<div class="row"><h2 id="paperLogTitle">${esc(entry.kind)} · ${esc(entry.day)}</h2><button class="subtle" id="closePaperLog">关闭</button></div>
+      <p>${esc(new Date(entry.created).toLocaleString('zh-CN'))}</p>
+      <p class="paperLogSummary">${logText(entry)}</p>
+      ${logDetail(entry) || '<p class="empty">这条记录没有可展开的明细。</p>'}`;
+    $('closePaperLog').onclick = () => dialog.close();
+    dialog.showModal();
+  };
+  const accountTabs = $('accountTabs').querySelectorAll('button');
+  let stockAnalysisLoaded = false;
+  for (const tab of accountTabs) tab.onclick = async () => {
+    const view = tab.dataset.view;
+    const panels = {daily:$('daily'), analysis:$('analysis'), logs:$('logsPanel')};
+    for (const panel of Object.values(panels)) panel.hidden = panel !== panels[view];
+    for (const button of accountTabs) button.setAttribute('aria-pressed', button === tab);
+    if (view !== 'analysis' || stockAnalysisLoaded) return;
+    const box = $('analysis');
+    box.innerHTML = '<p>正在读取个股盈亏…</p>';
+    try {
+      const data = await api(base + 'stocks');
+      if (!live() || !box.isConnected) return;
+      renderStockAnalysis(data, box, async code => {
+        const dialog = $('stockDialog'), body = $('stockBody');
+        $('stockCode').textContent = code;
+        body.textContent = '正在读取个股流水…';
+        dialog.showModal();
+        dialog.scrollTop = 0;
+        try {
+          const detail = await api(base + 'stocks/' + encodeURIComponent(code));
+          if (dialog.open && body.isConnected && $('stockCode').textContent === code) renderStockDetail(detail, body);
+        } catch (error) {
+          if (dialog.open) body.textContent = error.message;
+        }
+      });
+      stockAnalysisLoaded = true;
+    } catch (error) {
+      box.innerHTML = `<p class="error">${esc(error.message)}</p>`;
+    }
   };
 
   let dates = curve.map(c=>c.day);
@@ -332,7 +441,7 @@ async function paperPage(current, mode, id){
     const benchReturn = benchNav.at(-1) - 1, pp = (curve.at(-1).nav - benchNav.at(-1)) * 100;
     $('relative').innerHTML = `<div><small>区间基准收益</small>${colored(benchReturn)}</div>
       <div><small>超额收益（百分点）</small><strong class="${pp>0?'up':'down'}">${pp>0?'+':''}${money(pp)}</strong></div>`;
-    removeChart = mountChart({dates, lines, signals:signalDays, onSignal:i => { showSignal(i, true); selectDay(i, false); }});
+    removeChart = mountChart({dates, lines, signals:signalDays});
     shownIndex = null; // the curve may have changed, so rebuild the signal section
     followSignal();
     if(keep !== null){
@@ -358,7 +467,6 @@ async function paperPage(current, mode, id){
 
   function showSignal(i, open=false){
     i = Math.min(curve.length - 1, i);
-    if(open) $('paperSignalDetails').open = true;
     // The chart rewrites #stamp on every redraw and resize; skip rebuilding when the day is unchanged.
     if(i === shownIndex) return;
     shownIndex = i;
@@ -418,6 +526,7 @@ async function paperPage(current, mode, id){
     stats = nextHistory.stats;
     logs = nextDetail.logs;
     bound = nextDetail.bindings;
+    backtest = nextDetail.backtest;
     dates = curve.map(row => row.day);
     signalDays = curve.map((row, i) => row.signal ? i : -1).filter(i => i >= 0);
     benchCode = account.benchmark;
@@ -426,6 +535,7 @@ async function paperPage(current, mode, id){
     dayIndex = curve.length - 1;
 
     $('paperAsOf').textContent = `截至 ${account.day}`;
+    $('paperRiskSummary').textContent = account.account_risk_summary || '无';
     $('paperMetrics').innerHTML = [
       metric('账户总资产', amount(account.equity), '现金 '+amount(account.cash)),
       metric('累计收益', pct(stats.net_return), '盈亏 '+amount(stats.pnl)),
@@ -446,11 +556,17 @@ async function paperPage(current, mode, id){
     autoError.hidden = !account.error;
     autoError.textContent = account.error ? `自动推进暂停，${account.error}。检查行情后手动推进重试。` : '';
     $('paperMarketStatus').innerHTML = `<p>行情截至 ${esc(desk.latest || '—')} · ${!desk.latest ? '暂无行情' : account.remaining ? `待推进 ${account.remaining} 个交易日` : '已同步到最新快照'}<br>
-      开户时快照截至 ${esc(account.opened_on)}，此前的模拟成交属于历史回放。</p>
-      <div class="tools"><button id="paperStep" ${account.remaining ? '' : 'disabled'}>推进至下一调仓日</button>
-      <button id="paperSync" class="primary" ${account.remaining ? '' : 'disabled'}>同步至最新</button></div>`;
+      开户时快照截至 ${esc(account.opened_on)}，此前的模拟成交属于历史回放。</p>`;
     $('paperAuto').checked = account.auto;
     $('paperAuto').disabled = false;
+    $('paperStep').disabled = !account.remaining;
+    $('paperSync').disabled = !account.remaining;
+    $('paperBacktestSlot').innerHTML = backtest?.available
+      ? `<a class="btn" href="${backtestLink(backtest)}">查看回测记录</a>`
+      : '<button class="btn" disabled>回测记录已删除</button>';
+    renderLogs();
+    stockAnalysisLoaded = false;
+    if (!$('analysis').hidden) $('accountTabs').querySelector('[data-view="analysis"]').click();
     $('paperProgress').hidden = true;
     $('paperState').textContent = '';
     clearTimeout(bookTimer);
@@ -523,11 +639,10 @@ async function paperPage(current, mode, id){
     $('balance').innerHTML = [['总资产',b.equity],['持仓市值',value],['现金',b.cash]]
       .map(([label,v])=>`<div><small>${label}（元）</small><b>${money(v)}</b></div>`).join('');
     $('positions').innerHTML = `<div class="row"><h3>收盘持仓 <span class="pill">${held.length} 只</span></h3>
-      <button class="subtle" id="jumpOrders">交易记录 ${b.orders.length} 笔 ↓</button></div>
+      <small>股数为实际持有数量，估值价为收盘估值，市值为股数乘估值价，占比按总资产计算</small></div>
       <div class="records">${held.length ? table(['证券','股数','估值价','市值','占比'], held.map(([code,p])=>[
         esc(code)+(p.stale?'<small> 沿用上次估值</small>':''), num(p.shares), money(p.price), money(p.value), weight(p.value/b.equity)]),'')
         : '<div class="empty">当日收盘空仓</div>'}</div>`;
-    $('jumpOrders').onclick = () => $('orders').scrollIntoView({block:'start'});
     $('orders').innerHTML = `<div class="row"><h3>交易记录 <span class="pill">${b.orders.length} 笔</span></h3>${
       s.signal ? `<small>${s.cancelled?'已取消信号 ':'收盘产生信号 '}${esc(s.signal.signal_date)}</small>` : ''}</div><small>${esc(row.day)}</small>
       <div class="records">${b.orders.length ? table(['证券','方向','委托股数','成交股数','剩余股数','成交价','成交金额','费用','执行结果'],
@@ -577,7 +692,7 @@ async function paperPage(current, mode, id){
     $('date').setAttribute('aria-label', label+'，打开交易日历');
     $('dayLabel').textContent = label;
     $('prevDay').disabled = i === 0;
-    $('nextDay').disabled = i === curve.length-1;
+    $('nextDay').disabled = i === curve.length-1 && (!account.remaining || !account.tomorrow);
     if(moveChart && $('timeline')){
       syncingTimeline = true;
       try { $('timeline').value = i; $('timeline').dispatchEvent(new Event('input')); }
@@ -597,7 +712,27 @@ async function paperPage(current, mode, id){
   $('date').onclick = () => showCalendar(dates, calendarDays(), dayIndex, selectDay,
     '高亮带点的日期有调仓或操作，灰色日期不可选');
   $('prevDay').onclick = () => selectDay(dayIndex-1);
-  $('nextDay').onclick = () => selectDay(dayIndex+1);
+  $('nextDay').onclick = async () => {
+    if (dayIndex < curve.length - 1) {
+      selectDay(dayIndex + 1);
+      return;
+    }
+    if (!account.remaining || !account.tomorrow) return;
+    const button = $('nextDay');
+    button.disabled = true;
+    button.textContent = '推进中…';
+    try {
+      await send('advance', {key, until: account.tomorrow});
+      if (live()) await refreshAccountView();
+    } catch (error) {
+      if (live()) notice(error.message);
+    } finally {
+      if (live() && $('nextDay')) {
+        $('nextDay').textContent = '下一日';
+        $('nextDay').disabled = dayIndex === curve.length - 1 && (!account.remaining || !account.tomorrow);
+      }
+    }
+  };
   $('timeline').addEventListener('input', () => {
     if(syncingTimeline) return;
     selectDay(Math.max(0, +$('timeline').value), false, {debounce: true});

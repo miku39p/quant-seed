@@ -585,20 +585,46 @@ def history(key, data=None, benchmark=None):
                     pnl=last["equity"] - account["initial"], fees=round(math.fsum(x["fee"] for x in curve), 2)))
 
 
+def stock_pnl(key, instrument=None):
+    """Return the backtest-style stock attribution for a paper account."""
+    from .stock_pnl import analyze_records
+
+    with database() as db:
+        _account(db, key)
+        rows = db.execute("SELECT day,book FROM sessions WHERE account_id=? ORDER BY day", (key,))
+        days, fills, actions, holdings = [], [], [], {}
+        last_book = {}
+        for row in rows:
+            day = row["day"]
+            book = json.loads(row["book"])
+            days.append(day)
+            for order in book.get("orders", []):
+                if float(order.get("filled_shares") or 0) <= 0:
+                    continue
+                fills.append(dict(order, trade_date=order.get("trade_date") or day))
+            for action in book.get("actions", []):
+                actions.append(dict(action, date=action.get("date") or day))
+            last_book = book
+        holdings = dict(last_book.get("positions", {}))
+    return analyze_records(days, fills, actions, holdings, instrument)
+
+
 def detail(key):
     """Account detail payload for the page: every active-day operation log and the full binding history."""
     with database() as db:
         account = _account(db, key)
+        current = _binding(db, key)
         rows = db.execute("SELECT * FROM logs WHERE account_id=? ORDER BY day, id", (key,)).fetchall()
         history = [dict(b, spec=json.loads(b["spec"])) for b in _bindings(db, key)]
         grouped = {}
         for r in rows:
             grouped.setdefault(r["day"], []).append(dict(id=r["id"], day=r["day"], kind=r["kind"],
                                                          created=r["created"], detail=json.loads(r["detail"])))
+    from .web import signal_tracks
     return dict(account_id=key, account_name=account["name"],
                 logs=[dict(day=d, kinds=sorted({e["kind"] for e in items}, key=LOG_KINDS.index), entries=items)
                       for d, items in grouped.items()],
-                bindings=history)
+                bindings=history, backtest=signal_tracks.source_reference(current["track_id"]))
 
 
 def bindings(key):

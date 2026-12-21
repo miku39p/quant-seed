@@ -71,6 +71,8 @@ def _read(request, active):
             return JSONResponse(paper.pending(active(), key))
     if path.endswith("/session"):
         return JSONResponse(paper.session(key, request.query_params.get("day")))
+    if "/stocks" in path:
+        return JSONResponse(paper.stock_pnl(key, request.path_params.get("instrument")))
     return JSONResponse(paper.detail(key))
 
 

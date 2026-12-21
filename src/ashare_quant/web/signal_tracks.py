@@ -421,6 +421,25 @@ def track_choices():
         return choices
 
 
+def source_reference(track_id):
+    """Return the archived backtest destination for a track, if it still exists."""
+    if not DATABASE.is_file():
+        return dict(available=False)
+    with archive_lock(), database() as db:
+        row = db.execute("SELECT run_id,case_key FROM tracks WHERE id=?", (track_id,)).fetchone()
+    if row is None:
+        return dict(available=False)
+    reference = dict(run_id=row["run_id"], case_key=row["case_key"], available=False)
+    try:
+        root, config, manifest = results.load(row["run_id"])
+        _case_source(root, config, manifest, row["case_key"])
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return reference
+    reference["available"] = True
+    reference["kind"] = "batch" if manifest.get("batch") else "periods" if "periods" in config else "case"
+    return reference
+
+
 def stored_signal(key, day):
     """Return the archived signal for a track day, or None."""
     if not DATABASE.is_file():

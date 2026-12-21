@@ -174,9 +174,12 @@ footer{flex-wrap:wrap}
  #positions td:first-child{font-weight:600}
  #positions thead{display:none}
  #positions td[data-label="股数"]{grid-column:1;grid-row:2;text-align:left;color:var(--quiet);font-size:12px}
+ #positions td[data-label="股数"]::before{content:'股数　';font-size:11px;color:var(--quiet)}
  #positions td[data-label="股数"]::after{content:' 股'}
  #positions td[data-label="市值"]{grid-column:2;grid-row:1}
  #positions td[data-label="市值"]::before{content:'¥'}
+ #positions td[data-label="估值价"]{grid-column:2/4;grid-row:2;color:var(--quiet);font-size:12px}
+ #positions td[data-label="估值价"]::before{content:'估值价　'}
  #positions td[data-label="含费成本/股"]{grid-column:2/4;grid-row:2;font-size:12px;color:var(--quiet)}
  #positions td[data-label="含费成本/股"]::before{content:'含费成本/股　'}
  #positions td[data-label="占比"]{grid-column:3;grid-row:1;font-weight:600}
@@ -309,7 +312,18 @@ input[type=search]{-webkit-appearance:none;appearance:none}
 #accountTabs{display:flex;background:#e4eeea;gap:4px;padding:4px;border-radius:12px;margin:18px 0 0}
 #accountTabs button{flex:1;border:0;background:transparent;color:var(--quiet);font-size:15px}
 #accountTabs [aria-pressed=true]{background:white;box-shadow:0 1px 4px #16363515;color:var(--green)}
-#analysis,#daily{margin-top:10px}
+#analysis,#daily,#logsPanel{margin-top:10px}
+.paperActions{display:flex;align-items:center;flex-wrap:wrap;gap:10px;margin-top:18px;padding-top:16px;border-top:1px solid #ffffff35}
+.paperActions .check{color:#c2e1d5}
+.paperLogDay{border-top:1px solid var(--line);padding:13px 0}
+.paperLogEntry{display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;margin-top:9px;padding:10px 12px;border:1px solid var(--line);border-radius:9px;text-align:left;background:white;color:var(--ink)}
+.paperLogEntry:hover{background:#eaf4ef}
+.paperLogEntry small{display:block;margin-top:2px}
+.paperLogEntry>span:last-child{flex:none;color:var(--green);font-size:13px}
+.paperLogSummary{padding:10px 12px;background:var(--paper);border-radius:8px}
+#paperLogDialog{width:min(760px,94vw);max-height:88vh;max-height:88dvh;overflow:auto}
+.paperSignalDetails{margin-top:18px;padding-top:12px;border-top:1px solid var(--line)}
+.paperSignalDetails summary{color:var(--green)}
 .pnlSummary{padding:14px 16px;background:var(--paper);border-radius:12px;margin:14px 0}
 .stockTotal{font-size:clamp(24px,4vw,30px);line-height:1.3;letter-spacing:-.6px}
 .pnlMetrics{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:12px}
@@ -734,10 +748,10 @@ a.runDates{min-height:32px;color:var(--green)}
   .risk-kv strong{text-align:left}
 }
 
-/* Paper account: permanent collapsible signal detail section that follows the chart cursor. */
-#paperSignalDetails>summary{cursor:pointer;font-size:17px;font-weight:650}
-#paperSignalDetails[open]>summary{margin-bottom:10px}
-#paperSignalDetails .panel{border:0;padding:0;margin:0;background:transparent}
+/* Paper account: collapsible signal detail section that follows the chart cursor. */
+#paperSignalSection>summary{cursor:pointer;font-size:17px;font-weight:650}
+#paperSignalSection[open]>summary{margin-bottom:10px}
+#paperSignalSection .panel{border:0;padding:0;margin:0;background:transparent}
 /* Signal record: previous/next signal day around the date selector, with catch-up action beside it. */
 .signalDayNav{grid-template-columns:auto minmax(0,1fr) auto auto;max-width:660px;margin:8px 0 14px}
 .signalDayChoice{display:flex;justify-content:center;align-items:center;height:42px;min-width:0;border:1px solid #cedbd7;border-radius:8px;color:var(--green);font-size:16px;font-weight:600;background:white;padding:0 8px}

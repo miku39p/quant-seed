@@ -177,3 +177,93 @@ def analyze(folder, metrics, instrument=None, *, last=None):
                 fills=metrics["fills"], closed=closed, wins=wins, losses=losses, flat=closed - wins - losses,
                 win_rate=wins / closed if closed else None, average_days=duration / closed if closed else None,
                 payoff=(gain / wins) / (loss / losses) if wins and losses else None, stocks=stocks)
+
+
+def analyze_records(days, fills, actions, holdings, instrument=None):
+    """Analyze the same stock ledger shape from an in-memory account.
+
+    Paper accounts keep their fills and corporate actions inside each daily book
+    instead of writing the backtest CSV artifacts. Reusing the Position ledger
+    here keeps the per-stock numbers and event details identical to backtests.
+    """
+    day_index = {day: i for i, day in enumerate(days)}
+    positions, events = {}, {}
+    wins = losses = gain = loss = duration = count_actions = 0
+    records = [(row["date"], 0, True, row) for row in actions]
+    records.extend((row["trade_date"], 1, False, row) for row in fills)
+    previous = -1
+    for day, _, action, row in sorted(records, key=lambda item: (item[0], item[1])):
+        i = day_index.get(day, -1)
+        if i < 0 or i < previous:
+            raise ValueError("成交或分红送转日期与模拟账户交易日历不符")
+        previous = i
+        code = row["instrument"]
+        pos = positions.setdefault(code, Position())
+        before, realized = pos.shares, pos.realized
+        if action:
+            count_actions += 1
+            pos.action(row)
+        else:
+            if not before:
+                pos.start = i
+            pos.trade(row)
+        profit = None
+        if not pos.shares:
+            profit = pos.net - pos.previous_net
+            pos.previous_net = pos.net
+            pos.closed += 1
+            duration += i - pos.start
+            if profit > 0:
+                wins += 1
+                gain += profit
+            elif profit < 0:
+                losses += 1
+                loss -= profit
+        if code == instrument:
+            item = dict(date=day, remaining=pos.shares,
+                        realized=(pos.realized - realized) / 100)
+            if action:
+                item.update(side="ACTION", before=before, dividend=float(row["dividend_cash"]),
+                            lieu=float(row["lieu_cash"]), value=float(row["cash"]))
+            else:
+                item.update(side=row["side"], shares=quantity(row["filled_shares"]),
+                            price=float(row["price_cny"]), value=float(row["value"]),
+                            fee=float(row["cost"]))
+            if profit is not None:
+                item.update(profit=profit / 100, days=i - pos.start)
+            events.setdefault(code, []).append(item)
+
+    stocks = []
+    for code, pos in positions.items():
+        end = holdings.get(code, {})
+        if pos.shares != quantity(end.get("shares", "0")):
+            raise ValueError("期末股数与模拟账户持仓不符")
+        if instrument is not None and code != instrument:
+            continue
+        value = cents(end.get("value", 0))
+        total = pos.net + value
+        stock = dict(instrument=code, shares=pos.shares, total=total / 100,
+                     realized=pos.realized / 100, unrealized=(total - pos.realized) / 100,
+                     fills=pos.fills, closed=pos.closed,
+                     stale=end.get("stale") in (True, "True", 1, "1"))
+        if code == instrument:
+            stock.update(bought=pos.bought / 100, sold=pos.sold / 100, fees=pos.fees / 100,
+                         income=pos.income / 100, value=value / 100, events=events.get(code, []))
+        stocks.append(stock)
+
+    net = sum(pos.net for pos in positions.values())
+    total = net + sum(cents(row.get("value", 0)) for row in holdings.values())
+    if instrument is not None:
+        if not stocks:
+            raise FileNotFoundError
+        return stocks[0]
+    closed = sum(pos.closed for pos in positions.values())
+    realized = sum(pos.realized for pos in positions.values())
+    stocks.sort(key=lambda item: (-item["total"], item["instrument"]))
+    return dict(total=total / 100, realized=realized / 100,
+                unrealized=(total - realized) / 100, fills=sum(pos.fills for pos in positions.values()),
+                closed=closed, wins=wins, losses=losses, flat=closed - wins - losses,
+                win_rate=wins / closed if closed else None,
+                average_days=duration / closed if closed else None,
+                payoff=(gain / wins) / (loss / losses) if wins and losses else None,
+                corporate_actions=count_actions, stocks=stocks)

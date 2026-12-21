@@ -1122,6 +1122,16 @@ function stockEvent(e){
     ${e.profit==null?'':`<div class="row cycle"><span>清仓 · 持有 ${e.days} 个交易日</span>${pnlAmount(e.profit)}</div>`}
     </li>`;
 }
+function renderStockDetail(s, body){
+  body.innerHTML=`<small>全区间总盈亏（元）</small><div class="stockTotal">${pnlAmount(s.total)}</div>
+    ${pnlMetrics([['已实现',pnlAmount(s.realized)],['期末浮动',pnlAmount(s.unrealized)],
+      ['累计买入',money(s.bought)],['累计卖出',money(s.sold)],['手续费',money(s.fees)],['分红及折现',money(s.income)],
+      ['期末持股',num(s.shares)+' 股'],['期末市值',money(s.value)]])}
+    ${s.stale?'<p class="hint">期末缺收盘价，使用账户最后可用估值。</p>':''}
+    <h3>个股流水</h3><p>${s.fills} 笔成交 · ${s.closed} 次清仓 · 金额单位为元</p>
+    <ol>${s.events.map(stockEvent).join('')}</ol>
+    <p>成交价已含滑点，成交金额不含费用。分红和送转按复权因子推算。</p>`;
+}
 async function showStock(c,code){
   const dialog=$('stockDialog'), body=$('stockBody');
   $('stockCode').textContent=code;
@@ -1131,19 +1141,12 @@ async function showStock(c,code){
   try{
     const s=await api('runs/'+c.id+'/stocks/'+encodeURIComponent(code));
     if(!dialog.open||!body.isConnected||$('stockCode').textContent!==code)return;
-    body.innerHTML=`<small>全区间总盈亏（元）</small><div class="stockTotal">${pnlAmount(s.total)}</div>
-      ${pnlMetrics([['已实现',pnlAmount(s.realized)],['期末浮动',pnlAmount(s.unrealized)],
-        ['累计买入',money(s.bought)],['累计卖出',money(s.sold)],['手续费',money(s.fees)],['分红及折现',money(s.income)],
-        ['期末持股',num(s.shares)+' 股'],['期末市值',money(s.value)]])}
-      ${s.stale?'<p class="hint">期末缺收盘价，使用回测估值。</p>':''}
-      <h3>个股流水</h3><p>${s.fills} 笔成交 · ${s.closed} 次清仓 · 金额单位为元</p>
-      <ol>${s.events.map(stockEvent).join('')}</ol>
-      <p>成交价已含滑点，成交金额不含费用。分红和送转按复权因子推算。</p>`;
+    renderStockDetail(s, body);
   }catch(error){body.textContent=error.message;}
 }
-function showAnalysis(c,data,box){
+function renderStockAnalysis(data, box, loadStock){
   const stocks=data.stocks;
-  if(!stocks.length){box.innerHTML='<h2>个股盈亏</h2><p>本次回测没有成交。</p>';return;}
+  if(!stocks.length){box.innerHTML='<h2>个股盈亏</h2><p>本账户还没有成交。</p>';return;}
   const positive=stocks.filter(s=>s.total>0), negative=stocks.filter(s=>s.total<0).reverse();
   const peak=Math.max(positive[0]?.total||0,-(negative[0]?.total||0),1);
   const entry=s=>`<button class="stockRow" data-stock="${esc(s.instrument)}">
@@ -1193,8 +1196,11 @@ function showAnalysis(c,data,box){
   $('closeStock').onclick=()=>$('stockDialog').close();
   box.onclick=e=>{
     const button=e.target.closest('[data-stock]');
-    if(button)showStock(c,button.dataset.stock);
+    if(button)loadStock(button.dataset.stock);
   };
+}
+function showAnalysis(c,data,box){
+  renderStockAnalysis(data, box, code => showStock(c, code));
 }
 function analysisTabs(c){
   const tabs=$('accountTabs').querySelectorAll('button');
