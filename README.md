@@ -9,7 +9,7 @@
 
 ## 当前状态
 
-v0.9.1。使用 Python 3.11 或 3.12，Qlib 以 `refs/qlib` 子模块的固定提交接入（开发环境 editable 安装，发布环境安装编译好的 wheel）。
+v0.9.3。使用 Python 3.11 或 3.12，Qlib 以 `refs/qlib` 子模块的固定提交接入（开发环境 editable 安装，发布环境安装编译好的 wheel）。
 
 ## 快速开始
 

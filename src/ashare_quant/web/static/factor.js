@@ -667,6 +667,28 @@ function labRenderNode(cat, draft, node, path, expect, argMeta) {
   </div>`;
 }
 
+function labRenderCanvas(cat, draft, node, path, expect, argMeta) {
+  const pathKey = path.join('-') || 'root';
+  const label = node.kind === 'param' && draft.parameters[node.name]
+    ? {type: cat.node_kinds.param.title, title: draft.parameters[node.name].title || node.name, detail: node.name}
+    : node.kind === 'field'
+      ? {type: cat.node_kinds.field.title, title: cat.fields[node.name]?.title || node.name, detail: node.name}
+      : node.kind === 'number'
+        ? {type: cat.node_kinds.number.title, title: String(node.value ?? 1), detail: expect === 'quantile' ? '分位点' : '固定数值'}
+        : {type: cat.node_kinds.call.title, title: cat.operators[node.op]?.title || node.op, detail: cat.operators[node.op]?.description || node.op};
+  const children = node.kind === 'call' && cat.operators[node.op]
+    ? cat.operators[node.op].args.map((arg, index) => labRenderCanvas(
+      cat, draft, node.args?.[index] || labDefaultArg(arg, draft, cat), path.concat(index), arg.kind, arg)).join('')
+    : '';
+  return `<div class="labCanvasBranch${path.length ? ' labCanvasChild' : ''}">
+    <button type="button" class="labCanvasNode" data-lab-edit="${pathKey}" data-lab-expect="${esc(expect)}">
+      <span class="labCanvasNodeMeta">${argMeta ? esc(argMeta.title) : '根节点'} · ${esc(label.type)}</span>
+      <strong>${esc(label.title)}</strong><small>${esc(label.detail)}</small><span class="labCanvasEdit">编辑　›</span>
+    </button>
+    ${children ? `<div class="labCanvasChildren">${children}</div>` : ''}
+  </div>`;
+}
+
 function labCollectDraft() {
   const draft = labState.draft;
   draft.title = $('labTitle')?.value ?? draft.title;
@@ -700,7 +722,7 @@ function labRenameParam(draft, oldName, newName) {
 function labRenderParams(cat, draft) {
   const entries = Object.entries(draft.parameters);
   if (!entries.length) return `<p class="muted">当前公式没有可调参数。窗口类运算默认会加入 lookback。</p>`;
-  return entries.map(([name, item]) => `<div class="signal" data-lab-param-card="${esc(name)}">
+  return entries.map(([name, item]) => `<div class="labParamCard" data-lab-param-card="${esc(name)}">
     <div class="row">
       <div><strong>${esc(item.title || name)}</strong><small>${esc(name)}</small></div>
       <button type="button" class="subtle" data-lab-param-remove="${esc(name)}">删除</button>
@@ -753,43 +775,52 @@ function renderFactorLabEditor(cat) {
   if (!labState.draft) labState.draft = labDefaultDraft(cat);
   const draft = labState.draft;
   page.innerHTML = `<a class="back" href="#factor/lab">← 返回因子实验</a>
-    <h1>${labState.editingId ? '编辑自定义因子' : '新建自定义因子'}</h1>
-    <p>用下拉框拼接公式，保存后可在单因子检验、回测和每日选股中选用。</p>
-    <section id="labEditor">
-      <div class="fields">
-        <label title="${esc(cat.form.title.description)}">${esc(cat.form.title.title)}<input id="labTitle" maxlength="64" value="${esc(draft.title)}" placeholder="例如：收盘均线"></label>
-        <label title="${esc(cat.form.direction.description)}">${esc(cat.form.direction.title)}<select id="labDirection">${Object.entries(cat.directions).map(([key, item]) =>
-          `<option value="${esc(key)}" ${draft.direction === key ? 'selected' : ''}>${esc(item.title)}</option>`).join('')}</select></label>
+    <section class="labHero">
+      <div><small class="eyebrow">因子实验</small>
+        <h1>${labState.editingId ? '编辑自定义因子' : '新建自定义因子'}</h1>
+        <p>用可视化节点组合公式，保存后可在单因子检验、回测和每日选股中使用。</p>
       </div>
-      <label class="nameField" title="${esc(cat.form.description.description)}">${esc(cat.form.description.title)}<input id="labDescription" maxlength="300" value="${esc(draft.description)}" placeholder="可选，说明这个分数在衡量什么"></label>
-      <p class="strategyHint">${esc(cat.directions[draft.direction].description)}</p>
-      <div class="list">
-        <h3>${esc(cat.form.tree.title)}</h3>
-        <p class="strategyHint">${esc(cat.form.tree.description)}</p>
-        <div id="labTree">${labRenderNode(cat, draft, draft.tree, [], 'expr')}</div>
+      <span class="pill">自定义因子</span>
+    </section>
+    <div id="labEditor" class="labEditor">
+      <div class="labMain">
+        <section class="labCard labIdentity">
+          <div class="labSectionHead"><div><small class="eyebrow">基本信息</small><h2>因子定义</h2></div></div>
+          <div class="fields">
+            <label title="${esc(cat.form.title.description)}">${esc(cat.form.title.title)}<input id="labTitle" maxlength="64" value="${esc(draft.title)}" placeholder="例如：收盘均线"></label>
+            <label title="${esc(cat.form.direction.description)}">${esc(cat.form.direction.title)}<select id="labDirection">${Object.entries(cat.directions).map(([key, item]) =>
+              `<option value="${esc(key)}" ${draft.direction === key ? 'selected' : ''}>${esc(item.title)}</option>`).join('')}</select></label>
+          </div>
+          <label title="${esc(cat.form.description.description)}">${esc(cat.form.description.title)}<textarea id="labDescription" maxlength="300" rows="3" placeholder="可选，说明这个分数在衡量什么">${esc(draft.description)}</textarea></label>
+          <p class="labHint">${esc(cat.directions[draft.direction].description)}</p>
+        </section>
+        <section class="labCard labFormulaCard">
+          <div class="labSectionHead"><div><small class="eyebrow">公式构建器</small><h2>${esc(cat.form.tree.title)}</h2></div><span class="pill">从外到内编辑</span></div>
+          <p class="labHint">${esc(cat.form.tree.description)}</p>
+          <div id="labTree" class="labTree">${labRenderCanvas(cat, draft, draft.tree, [], 'expr')}</div>
+        </section>
       </div>
-      <div class="list">
-        <div class="row">
-          <h3>${esc(cat.form.parameters.title)}</h3>
-          <button type="button" id="labAddParam">添加参数</button>
-        </div>
-        <p class="strategyHint">${esc(cat.form.parameters.description)}</p>
-        <div id="labParams">${labRenderParams(cat, draft)}</div>
-      </div>
-      <div class="list">
-        <h3>${esc(cat.form.expression.title)}</h3>
-        <p id="labPreview" class="note">${esc(labState.preview || '点击“预览公式”后显示生成结果。')}</p>
-        <p class="strategyHint">${esc(cat.form.expression.description)}</p>
-      </div>
-      <div id="labError" class="error" role="alert"></div>
-      <div class="row list">
-        <small>${esc(cat.form.tree.description)}</small>
-        <div class="tools">
-          <button type="button" id="labPreviewBtn">预览公式</button>
-          <button type="button" class="primary" id="labSave">${labState.editingId ? '保存修改' : '保存因子'}</button>
-        </div>
-      </div>
-    </section>`;
+      <aside class="labSide">
+        <section class="labCard labSideCard">
+          <div class="labSectionHead"><div><small class="eyebrow">可复用配置</small><h2>${esc(cat.form.parameters.title)}</h2></div>
+            <button type="button" id="labAddParam">添加参数</button></div>
+          <p class="labHint">${esc(cat.form.parameters.description)}</p>
+          <div id="labParams">${labRenderParams(cat, draft)}</div>
+        </section>
+        <section class="labCard labPreviewCard">
+          <div class="labSectionHead"><div><small class="eyebrow">输出检查</small><h2>${esc(cat.form.expression.title)}</h2></div><span class="pill">预览</span></div>
+          <pre id="labPreview" class="labPreviewCode">${esc(labState.preview || '点击下方“预览公式”后显示生成结果。')}</pre>
+          <p class="labHint">${esc(cat.form.expression.description)}</p>
+        </section>
+        <section class="labActions">
+          <div id="labError" class="error" role="alert"></div>
+          <p class="labHint">预览通过后再保存，因子会进入因子库。</p>
+          <div class="tools"><button type="button" id="labPreviewBtn">预览公式</button>
+            <button type="button" class="primary" id="labSave">${labState.editingId ? '保存修改' : '保存因子'}</button></div>
+        </section>
+      </aside>
+    </div>
+    <dialog id="labNodeDialog" aria-labelledby="labNodeTitle"></dialog>`;
   bindFactorLabEditor(cat);
 }
 
@@ -800,6 +831,92 @@ function bindFactorLabEditor(cat) {
     renderFactorLabEditor(cat);
   };
   const pathOf = key => key === 'root' || !key ? [] : key.split('-').map(Number);
+  const nodeStack = [];
+  $('labNodeDialog').onclose = () => { nodeStack.length = 0; };
+  const renderCanvas = () => {
+    $('labTree').innerHTML = labRenderCanvas(cat, labState.draft, labState.draft.tree, [], 'expr');
+  };
+  const openNode = (path, expect, push = true) => {
+    const dialog = $('labNodeDialog');
+    if (!dialog.open) nodeStack.length = 0;
+    if (push) nodeStack.push({path, expect});
+    const renderNodeEditor = () => {
+      const node = labNodeAt(labState.draft.tree, path);
+      const kinds = labKindOptions(expect);
+      const kind = kinds.includes(node.kind) ? node.kind : kinds[0];
+      let body = '';
+      if (kind === 'field') {
+        const field = cat.fields[node.name] ? node.name : '$close';
+        body = `<label>行情字段<select data-lab-modal-field>${Object.entries(cat.fields).map(([name, item]) =>
+          `<option value="${esc(name)}" ${name === field ? 'selected' : ''}>${esc(item.title)}（${esc(name)}）</option>`).join('')}</select></label>`;
+      } else if (kind === 'number') {
+        body = `<label>${expect === 'quantile' ? '分位点' : '数值'}<input data-lab-modal-number type="number" step="any" value="${esc(node.value ?? 1)}"></label>
+          <p class="labHint">${expect === 'quantile' ? '分位点应在 0 到 1 之间。' : '可以填写固定阈值、倍数或次数。'}</p>`;
+      } else if (kind === 'param') {
+        const names = Object.keys(labState.draft.parameters);
+        body = names.length ? `<label>参数<select data-lab-modal-param>${names.map(name =>
+          `<option value="${esc(name)}" ${name === node.name ? 'selected' : ''}>${esc(labState.draft.parameters[name].title || name)}（${esc(name)}）</option>`).join('')}</select></label>`
+          : '<p class="empty">还没有可用参数，请先添加参数。</p>';
+      } else {
+        const op = cat.operators[node.op] ? node.op : 'Mean';
+        const spec = cat.operators[op];
+        body = `<label>运算<select data-lab-modal-op>${labOperatorOptions(cat, op)}</select></label>
+          <div class="labModalArgs">${spec.args.map((arg, index) => {
+            const child = node.args?.[index] || labDefaultArg(arg, labState.draft, cat);
+            const childLabel = child.kind === 'call' ? cat.operators[child.op]?.title || child.op
+              : child.kind === 'field' ? cat.fields[child.name]?.title || child.name
+                : child.kind === 'param' ? labState.draft.parameters[child.name]?.title || child.name : String(child.value ?? 1);
+            const childPath = path.concat(index).join('-');
+            return `<button type="button" class="labModalArg" data-lab-modal-child="${childPath}" data-lab-modal-child-expect="${esc(arg.kind)}"><span><strong>${esc(arg.title)}</strong><small>${esc(childLabel)}</small></span><span>编辑　›</span></button>`;
+          }).join('')}</div>`;
+      }
+      const backLabel = nodeStack.length > 1 ? '返回上一级' : '关闭';
+      dialog.innerHTML = `<div><small class="eyebrow">节点编辑</small><h2 id="labNodeTitle">编辑公式节点</h2></div>
+        <p class="labHint">选择节点类型后编辑当前节点的内容。</p>
+        <label>节点类型<select data-lab-modal-kind>${kinds.map(item =>
+          `<option value="${item}" ${item === kind ? 'selected' : ''}>${esc(cat.node_kinds[item].title)}</option>`).join('')}</select></label>
+        <div class="labModalBody">${body}</div>
+        <div class="labModalFooter"><button type="button" data-lab-modal-back>${backLabel}</button></div>`;
+      const back = () => {
+        if (nodeStack.length > 1) {
+          nodeStack.pop();
+          const previous = nodeStack[nodeStack.length - 1];
+          openNode(previous.path, previous.expect, false);
+        } else {
+          nodeStack.length = 0;
+          dialog.close();
+        }
+      };
+      dialog.oncancel = event => { event.preventDefault(); back(); };
+      dialog.querySelectorAll('[data-lab-modal-back]').forEach(button => button.onclick = back);
+      dialog.querySelector('[data-lab-modal-kind]').onchange = event => {
+        labSetNode(labState.draft, path, labDefaultNode(event.target.value, labState.draft, cat, expect));
+        renderCanvas();
+        renderNodeEditor();
+      };
+      const field = dialog.querySelector('[data-lab-modal-field]');
+      if (field) field.onchange = event => { labSetNode(labState.draft, path, {kind: 'field', name: event.target.value}); renderCanvas(); renderNodeEditor(); };
+      const param = dialog.querySelector('[data-lab-modal-param]');
+      if (param) param.onchange = event => { labSetNode(labState.draft, path, {kind: 'param', name: event.target.value}); renderCanvas(); renderNodeEditor(); };
+      const op = dialog.querySelector('[data-lab-modal-op]');
+      if (op) op.onchange = event => {
+        const spec = cat.operators[event.target.value];
+        labSetNode(labState.draft, path, {kind: 'call', op: event.target.value,
+          args: spec.args.map(arg => labDefaultArg(arg, labState.draft, cat))});
+        renderCanvas();
+        renderNodeEditor();
+      };
+      const number = dialog.querySelector('[data-lab-modal-number]');
+      if (number) number.oninput = event => {
+        labSetNode(labState.draft, path, {kind: 'number', value: Number(event.target.value)});
+        renderCanvas();
+      };
+      dialog.querySelectorAll('[data-lab-modal-child]').forEach(button => button.onclick = () =>
+        openNode(pathOf(button.dataset.labModalChild), button.dataset.labModalChildExpect));
+    };
+    renderNodeEditor();
+    if (!dialog.open) dialog.showModal();
+  };
   box.onchange = e => {
     const t = e.target;
     labCollectDraft();
@@ -844,6 +961,10 @@ function bindFactorLabEditor(cat) {
   box.onclick = async e => {
     const t = e.target.closest('button, a');
     if (!t) return;
+    if (t.dataset.labEdit != null) {
+      openNode(pathOf(t.dataset.labEdit), t.dataset.labExpect || 'expr');
+      return;
+    }
     if (t.dataset.labParamRemove) {
       labCollectDraft();
       delete labState.draft.parameters[t.dataset.labParamRemove];

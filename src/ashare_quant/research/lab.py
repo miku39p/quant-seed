@@ -468,7 +468,7 @@ def _clean_spec(body, *, require_text):
     return spec
 
 
-def compile_factor(body, params=None, *, keep_names=False):
+def compile_factor(body, params=None, *, keep_names=False, calculate_warmup=True):
     spec = _clean_spec(body, require_text=False)
     resolved = _resolve_params(spec["parameters"], params)
     walk = _Walk(spec["parameters"], resolved, keep_names)
@@ -478,7 +478,7 @@ def compile_factor(body, params=None, *, keep_names=False):
         raise ValueError(f"存在未使用的参数：{', '.join(sorted(unused))}")
     valued = expression if not keep_names else _Walk(spec["parameters"], resolved, False).node(spec["tree"], 1, _EXPR)
     formula = expression if keep_names else _Walk(spec["parameters"], resolved, True).node(spec["tree"], 1, _EXPR)
-    warmup = _warmup(valued)
+    warmup = _warmup(valued) if calculate_warmup else None
     if spec["direction"] == "low":
         scored = f"Mul({valued}, -1)"
         scored_formula = f"Mul({formula}, -1)"
@@ -499,7 +499,9 @@ def compile_factor(body, params=None, *, keep_names=False):
 
 
 def preview_factor(body, params=None):
-    compiled = compile_factor(body, params=params)
+    # Formula previews only need structural validation and generated text. The
+    # historical warmup calculation is deferred to save and execution paths.
+    compiled = compile_factor(body, params=params, calculate_warmup=False)
     return {
         "expression": compiled["expression"],
         "formula": compiled["formula"],
