@@ -1,6 +1,6 @@
 [project]
 name = "quant-seed"
-version = "1.0.0"
+version = "1.1.1"
 description = "A 股日频研究与 Qlib 策略回测"
 requires-python = ">=3.11,<3.13"
 dependencies = [

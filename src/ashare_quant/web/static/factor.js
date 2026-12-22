@@ -1014,7 +1014,7 @@ function bindFactorLabEditor(cat) {
 }
 
 async function renderFactorManagePage(current, tabParam) {
-  if (['single', 'corr', 'library', 'lab'].includes(tabParam)) factorFilter.tab = tabParam;
+  if (['single', 'corr', 'library', 'lab', 'screen'].includes(tabParam)) factorFilter.tab = tabParam;
   const [recordsInit, cat, labCat] = await Promise.all([
     factorApi('factor/archive'),
     api('factor/catalog'),
@@ -1034,7 +1034,7 @@ async function renderFactorManagePage(current, tabParam) {
       <div class="row">
         <div>
           <h1>因子管理</h1>
-          <p>管理单因子检验与多因子相关性记录，支持筛选、收藏、参数复用及跨区间对比。自定义公式在「因子实验」中拼接保存。</p>
+          <p>在「因子实验」中创建公式，在「自动筛选」中批量检验已有因子、去重并回测。</p>
         </div>
         <a class="btn primary" id="newFactorBtn" href="#factor/new/${factorFilter.tab === 'corr' ? 'corr' : 'single'}">＋ 新建检验</a>
       </div>
@@ -1045,6 +1045,7 @@ async function renderFactorManagePage(current, tabParam) {
           <button type="button" role="tab" data-tab="single">单因子检验 <span class="risk-count" id="singleCount">0</span></button>
           <button type="button" role="tab" data-tab="corr">多因子相关性 <span class="risk-count" id="corrCountTab">0</span></button>
           <button type="button" role="tab" data-tab="lab">因子实验 <span class="risk-count" id="labCount">0</span></button>
+          ${opts.screening ? '<button type="button" role="tab" data-tab="screen">自动筛选</button>' : ''}
           <button type="button" role="tab" data-tab="library">策略库说明</button>
         </div>
         <div class="tools" id="factorFilterTools">
@@ -1119,13 +1120,21 @@ async function renderFactorManagePage(current, tabParam) {
     });
     const isLibrary = factorFilter.tab === 'library';
     const isLab = factorFilter.tab === 'lab';
-    filterTools.hidden = isLibrary;
+    const isScreen = factorFilter.tab === 'screen';
+    filterTools.hidden = isLibrary || isScreen;
     search.placeholder = isLab ? '搜索名称、公式或编号' : '搜索名称、备注、因子、股票池或日期';
     listWrap.hidden = isLibrary || isLab;
     libraryBox.hidden = !isLibrary;
     labBox.hidden = !isLab;
     newBtn.hidden = isLibrary;
-    if (isLab) {
+    if (isScreen) {
+      newBtn.textContent = '＋ 新建筛选';
+      newBtn.href = '#factor/screen/new';
+      listWrap.innerHTML = '<p>正在加载筛选任务…</p>';
+      import('/static/screening.js').then(module => {
+        if (current === version && factorFilter.tab === 'screen') module.screenList(current, listWrap);
+      }).catch(err => { if (current === version) notice(err.message); });
+    } else if (isLab) {
       newBtn.textContent = '＋ 新建因子';
       newBtn.href = '#factor/lab/new';
       renderFactorLabList(labState.catalog || labCat, factorFilter.query, factorFilter.favorite);
@@ -1134,7 +1143,7 @@ async function renderFactorManagePage(current, tabParam) {
       newBtn.href = '#factor/new/' + (factorFilter.tab === 'corr' ? 'corr' : 'single');
     }
 
-    if (!isLibrary && !isLab) {
+    if (!isLibrary && !isLab && !isScreen) {
       const shown = factorFilter.tab === 'corr' ? corrList : singleList;
       if (shown.length) {
         listWrap.innerHTML = `<div class="deck">${shown.map(factorRecordCard).join('')}</div>`;
@@ -1158,6 +1167,8 @@ async function renderFactorManagePage(current, tabParam) {
   $('factorModeTabs').onclick = e => {
     const btn = e.target.closest('button[data-tab]');
     if (!btn) return;
+    if (factorFilter.tab === btn.dataset.tab) return;
+    dispose?.(); dispose = null;
     factorFilter.tab = btn.dataset.tab;
     history.replaceState(null, '', '#factor/' + factorFilter.tab);
     notice();
@@ -1283,6 +1294,87 @@ function corrChoice(key, item) {
     <span>${esc(title)}</span></label>`;
 }
 
+function factorPicker(entries) {
+  return `<details id="corrPicker" class="corrPicker">
+          <summary><span id="corrSummary">选择评分信号</span><small id="corrCount">已选 0 / 10 项</small></summary>
+          <div class="corrPanel">
+            <input id="corrSearch" type="search" placeholder="搜索信号名称或代码" aria-label="搜索评分信号">
+            <div id="corrChoices" class="corrChoices">${entries.map(([k, m]) => corrChoice(k, m)).join('')}</div>
+            <p id="corrNoMatches" class="muted" hidden>没有匹配的信号</p>
+          </div>
+        </details>
+        <div id="corrSelected" class="corrSelected" hidden></div>`;
+}
+
+function bindFactorPicker(savedKeysList, onSelection) {
+  const boxes = [...$('corrPicker').querySelectorAll('input[type=checkbox]')];
+  const picker = $('corrPicker'), summary = picker.querySelector('summary');
+  const cSearch = $('corrSearch'), selected = $('corrSelected');
+  const listeners = new AbortController();
+  const checkedBoxes = () => boxes.filter(b => b.checked);
+  const savedKeys = new Set(savedKeysList);
+  for (const box of boxes) box.checked = savedKeys.has(box.dataset.key);
+
+  picker.ontoggle = () => { if (picker.open) cSearch.focus({preventScroll: true}); };
+  picker.onkeydown = event => {
+    if (event.key !== 'Escape' || !picker.open) return;
+    event.preventDefault();
+    picker.open = false;
+    summary.focus();
+  };
+  picker.onfocusout = event => {
+    if (event.relatedTarget && !picker.contains(event.relatedTarget)) picker.open = false;
+  };
+  document.addEventListener('pointerdown', event => {
+    if (!picker.contains(event.target)) picker.open = false;
+  }, {signal: listeners.signal});
+  dispose = () => listeners.abort();
+
+  function filterChoices() {
+    const query = cSearch.value.trim().toLowerCase();
+    let matchCount = 0;
+    for (const box of boxes) {
+      const match = box.dataset.title.toLowerCase().includes(query) || box.dataset.key.toLowerCase().includes(query);
+      box.parentElement.hidden = !match;
+      if (match) matchCount++;
+    }
+    $('corrChoices').hidden = !matchCount;
+    $('corrNoMatches').hidden = !!matchCount;
+  }
+
+  function updateSelection() {
+    const checked = checkedBoxes();
+    const full = checked.length >= CORR_MAX_SIGNALS;
+    for (const box of boxes) box.disabled = full && !box.checked;
+    onSelection(checked.map(box => box.dataset.key));
+    const names = checked.slice(0, 2).map(b => b.dataset.title).join('、');
+    $('corrSummary').textContent = names ? names + (checked.length > 2 ? ' 等' : '') : '选择评分信号';
+    $('corrCount').textContent = `已选 ${checked.length} / ${CORR_MAX_SIGNALS} 项`;
+    selected.innerHTML = checked.map(b => `<button type="button" data-remove-key="${esc(b.dataset.key)}"
+      aria-label="移除 ${esc(b.dataset.title)}">${esc(b.dataset.title)} <span aria-hidden="true">×</span></button>`).join('');
+    selected.hidden = !checked.length;
+  }
+
+  cSearch.oninput = filterChoices;
+  cSearch.onkeydown = event => { if (event.key === 'Enter') event.preventDefault(); };
+  boxes.forEach(box => box.onchange = () => { updateSelection(); });
+  selected.onclick = event => {
+    const button = event.target.closest('button[data-remove-key]');
+    if (!button) return;
+    const box = boxes.find(input => input.dataset.key === button.dataset.removeKey);
+    if (!box) return;
+    const position = [...selected.children].indexOf(button);
+    box.checked = false;
+    updateSelection();
+    const nextFocus = selected.children[Math.min(position, selected.children.length - 1)] || cSearch;
+    nextFocus.focus();
+  };
+  filterChoices();
+  updateSelection();
+
+  return {checkedBoxes, updateSelection};
+}
+
 async function renderFactorNewPage(current, kindParam) {
   const cat = await api('factor/catalog');
   if (current !== version) return;
@@ -1334,15 +1426,7 @@ async function renderFactorNewPage(current, kindParam) {
     <div id="factorCorr" ${mode === 'corr' ? '' : 'hidden'}>
       <section><form id="corrForm">
         <p><strong>选择 2 至 10 项因子或策略信号</strong>（使用各策略默认参数，检查是否存在同质信号叠加）</p>
-        <details id="corrPicker" class="corrPicker">
-          <summary><span id="corrSummary">选择评分信号</span><small id="corrCount">已选 0 / 10 项</small></summary>
-          <div class="corrPanel">
-            <input id="corrSearch" type="search" placeholder="搜索信号名称或代码" aria-label="搜索评分信号">
-            <div id="corrChoices" class="corrChoices">${entries.map(([k, m]) => corrChoice(k, m)).join('')}</div>
-            <p id="corrNoMatches" class="muted" hidden>没有匹配的信号</p>
-          </div>
-        </details>
-        <div id="corrSelected" class="corrSelected" hidden></div>
+        ${factorPicker(entries)}
         <div class="fields">
           <label>股票池<select name="universe">${choices(cat.universes, cat.default_universe)}</select></label>
           <label>高相关阈值<input name="threshold" type="number" min="0" max="1" step="0.01" value="0.7" required></label>
@@ -1430,76 +1514,15 @@ async function renderFactorNewPage(current, kindParam) {
 
   // Correlation form binding
   const cForm = $('corrForm'), cOutput = $('corrOutput');
-  const boxes = [...cForm.querySelectorAll('input[type=checkbox]')];
-  const picker = $('corrPicker'), summary = picker.querySelector('summary');
-  const cSearch = $('corrSearch'), selected = $('corrSelected'), cRun = $('corrRun');
-  const listeners = new AbortController();
-  const checkedBoxes = () => boxes.filter(b => b.checked);
   const corrDraft = factorDraft.corr;
   factorDraft.corr = null;
   const pendingCorr = pendingFactorRun?.mode === 'corr' ? pendingFactorRun : null;
   const savedCorr = corrDraft ?? pendingCorr?.payload ?? readFactorSession('corr')?.payload;
   restoreFactorFields(cForm, savedCorr, ['universe', 'threshold', 'start', 'end']);
-  const savedKeys = new Set(savedCorr?.items?.map(item => item.key));
-  for (const box of boxes) box.checked = savedKeys.has(box.dataset.key);
-
-  picker.ontoggle = () => { if (picker.open) cSearch.focus({preventScroll: true}); };
-  picker.onkeydown = event => {
-    if (event.key !== 'Escape' || !picker.open) return;
-    event.preventDefault();
-    picker.open = false;
-    summary.focus();
-  };
-  picker.onfocusout = event => {
-    if (event.relatedTarget && !picker.contains(event.relatedTarget)) picker.open = false;
-  };
-  document.addEventListener('pointerdown', event => {
-    if (!picker.contains(event.target)) picker.open = false;
-  }, {signal: listeners.signal});
-  dispose = () => listeners.abort();
-
-  function filterChoices() {
-    const query = cSearch.value.trim().toLowerCase();
-    let matchCount = 0;
-    for (const box of boxes) {
-      const match = box.dataset.title.toLowerCase().includes(query) || box.dataset.key.toLowerCase().includes(query);
-      box.parentElement.hidden = !match;
-      if (match) matchCount++;
-    }
-    $('corrChoices').hidden = !matchCount;
-    $('corrNoMatches').hidden = !!matchCount;
-  }
-
-  function updateSelection() {
-    const checked = checkedBoxes();
-    const full = checked.length >= CORR_MAX_SIGNALS;
-    for (const box of boxes) box.disabled = full && !box.checked;
-    cRun.disabled = checked.length < CORR_MIN_SIGNALS || checked.length > CORR_MAX_SIGNALS;
-    const names = checked.slice(0, 2).map(b => b.dataset.title).join('、');
-    $('corrSummary').textContent = names ? names + (checked.length > 2 ? ' 等' : '') : '选择评分信号';
-    $('corrCount').textContent = `已选 ${checked.length} / ${CORR_MAX_SIGNALS} 项`;
-    selected.innerHTML = checked.map(b => `<button type="button" data-remove-key="${esc(b.dataset.key)}"
-      aria-label="移除 ${esc(b.dataset.title)}">${esc(b.dataset.title)} <span aria-hidden="true">×</span></button>`).join('');
-    selected.hidden = !checked.length;
-  }
-
-  cSearch.oninput = filterChoices;
-  cSearch.onkeydown = event => { if (event.key === 'Enter') event.preventDefault(); };
-  boxes.forEach(box => box.onchange = () => { updateSelection(); cOutput.innerHTML = ''; });
-  selected.onclick = event => {
-    const button = event.target.closest('button[data-remove-key]');
-    if (!button) return;
-    const box = boxes.find(input => input.dataset.key === button.dataset.removeKey);
-    if (!box) return;
-    const position = [...selected.children].indexOf(button);
-    box.checked = false;
-    updateSelection();
+  const {checkedBoxes, updateSelection} = bindFactorPicker(savedCorr?.items?.map(item => item.key), keys => {
+    $('corrRun').disabled = keys.length < CORR_MIN_SIGNALS || keys.length > CORR_MAX_SIGNALS;
     cOutput.innerHTML = '';
-    const nextFocus = selected.children[Math.min(position, selected.children.length - 1)] || cSearch;
-    nextFocus.focus();
-  };
-  filterChoices();
-  updateSelection();
+  });
 
   async function finishCorr(run) {
     const controls = [...cForm.elements, ...modeTabs];
@@ -1777,11 +1800,16 @@ async function renderFactorComparePage(current, rawIds) {
 async function factorPage(current) {
   if (!opts.last) {
     page.innerHTML = `<section class="hero"><div class="row"><div><h1>因子管理</h1>
-      <p>管理单因子检验与多因子相关性记录，支持筛选、收藏、参数复用及跨区间对比。自定义公式在「因子实验」中拼接保存。</p></div></div></section>
+      <p>在「因子实验」中创建公式，在「自动筛选」中批量检验已有因子、去重并回测。</p></div></div></section>
       <section class="empty">请先在 <a href="#data">数据管理</a> 下载行情快照。</section>`;
     return;
   }
   const parts = location.hash.slice(1).split('/');
+  if (parts[1] === 'screen' && parts[2]) {
+    const module = await import('/static/screening.js');
+    if (current === version) return module.screenPage(current, parts[2], parts[3]);
+    return;
+  }
   if (parts[1] === 'new') return renderFactorNewPage(current, parts[2]);
   if (parts[1] === 'lab' && parts[2]) return renderFactorLabPage(current, parts[2]);
   if (parts[1] === 'compare') return renderFactorComparePage(current, parts[2]);

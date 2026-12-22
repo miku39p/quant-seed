@@ -1,0 +1,313 @@
+"""Queue-backed screening of existing scores with fixed, auditable selection rules."""
+
+import json
+from datetime import datetime, timezone
+from pathlib import Path
+from statistics import mean
+
+from ..batch import MAX_ACCOUNTS
+from ..config import DEFAULT_BENCHMARK, benchmark_code, parse_config
+from ..periods import PeriodError, resolve_periods
+from ..quality import benchmark_windows, calendar
+from ..research.factor import MAX_CORR_ITEMS, evaluate_correlation, evaluate_factor
+from ..research.lab import display_signal, find_factor, load_signal, pinned_factors
+from ..research.labels import parse_horizons
+from ..research.params import resolve_parameters
+from . import jobs, results, signal_tracks
+
+# Fractions are stored unscaled. The web form converts percentage inputs once.
+DEFAULTS = dict(horizon=5, coverage=.9, rank_ic=.02, win_rate=.52, correlation=.7,
+                drawdown=.2, wins=1, stress_loss=.05, neighbors=False, holdout=False)
+
+
+def _rules(raw, count):
+    if not isinstance(raw, dict) or raw.keys() - DEFAULTS.keys():
+        raise ValueError("筛选规则无效")
+    rules = DEFAULTS | raw
+    for key in ("holdout", "neighbors"):
+        if type(rules[key]) is not bool:
+            raise ValueError("验证和相邻持股数设置无效")
+    parse_horizons([rules["horizon"]])
+    n = count - int(rules["holdout"])
+    if n < 1:
+        raise ValueError("请保留至少一段样本内区间")
+    if type(rules["wins"]) is not int or not 0 <= rules["wins"] <= n:
+        raise ValueError(f"最低跑赢段数应为 0 至 {n} 的整数")
+    for key in ("coverage", "rank_ic", "win_rate", "correlation", "drawdown", "stress_loss"):
+        lower = -1 if key == "rank_ic" else 0
+        if type(rules[key]) not in (int, float) or not lower <= rules[key] <= 1:
+            raise ValueError("筛选阈值超出范围")
+    if not rules["correlation"]:
+        raise ValueError("高相关阈值必须大于 0")
+    return rules
+
+
+def _signal(item, count):
+    return dict(name=item["key"], params=item["params"], count=count, weight=1)
+
+
+def prepare(body, data):
+    """Resolve the source and candidate definitions before entering the queue."""
+    if not isinstance(body, dict) or set(body) != {"name", "source", "items", "periods", "rules"}:
+        raise ValueError("请填写研究名称、回测方案、候选因子、区间和筛选规则")
+    name, source, items = body["name"], body["source"], body["items"]
+    if not isinstance(name, str) or not 1 <= len(name.strip()) <= 60 or any(ord(c) < 32 for c in name):
+        raise ValueError("研究名称须为 1 至 60 字的单行文本")
+    if not isinstance(source, str) or source.count("/") != 1:
+        raise ValueError("请选择已完成的回测方案")
+    run, key = source.split("/")
+    root, config, manifest = results.load(run)
+    if "batch" in config:
+        raise ValueError("请选择普通回测或时间区间分析方案")
+    spec = signal_tracks._case_source(root, config, manifest, key)["spec"]
+    if len(spec["strategies"]) != 1:
+        raise ValueError("请使用单策略方案，确保每个候选沿用相同的持股数")
+    count = spec.pop("strategies")[0]["count"]
+    template = dict(cash=spec.pop("cash"), trading=spec.pop("trading"),
+                    benchmark=benchmark_code(config.get("benchmark", DEFAULT_BENCHMARK)))
+    if not isinstance(items, list) or not 1 <= len(items) <= MAX_CORR_ITEMS:
+        raise ValueError(f"每次请选择 1 至 {MAX_CORR_ITEMS} 个因子")
+    windows = resolve_periods(data, body["periods"])
+    rules = _rules(body["rules"], len(windows))
+    ranking = windows[:-1] if rules["holdout"] else windows
+    counts = [count]
+    if rules["neighbors"]:
+        counts.extend(v for v in (count - 1, count + 1) if v > 0)
+    accounts = len(items) * (len(counts) * len(windows) + 2 * len(ranking))
+    if accounts > MAX_ACCOUNTS:
+        raise ValueError(f"最多 {MAX_ACCOUNTS} 个回测账户，请减少因子或区间")
+    days = calendar(data)
+    for i, window in enumerate(windows):
+        if i and window["actual_start"] <= windows[i - 1]["actual_end"]:
+            raise PeriodError(i + 1, "须晚于前一段，不能重叠")
+        if i < len(ranking):
+            # Entry at T+1, exit at T+1+h. No label may use the next window.
+            if window["trading_days"] <= rules["horizon"] + 1:
+                raise PeriodError(i + 1, "太短，请延长区间或缩短持有期")
+            window["signal_end"] = days[days.index(window["actual_end"]) - rules["horizon"] - 1]
+    benchmark_windows(data, template["benchmark"], windows)
+    records_by_key, candidates, cases = {}, [], {}
+    for item in items:
+        if not isinstance(item, dict) or item.keys() - {"key", "params"} or not isinstance(item.get("key"), str):
+            raise ValueError("因子设置无效")
+        code = item["key"]
+        if any(c["key"] == code for c in candidates):
+            raise ValueError("请勿重复选择同一因子")
+        record = find_factor(code)
+        if record:
+            records_by_key[code] = record
+        with pinned_factors(records_by_key):
+            display = display_signal(code, load_signal(code).parameters)
+        params = resolve_parameters(display["parameters"], item.get("params"))
+        candidate = dict(key=code, title=display["title"], formula=display.get("formula", ""), params=params,
+                         labels={k: v.get("title", k) for k, v in display["parameters"].items()})
+        candidates.append(candidate)
+        cases[f"c{len(candidates)}"] = dict(spec, strategies=[_signal(candidate, count)])
+    with pinned_factors(records_by_key):
+        parse_config(json.dumps(dict(version=1, cases=cases), allow_nan=False))
+    screen = dict(source=source, source_name=signal_tracks.case_name(root, config, manifest, key),
+                  case=spec, counts=counts, items=candidates, windows=windows, rules=rules,
+                  snapshot=data.resolve().name, accounts=accounts, **template)
+    return dict(name=name.strip(), data=str(data.resolve()), screen=screen, definitions=records_by_key)
+
+
+def records(job=None):
+    with jobs.database() as db:
+        query = """SELECT id,created,label,status,stage,progress,error,seconds,
+                   json_extract(payload,'$.screen') AS plan,result FROM jobs JOIN screens ON job=id"""
+        if job is not None:
+            row = db.execute(query + " WHERE id=?", (job,)).fetchone()
+            if not row:
+                raise FileNotFoundError
+            return _record(row, True)
+        return [_record(row, False) for row in db.execute(query + " ORDER BY jobs.rowid DESC")]
+
+
+def _record(row, full):
+    data = dict(row)
+    plan = json.loads(data.pop("plan"))
+    items = json.loads(data.pop("result") or "[]")
+    data.update(total=len(plan["items"]), passed=sum(t["status"] == "passed" for t in items),
+                rejected=sum(t["status"] == "rejected" for t in items),
+                failed=sum(t["status"] == "failed" for t in items),
+                universe=plan["case"]["portfolio"]["universe"], holdout=plan["rules"]["holdout"])
+    if full:
+        for item in items:
+            if item.get("run") and not (results.RUNS / item["run"] / "manifest.json").is_file():
+                item["removed"] = True
+        if data["status"] in ("failed", "cancelled"):
+            for item in items:
+                if item["status"] in ("running", "pending", "waiting"):
+                    item.update(status="interrupted", reason="任务已取消" if data["status"] == "cancelled" else "任务中断")
+        data.update(plan=plan, items=items)
+    return data
+
+
+def _test_factor(data, item, plan, windows):
+    rules = plan["rules"]
+    horizon = rules["horizon"]
+    tests = item["tests"] = []
+    for i, window in enumerate(windows, 1):
+        result = evaluate_factor(data, key=item["key"], params=item["params"], horizons=[horizon],
+                                 universe=plan["case"]["portfolio"]["universe"],
+                                 start=window["actual_start"], end=window["signal_end"])
+        h = result["results"][str(horizon)]
+        tests.append(dict(days=h["evaluated_days"], coverage=h["paired_valid_ratio"],
+                          rank_ic=h["rank_ic_mean"], win_rate=h["rank_ic_positive_ratio"]))
+        for field, label in (("coverage", "样本覆盖率"), ("rank_ic", "Rank IC"), ("win_rate", "Rank IC 胜率")):
+            value = tests[-1][field]
+            if value is None:
+                raise ValueError(f"第 {i} 段无法计算{label}")
+            if value < rules[field]:
+                return f"第 {i} 段 {label} 为 {value:.4f}，低于 {rules[field]:g}" if field == "rank_ic" else (
+                    f"第 {i} 段 {label} 为 {value:.2%}，低于 {rules[field]:.2%}")
+    item["score"] = mean(t["rank_ic"] for t in tests)
+
+
+def _deduplicate(data, items, plan, windows):
+    """Prefer higher mean Rank IC. A discarded item cannot block later items."""
+    ordered = sorted(items, key=lambda x: (-x["score"], x["key"]))
+    if len(items) < 2:
+        return ordered
+    signals = [dict(key=t["key"], params=t["params"]) for t in ordered]
+    threshold = plan["rules"]["correlation"]
+    matrices = [evaluate_correlation(data, items=signals, universe=plan["case"]["portfolio"]["universe"],
+                                     start=w["actual_start"], end=w["actual_end"],
+                                     threshold=threshold)["rank_corr"] for w in windows]
+    kept = []
+    for i, item in enumerate(ordered):
+        item["correlations"] = []
+        for j in kept:
+            values = [matrix[i][j] for matrix in matrices]
+            peer = ordered[j]["title"]
+            item["correlations"].append(dict(peer=peer, values=values))
+            if None in values:
+                item.update(status="failed", reason=f"与{peer}缺少有效相关性样本")
+                break
+            corr = mean(values)
+            if abs(corr) >= threshold:
+                item.update(status="rejected", reason=f"与{peer}的平均排名相关性为 {corr:+.4f}，达到去重阈值")
+                break
+        else:
+            kept.append(i)
+    return [ordered[i] for i in kept]
+
+
+def _assess(item, plan):
+    run = item["run"]
+    rules = plan["rules"]
+    _, config, manifest = results.load(run)
+    base = config["batch"]["baseline"]
+    windows = config["periods"]
+    n = len(windows) - int(rules["holdout"])
+    cases = manifest["cases"]
+    metrics = [p["metrics"] for p in cases[base]["periods"][:n]]
+    item["returns"] = metrics
+    item["wins"] = sum(m["excess_return"] > 0 for m in metrics)
+    item["worst_drawdown"] = min(m["max_drawdown"] for m in metrics)
+    if item["wins"] < rules["wins"]:
+        return "跑赢基准的区间数不足"
+    if item["worst_drawdown"] < -rules["drawdown"]:
+        return "最大回撤超限"
+    item["stage"] = "稳健性检查"
+    losses = []
+    for scenario, part in zip(config["batch"]["plan"], manifest["stress"], strict=True):
+        original = metrics[scenario["period"] - 1]
+        losses.append(original["net_return"] - part["metrics"]["net_return"])
+    item["stress_loss"] = max(0, *losses)
+    if item["stress_loss"] > rules["stress_loss"]:
+        return "手续费或滑点翻倍后净收益降幅超限"
+    if rules["neighbors"]:
+        neighbors = [mean(p["metrics"]["net_return"] for p in c["periods"][:n])
+                     for k, c in cases.items() if k != base]
+        item["neighbors"] = neighbors
+        if sum(v > 0 for v in neighbors) <= len(neighbors) / 2:
+            return "平均净收益为正的相邻持股数组合未过半"
+    if rules["holdout"]:
+        item["stage"] = "样本外验证"
+        prior = results.robustness_details(run)
+        item["prior"] = prior["prior"]
+        item["unknown_source"] = prior.get("unknown_source", False)
+        choice = dict(key=base, reason="自动筛选通过样本内规则与稳健性检查，锁定提交时的原始持股数")
+        selected = results.robustness_details(run, choice)
+        item["validation"] = selected["validation"]["metrics"]
+        if item["validation"]["excess_return"] <= 0:
+            return "样本外未跑赢基准"
+        if item["validation"]["max_drawdown"] < -rules["drawdown"]:
+            return "样本外最大回撤超限"
+
+
+def execute(job, payload, progress):
+    with pinned_factors(payload["definitions"]):
+        _execute(job, payload, progress)
+
+
+def _execute(job, payload, progress):
+    plan = payload["screen"]
+    data = Path(payload["data"])
+    rules = plan["rules"]
+    windows = [w for w in plan["windows"] if "signal_end" in w]
+    items = [dict(c, status="pending", stage="等待检验") for c in plan["items"]]
+
+    def save(active=None, done=False):
+        with jobs.database() as db:
+            db.execute("UPDATE screens SET result=?,active_run=?,done=? WHERE job=?",
+                       (json.dumps(items, ensure_ascii=False, allow_nan=False), active, done, job))
+
+    for i, item in enumerate(items):
+        item.update(status="running", stage="单因子检验")
+        save()
+        progress(None, f"单因子检验 {i + 1}/{len(items)} · {item['title']}", 30*i//len(items))
+        try:
+            reason = _test_factor(data, item, plan, windows)
+            if reason:
+                item.update(status="rejected", reason=reason)
+            else:
+                item.update(stage="等待去重", status="waiting")
+        except Exception as exc:
+            item.update(status="failed", reason=str(exc)[:400])
+    save()
+    progress(None, "相关性去重", 30)
+    eligible = [t for t in items if t["status"] == "waiting"]
+    try:
+        kept = _deduplicate(data, eligible, plan, windows)
+    except Exception as exc:
+        for item in eligible:
+            item.update(status="failed", reason=str(exc)[:400])
+        kept = []
+    for item in kept:
+        item.update(stage="等待回测")
+    save()
+    for i, item in enumerate(kept):
+        run = datetime.now(timezone.utc).strftime("backtest-%Y%m%dT%H%M%S%fZ")
+        item.update(stage="分段回测", status="running", run=run)
+        save(active=run)
+        counts = plan["counts"]
+        case = dict(plan["case"], strategies=[_signal(item, counts[0])])
+        batch = dict(grid={"0.count": counts} if rules["neighbors"] else {},
+                     stress=dict(fees=True, slippage=True), study=payload["name"],
+                     source=plan["source"], holdout=rules["holdout"])
+        request = dict(name=f"{payload['name']} · {item['title']}"[:80], data=str(data),
+                       config=dict(version=1, cases=dict(candidate=case)), batch=batch,
+                       periods=[dict(start=w["start"], end=w["end"]) for w in plan["windows"]],
+                       **{k: plan[k] for k in ("cash", "benchmark", "trading")})
+
+        def update(_, stage, pct):
+            progress(None, f"{item['title']} · {stage}", 40 + int(59*(i+pct/100)/len(kept)))
+
+        try:
+            update(None, "准备回测", 0)
+            jobs.run_backtest(request, run, update)
+            reason = _assess(item, plan)
+            if reason:
+                item.update(status="rejected", reason=reason)
+            else:
+                item.update(status="passed", stage="通过", reason="样本外通过" if rules["holdout"] else "样本内通过")
+        except Exception as exc:
+            item.update(status="failed", reason=str(exc)[:400])
+            if not (Path("runs") / run / "manifest.json").is_file():
+                item.pop("run")
+        save()
+    if all(t["status"] == "failed" for t in items):
+        raise ValueError("所有因子计算失败，请查看筛选详情")
+    save(done=True)

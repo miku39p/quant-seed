@@ -50,7 +50,7 @@ async def request_json(request, *, allow_empty=False):
 def inputs(data):
     calendar = data / "calendars/day.txt"
     days = calendar.read_text().split() if calendar.is_file() else []
-    return dict(max_cases=MAX_CASES, max_strategies=MAX_STRATEGIES, max_batch_accounts=MAX_ACCOUNTS,
+    return dict(screening=True, max_cases=MAX_CASES, max_strategies=MAX_STRATEGIES, max_batch_accounts=MAX_ACCOUNTS,
                 **catalog(), universes=UNIVERSES, trading=trading_options({}),
                 benchmarks=BENCHMARKS, default_benchmark=DEFAULT_BENCHMARK,
                 risk_presets=grouped_presets(),
@@ -263,9 +263,14 @@ def create_app(args):
             except (KeyError, IndexError, ZeroDivisionError) as exc:
                 raise ValueError("回测归档或行情记录不完整，无法核对") from exc
 
-    def enqueue(body, token):
+    def enqueue(body, token, screening=False):
         with manager.backtest_submission():
-            payload = validate(body, active(body))
+            data = active(body)
+            if screening:
+                from .screening import prepare
+                payload = prepare(body, data)
+            else:
+                payload = validate(body, data)
             return jobs.submit(payload, policy.max_queued_jobs, token)
 
     async def submit(request):
@@ -324,7 +329,8 @@ def create_app(args):
         if "run_id" in request.path_params:
             updated = await run_in_threadpool(results.annotate, request.path_params["run_id"], body)
             return JSONResponse(updated)
-        key = await run_in_threadpool(enqueue, body, request.headers.get("idempotency-key"))
+        key = await run_in_threadpool(enqueue, body, request.headers.get("idempotency-key"),
+                                      request.url.path == "/api/factor/screens")
         return JSONResponse(dict(id=key), 202)
 
     def cancel(request):
@@ -367,7 +373,7 @@ def create_app(args):
         name = request.path_params.get("name", "index.html")
         if name == "report.js":
             return FileResponse(STATIC.parents[1] / name)
-        if name not in ("index.html", "app.js", "benchmark.js", "batch.js", "robustness.js", "market.js", "quality.js", "attribution.js", "management.js", "factor.js", "signals.js", "paper.js", "risk.js", "style.css"):
+        if name not in ("index.html", "app.js", "benchmark.js", "batch.js", "robustness.js", "market.js", "quality.js", "attribution.js", "management.js", "factor.js", "screening.js", "signals.js", "paper.js", "risk.js", "style.css"):
             raise FileNotFoundError
         return FileResponse(STATIC / name)
 
@@ -384,6 +390,10 @@ def create_app(args):
         if "factor_id" in request.path_params:
             return JSONResponse(get_factor(request.path_params["factor_id"]))
         return JSONResponse(lab_catalog())
+
+    def screens(request):
+        from .screening import records
+        return JSONResponse(records(request.path_params.get("job")))
 
     def experiments(request):
         from ..trials import listing
@@ -403,6 +413,9 @@ def create_app(args):
         Route("/api/market", submit, methods=["POST"]),
         Route("/api/quality", submit, methods=["POST"]),
         Route("/api/factor/catalog", factor_meta),
+        Route("/api/factor/screens", screens),
+        Route("/api/factor/screens/{job}", screens),
+        Route("/api/factor/screens", submit, methods=["POST"]),
         Route("/api/factor/run", submit, methods=["POST"]),
         Route("/api/factor/corr", submit, methods=["POST"]),
         Route("/api/factor/lab", factor_lab),

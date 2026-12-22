@@ -6,6 +6,7 @@ import json
 import math
 import re
 from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
@@ -549,7 +550,22 @@ def get_factor(factor_id):
     return _row(row)
 
 
+_pinned = ContextVar("pinned_factors", default=None)
+
+
+@contextmanager
+def pinned_factors(records):
+    """Keep every step of a queued study on its submitted custom definitions."""
+    token = _pinned.set(records)
+    try:
+        yield
+    finally:
+        _pinned.reset(token)
+
+
 def find_factor(key):
+    if _pinned.get() is not None and isinstance(key, str):
+        return _pinned.get().get(key)
     if not isinstance(key, str) or not DATABASE.is_file():
         return None
     with database() as db:

@@ -56,6 +56,8 @@ def initialize():
             started REAL, seconds REAL, peak_mb INTEGER, last_stage TEXT)""")
         db.execute("CREATE INDEX IF NOT EXISTS job_status ON jobs(status)")
         db.execute("CREATE TABLE IF NOT EXISTS requests (token TEXT PRIMARY KEY, job TEXT NOT NULL)")
+        db.execute("""CREATE TABLE IF NOT EXISTS screens (
+            job TEXT PRIMARY KEY REFERENCES jobs(id), result TEXT, active_run TEXT, done INTEGER DEFAULT 0)""")
         db.execute("CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, stamp TEXT, summary TEXT)")
 
 
@@ -80,6 +82,8 @@ def submit(payload, limit=10, token=None):
             db.execute("""INSERT INTO jobs(id,created,payload,label,status,stage)
                         VALUES(?,?,?,?,'queued','等待执行')""",
                        (key, int(time.time()), raw, payload.get("name") or " · ".join(payload["config"]["cases"])))
+            if "screen" in payload:
+                db.execute("INSERT INTO screens(job) VALUES(?)", (key,))
         if token:
             db.execute("INSERT INTO requests VALUES(?,?)", (token, key))
     return key
@@ -104,7 +108,8 @@ def has_pending():
 def recent():
     with database() as db:
         return [dict(row) for row in db.execute("""
-            SELECT id,created,label,status,stage,progress,run_id,error,started,seconds,peak_mb,last_stage FROM jobs
+            SELECT id,created,label,status,stage,progress,run_id,error,started,seconds,peak_mb,last_stage,
+                EXISTS(SELECT 1 FROM screens WHERE job=jobs.id) AS screening FROM jobs
             ORDER BY status IN ('running','cancelling') DESC, status='queued' DESC,
             CASE WHEN status='queued' THEN rowid ELSE -rowid END
             LIMIT (SELECT max(7,count(*)) FROM jobs WHERE status IN ('queued','running','cancelling'))""")]
@@ -174,9 +179,16 @@ def finish(key, reason, peak=0, seconds=None):
     """Handle corrupt archives independently, outside the SQLite write transaction."""
     with database() as db:
         row = db.execute("SELECT * FROM jobs WHERE id=?", (key,)).fetchone()
+        screen = db.execute("SELECT * FROM screens WHERE job=?", (key,)).fetchone()
     cancelled = row["status"] == "cancelling"
     try:
-        success, detail = reconcile(row["run_id"], "已取消" if cancelled else reason)
+        interruption = "已取消" if cancelled else reason
+        if screen:
+            if screen["active_run"]:
+                reconcile(screen["active_run"], interruption)
+            success, detail = bool(screen["done"]), None
+        else:
+            success, detail = reconcile(row["run_id"], interruption)
     except (ValueError, TypeError, KeyError, OSError, AttributeError, RecursionError) as exc:
         success, detail = False, f"运行记录损坏或无法读取，{exc}"
     status, stage = ("success", "已完成") if success else (
@@ -241,7 +253,8 @@ class Scheduler:
         # Only reconcile orphaned tasks while holding the lock inherited by workers.
         with database() as db:
             stale = db.execute("SELECT id FROM jobs WHERE status IN ('running','cancelling')").fetchall()
-            queue = db.execute("SELECT id FROM jobs WHERE status='queued' ORDER BY rowid LIMIT 1").fetchone()
+            queue = db.execute("""SELECT id, EXISTS(SELECT 1 FROM screens WHERE job=jobs.id) AS screening
+                                  FROM jobs WHERE status='queued' ORDER BY rowid LIMIT 1""").fetchone()
         for row in stale:
             finish(row["id"], "服务或回测进程中断")
         if not queue:
@@ -256,7 +269,7 @@ class Scheduler:
             self.waiting(f"等待可用磁盘达到 {policy.min_free_disk_mb} MiB")
             return
         key = queue["id"]
-        run_id = datetime.now(timezone.utc).strftime("backtest-%Y%m%dT%H%M%S%fZ")
+        run_id = None if queue["screening"] else datetime.now(timezone.utc).strftime("backtest-%Y%m%dT%H%M%S%fZ")
         with database() as db:
             if not db.execute("""UPDATE jobs SET status='running',stage='初始化 Qlib',started=?,run_id=?
                                 WHERE id=? AND status='queued'""", (time.time(), run_id, key)).rowcount:
@@ -313,6 +326,24 @@ class Scheduler:
         finish(key, reason or f"回测进程退出，状态码 {proc.returncode}", peak, time.monotonic() - start)
 
 
+def run_backtest(payload, run_id, progress):
+    argv = ["backtest", "--config", "web.json", "--data", payload["data"], "--cash", str(payload["cash"])]
+    if "benchmark" in payload:
+        argv.extend(["--benchmark", payload["benchmark"]])
+    if "periods" in payload:
+        for item in payload["periods"]:
+            argv.extend(["--period", item["start"], item["end"]])
+    else:
+        argv.extend(["--start", payload["start"], "--end", payload["end"]])
+    for field, value in payload["trading"].items():
+        argv.extend(["--" + field.replace("_", "-"), str(value)])
+    args = parse_args(argv)
+    if "analysis" in payload:
+        args.analysis = payload["analysis"]
+    return run_experiment(args, progress=progress, raw=json.dumps(payload["config"]).encode(),
+                          run_id=run_id, name=payload.get("name"), batch=payload.get("batch"))
+
+
 def worker(key):
     with database() as db:
         row = db.execute("SELECT payload,run_id FROM jobs WHERE id=?", (key,)).fetchone()
@@ -333,21 +364,11 @@ def worker(key):
             pass
 
     try:
-        argv = ["backtest", "--config", "web.json", "--data", payload["data"], "--cash", str(payload["cash"])]
-        if "benchmark" in payload:
-            argv.extend(["--benchmark", payload["benchmark"]])
-        if "periods" in payload:
-            for item in payload["periods"]:
-                argv.extend(["--period", item["start"], item["end"]])
+        if "screen" in payload:
+            from .screening import execute
+            execute(key, payload, progress)
         else:
-            argv.extend(["--start", payload["start"], "--end", payload["end"]])
-        for field, value in payload["trading"].items():
-            argv.extend(["--" + field.replace("_", "-"), str(value)])
-        args = parse_args(argv)
-        if "analysis" in payload:
-            args.analysis = payload["analysis"]
-        run_experiment(args, progress=progress, raw=json.dumps(payload["config"]).encode(),
-                       run_id=row["run_id"], name=payload.get("name"), batch=payload.get("batch"))
+            run_backtest(payload, row["run_id"], progress)
     except Exception as exc:
         with database() as db:
             db.execute("UPDATE jobs SET error=? WHERE id=?", (str(exc)[:600], key))

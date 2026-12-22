@@ -70,11 +70,12 @@ function jobList(all){
       return `<div class="list"><div class="row"><b>${esc(j.label)}</b>${pill(j.status)}</div>
       <div class="row"><small>${fmt(j.created*1000)} · ${esc(j.stage)} ${j.status==='running'?j.progress+'%':''}</small>
       ${['running','queued'].includes(j.status)?`<button class="danger subtle" data-cancel="${j.id}">取消任务</button>`:
-        r?`<a href="#${r.batch?'batch':r.options.periods?'periods':'run'}/${r.id}">查看结果 →</a>`:j.status==='success'?'<small>结果已清理</small>':''}</div>
+        r?`<a href="#${r.batch?'batch':r.options.periods?'periods':'run'}/${r.id}">查看结果 →</a>`:!j.screening&&j.status==='success'?'<small>结果已清理</small>':''}</div>
       ${j.status==='running'?`<progress value="${j.progress}" max="100"></progress>`:''}
+      ${j.screening?`<a href="#factor/screen/${j.id}">查看自动筛选 →</a>`:''}
       ${j.seconds!=null?`<small>用时 ${num(j.seconds)} 秒 · 峰值 ${num(j.peak_mb)} MiB${j.status==='running'&&j.progress>=5&&j.progress<99?' · 预计剩余约 '+Math.ceil(j.seconds*(100-j.progress)/j.progress/60)+' 分钟':''}</small>`:''}
       ${j.error?`<p class="error">${esc(j.last_stage)} · ${esc(j.error)}</p>`:''}
-      ${['failed','cancelled'].includes(j.status)?`<div class="tools">
+      ${!j.screening&&['failed','cancelled'].includes(j.status)?`<div class="tools">
         <a href="#retry/${j.id}">修改参数</a><button class="subtle" data-retry="${j.id}">重新运行</button></div>`:''}</div>`;
     }).join('')+'</section>';
 }
@@ -696,7 +697,7 @@ function updateSignal(select,values){
 }
 let catalogRequest=0;
 async function refreshModels(){
-  if($('gridFields'))return; // The analysis form uses a fixed source portfolio.
+  if($('gridFields')||$('screenSource'))return; // The analysis form uses a fixed source portfolio.
   const current=version, request=++catalogRequest;
   const next=await api('models');
   if(current!==version||request!==catalogRequest)return;
@@ -820,7 +821,8 @@ function periodPreview(){
   });
   if($('splitYears')){
     $('splitYears').hidden=rows.length!==1;
-    previewBatch();
+    if($('screenSource'))$('form').dispatchEvent(new Event('periodchange'));
+    else previewBatch();
   }
 }
 function splitYears(){
@@ -1010,13 +1012,13 @@ async function postForm(event){
     }
   }
 }
-async function enqueue(payload,el){
+async function enqueue(payload,el,endpoint='jobs'){
   const raw=JSON.stringify(payload);
   if(el.lastPayload!==raw){
     el.lastPayload=raw;
     el.requestKey=crypto.randomUUID();
   }
-  await api('jobs',payload,el.requestKey);
+  return api(endpoint,payload,el.requestKey);
 }
 function money(value, digits=2){
   if(value==null || value==='' || !Number.isFinite(+value))return '—';
@@ -1556,7 +1558,7 @@ page.addEventListener('click',async e=>{
   }
   if(d.remove){selected.delete(d.remove);await navigate();}
   if(d.edit)edit(b);
-  if(d.cancel&&confirm('确认取消这次回测？')){
+  if(d.cancel&&confirm('确认取消这次任务？')){
     await api('jobs/'+d.cancel+'/cancel',{});
     await poll(true);
   }

@@ -891,3 +891,15 @@ button.signalDayChoice[aria-expanded=true]{border-color:var(--green);box-shadow:
   .fields.studyNames,.runSettings .fields.studyNames{grid-template-columns:1fr}
   .distRow{grid-template-columns:94px 1fr 48px;gap:6px}
 }
+
+/* Automatic factor screening */
+.screenSourceField{min-width:0;overflow:hidden}
+#screenSource{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#screenSource:focus-visible{outline-offset:-3px}
+.screenCard{display:block;font-size:14px}
+.screenCard h3,.screenCard b{color:var(--ink)}
+.screenCard progress,.screenFields,#screenReserve{margin-top:14px}
+.screenResult summary{padding:4px 0}
+.screenResult summary small{display:block;font-weight:400;margin-top:5px}
+.screenResult .compareGrid td:first-child{text-align:left;white-space:normal}
+#screenParams .fields{margin-top:10px}
