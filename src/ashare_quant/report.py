@@ -173,9 +173,11 @@ def save_report(out, key, case, cash, costs, daily, positions, strategy, contrib
         orders=len(orders), fills=len(fills), unfilled=len(orders) - len(fills),
         corporate_actions=len(actions), corporate_action_cash=float(actions.cash.sum()),
     )
-    summary = json.dumps(metrics, indent=2, allow_nan=False)
     if out is None:
+        from .robustness import diagnostics
+        metrics["diagnostics"] = diagnostics(daily, holdings, fills, actions)
         return metrics
+    summary = json.dumps(metrics, indent=2, allow_nan=False)
     monthly.to_csv(out / "monthly.csv", index_label="month")
     yearly.to_csv(out / "yearly.csv", index_label="year")
     pd.DataFrame(contributions).to_csv(out / "contributions.csv", index=False)

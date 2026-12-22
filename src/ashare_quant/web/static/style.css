@@ -379,7 +379,7 @@ input[type=search]{-webkit-appearance:none;appearance:none}
    padding:10px 12px;background:var(--paper);border-radius:9px}
  #relative small{font-size:12px}
 }
-.periodHeader{border-top:1px solid var(--line);padding-top:10px;margin-bottom:8px}
+.periodHeader{margin-bottom:8px}
 .periodRow+.periodRow{border-top:1px solid var(--line);margin-top:14px;padding-top:6px}
 .periodRow .row{font-size:14px;color:var(--green)}
 .periodDates,.windows{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
@@ -392,7 +392,6 @@ input[type=search]{-webkit-appearance:none;appearance:none}
 .periodError button{padding-inline:0;min-height:36px}
 .fieldError{flex-basis:100%}
 [data-edit=addPeriod]{margin-top:6px}
-#periodPreview:not(:empty){padding:10px 12px;background:#eaf4ef;color:#20594d;border-radius:9px}
 .windowInfo .tools{margin-top:9px}
 .windowInfo button{padding-left:0}
 .windows{align-items:start;margin-top:14px}
@@ -423,7 +422,10 @@ a.runDates{min-height:32px;color:var(--green)}
  .windowStats small{font-size:12px}
 }
 
-.batchPanel>.check{font-size:16px;font-weight:650;color:var(--ink)}
+.analysisModule h2 .check{font:inherit;color:var(--ink);cursor:pointer;width:100%;margin:0}
+.analysisModule fieldset{border:0;padding:0;margin:10px 0 0;min-width:0}
+#reserveRow{margin-top:10px}
+#reserveRow small{display:block;margin-top:4px}
 #batchPreview:not(.error){padding:10px 12px;background:#eaf4ef;color:#20594d;border-radius:9px}
 .batchHero{margin-top:14px;background:#eaf4ef}
 .batchHero details{margin:10px 0;color:var(--green);font-size:14px}
@@ -435,10 +437,27 @@ a.runDates{min-height:32px;color:var(--green)}
 .batchBody .row>select{width:auto;max-width:65%;margin:0;color:var(--green);padding:6px}
 .batchBody .tools{margin-top:8px}
 .rankRow{border-top:1px solid var(--line)}
-#rankInfo{margin-bottom:9px}
+#rankInfo{margin:14px 0 9px}
+#rankControl summary small{display:block;margin-top:4px;font-weight:400}
+#overviewPanel .compareGrid td:first-child{text-align:left}
+#periodResults td{vertical-align:top}
+.periodWinners summary{color:var(--green)}
+.periodWinners ul{list-style:none;margin:8px 0 0;padding:0 10px;border-radius:8px;background:var(--paper);white-space:normal;text-align:left}
+.periodWinners li{display:flex;flex-wrap:wrap;justify-content:space-between;gap:3px 10px;padding:9px 0;font-size:13px}
+.periodWinners li+li{border-top:1px solid var(--line)}
+.periodWinners small{white-space:nowrap}
+@media(max-width:800px){
+ #periodResults .compareGrid td:last-child{display:block}
+ #periodResults .compareGrid td:last-child::before{float:left;margin-right:6px}
+ .periodWinners ul{clear:both}
+}
+.studyStress td:first-child{white-space:normal;min-width:175px}
+.studyStress td:first-child small{display:block}
+.studySummary{font-size:15px;color:var(--ink)}
 .rankRow>button{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 10px;width:100%;border:0;padding:14px 0;text-align:left;color:var(--ink)}
-.rankRow>button strong{font-size:14px;color:var(--green);max-width:115px;text-align:right}
-.rankRow>button small{grid-column:1/-1;font-weight:400}
+.rankRow>button strong{grid-column:1/-1;color:var(--green)}
+.periodGap{gap:2px 8px;margin-top:4px;font-size:14px}
+.rankRow>button small{grid-column:1/-1;font-weight:400;display:flex;flex-wrap:wrap;gap:2px 14px}
 .batchPager{border-top:1px solid var(--line);padding-top:12px}
 .groupDetails{padding:0 10px 2px;border-radius:10px;background:#f3f8f6;margin:5px 0 10px}
 .groupPeriod{padding:10px 0;border-bottom:1px solid var(--line)}
@@ -459,6 +478,8 @@ a.runDates{min-height:32px;color:var(--green)}
  .heatGrid button{font-size:clamp(11px,3.2vw,14px)}
  .batchStats{grid-template-columns:repeat(2,minmax(0,1fr))}
  .batchBody{padding:13px}
+ #overviewPanel .compareGrid td:first-child{font-size:13px;white-space:normal}
+ .rankRow>button{gap:4px 6px}
  .batchBody .tools{gap:6px 12px}
 }
 
@@ -848,3 +869,25 @@ button.signalDayChoice[aria-expanded=true]{border-color:var(--green);box-shadow:
 .compareDot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:5px}
 .diffTag{color:#92530e;background:#fff2d6;border-radius:4px;padding:1px 5px;font-weight:500}
 .diffValue{font-weight:600}
+
+/* Robustness reports share the backtest cards, form fields and batch controls. */
+.caseMenu{display:grid;gap:8px;margin-top:16px}
+.runSettings .fields.studyNames,.fields.studyNames{grid-template-columns:repeat(2,minmax(0,1fr))}
+.studyStats{margin:15px 0 8px;gap:10px}
+.studyStats>div{background:var(--paper);border-radius:10px;padding:12px}
+.studyStats b,.studyStats strong{font-size:19px}
+.distRow{display:grid;grid-template-columns:110px 1fr 65px;gap:12px;align-items:center;margin:8px 0;font-size:13px;text-align:right}
+.distRow small{text-align:left}
+#validationBox label,#revealValidation,.trialRow details{margin-top:14px}
+#trialSearch .tools{min-width:0;max-width:100%}
+#trialStudy{width:auto;max-width:min(380px,100%)}
+.trialRow summary small{display:block;font-weight:400}
+.trialRow pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px}
+#overviewPanel .hint{font-size:14px;line-height:1.8}
+@media(max-width:650px){
+  #historyTabs{display:flex;width:100%;flex-wrap:nowrap;gap:2px}
+  #historyTabs button{flex:1 1 auto;padding-inline:2px;font-size:13px}
+  .batchTabs button{font-size:13px;padding-inline:1px}
+  .fields.studyNames,.runSettings .fields.studyNames{grid-template-columns:1fr}
+  .distRow{grid-template-columns:94px 1fr 48px;gap:6px}
+}

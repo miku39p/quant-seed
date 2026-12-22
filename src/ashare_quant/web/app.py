@@ -13,7 +13,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse
 from starlette.routing import Route
 
-from ..batch import MAX_ACCOUNTS, expand_grid
+from ..batch import MAX_ACCOUNTS, expand_grid, study_metadata
 from ..config import (BENCHMARKS, DEFAULT_BENCHMARK, TRADING_DEFAULTS, UNIVERSES, _unique,
                       benchmark_code, parse_config, trading_options)
 from ..data import manager, snapshot
@@ -61,7 +61,7 @@ def validate(body, data):
     from ..quality import benchmark_windows
     fields = {"cash", "config", "trading"}
     required = (fields | {"start", "end"}, fields | {"periods"})
-    if not isinstance(body, dict) or set(body) - {"name", "batch", "benchmark"} not in required:
+    if not isinstance(body, dict) or set(body) - {"name", "batch", "benchmark", "analysis"} not in required:
         raise ValueError("请填写策略、时间、资金和交易设置")
     name = body.get("name", "")
     if not isinstance(name, str) or len(name) > 80 or any(ord(c) < 32 for c in name):
@@ -96,8 +96,16 @@ def validate(body, data):
         raise ValueError(f"每次回测最多 {MAX_CASES} 个方案，请分次提交")
     if any(len(c.signals) > MAX_STRATEGIES for c in cases.values()):
         raise ValueError(f"每个方案最多 {MAX_STRATEGIES} 个策略")
+    if "analysis" in body:
+        analysis = body["analysis"]
+        if ("batch" in body or len(periods) < 2 or not isinstance(analysis, dict)
+                or analysis.keys() - {"study", "source"}):
+            raise ValueError("时间区间分析需要至少两个区间和有效的分析设置")
+        if len(cases) * len(periods) > MAX_ACCOUNTS:
+            raise ValueError(f"单次最多 {MAX_ACCOUNTS} 个独立账户")
+        body = dict(body, analysis=study_metadata(analysis))
     if "batch" in body:
-        expand_grid(config, cases, body["batch"], periods)
+        expand_grid(config, cases, body["batch"], periods, trading=trading_options(costs), data=data)
     benchmark = benchmark_code(body.get("benchmark", DEFAULT_BENCHMARK))
     benchmark_windows(data, benchmark, periods)
     return dict(body, name=name.strip(), benchmark=benchmark, config=config,
@@ -301,6 +309,8 @@ def create_app(args):
             return JSONResponse(await run_in_threadpool(desk.command, body, active))
         if request.url.path == "/api/signals/records":
             return JSONResponse(await run_in_threadpool(signal_tracks.command, body, active))
+        if request.url.path.endswith("/validation"):
+            return JSONResponse(await run_in_threadpool(results.robustness_details, request.path_params["run_id"], body))
         if "key" in request.path_params:
             if not isinstance(body, dict) or set(body) != {"cases"} or not isinstance(body["cases"], list):
                 raise ValueError("请确认要删除的方案")
@@ -357,7 +367,7 @@ def create_app(args):
         name = request.path_params.get("name", "index.html")
         if name == "report.js":
             return FileResponse(STATIC.parents[1] / name)
-        if name not in ("index.html", "app.js", "benchmark.js", "batch.js", "market.js", "quality.js", "attribution.js", "management.js", "factor.js", "signals.js", "paper.js", "risk.js", "style.css"):
+        if name not in ("index.html", "app.js", "benchmark.js", "batch.js", "robustness.js", "market.js", "quality.js", "attribution.js", "management.js", "factor.js", "signals.js", "paper.js", "risk.js", "style.css"):
             raise FileNotFoundError
         return FileResponse(STATIC / name)
 
@@ -374,6 +384,11 @@ def create_app(args):
         if "factor_id" in request.path_params:
             return JSONResponse(get_factor(request.path_params["factor_id"]))
         return JSONResponse(lab_catalog())
+
+    def experiments(request):
+        from ..trials import listing
+        q = request.query_params
+        return JSONResponse(listing(q.get("q", ""), int(q.get("page", "1")), q.get("run"), q.get("study")))
 
     def queue(request):
         return JSONResponse(dict(jobs=jobs.recent(), free=jobs.available_mb(), minimum=policy.min_available_memory_mb,
@@ -421,7 +436,11 @@ def create_app(args):
         Route("/api/models", lambda r: JSONResponse(catalog())),
         Route("/api/runs", lambda r: JSONResponse(results.history())),
         Route("/api/runs/reindex", lambda r: JSONResponse(results.history(force=True)), methods=["POST"]),
-        Route("/api/runs/{run_id}/batch", lambda r: JSONResponse(results.batch_details(r.path_params["run_id"]))),
+        Route("/api/runs/{run_id}/batch", lambda r: JSONResponse(
+            results.batch_details(r.path_params["run_id"], hide_validation=True))),
+        Route("/api/trials", experiments),
+        Route("/api/runs/{run_id}/robustness", lambda r: JSONResponse(results.robustness_details(r.path_params["run_id"]))),
+        Route("/api/runs/{run_id}/validation", submit, methods=["POST"]),
         Route("/api/runs/{run_id}/notes", submit, methods=["POST"]),
         Route("/api/jobs/{key}/options", lambda r: JSONResponse(jobs.retry_options(r.path_params["key"]))),
         Route("/api/jobs", queue), Route("/api/jobs", submit, methods=["POST"]),

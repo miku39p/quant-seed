@@ -1,67 +1,5 @@
 'use strict';
 
-// The main form remains the base portfolio. Only explicit candidate lists vary.
-function syncBatchForm(){
-  const on=$('batchOn'), panel=$('batchSettings'), fields=$('gridFields');
-  on.disabled=$('cases').children.length!==1;
-  $('batchLimit').hidden=!on.disabled;
-  if(on.disabled)on.checked=false;
-  panel.hidden=!on.checked;
-  $('periodPreview').hidden=on.checked;
-  document.querySelector('[data-edit=addCase]').hidden=on.checked;
-  $('reserveRow').hidden=$('periods').children.length<2;
-  if($('reserveRow').hidden)$('holdout').checked=false;
-  if(!on.checked)return;
-  const saved=new Map([...fields.querySelectorAll('input')].map(el=>[el.dataset.identity,el.value]));
-  const signals=[...$('cases').querySelectorAll('.signal')];
-  function axis(id,title,el,identity=id){
-    return `<label>${esc(title)}<input type="text" data-axis="${esc(id)}" data-identity="${esc(identity)}"
-      autocomplete="off" placeholder="默认 ${esc(el.value)}" value="${esc(saved.get(identity))}"></label>`;
-  }
-  let html='';
-  signals.forEach((signal,i)=>{
-    const name=signal.querySelector('[name=model]').value,model=opts.models[name];
-    const prefix=signals.length>1?(i+1)+' · '+(model?.title||name)+' ':'';
-    for(const el of signal.querySelectorAll('[data-param]')){
-      const key=el.dataset.param,meta=model?.parameters[key];
-      if(['number','integer'].includes(meta?.type)){
-        html+=axis(i+'.params.'+key,prefix+(meta.title||key),el,i+'.'+name+'.'+key);
-      }
-    }
-    html+=axis(i+'.count',prefix+'持股数',signal.querySelector('[name=count]'),i+'.'+name+'.count');
-  });
-  fields.innerHTML=html+axis('interval','调仓间隔（交易日）',$('cases').querySelector('[name=interval]'));
-  previewBatch();
-}
-function readBatch(){
-  const grid={};
-  let size=1;
-  for(const el of $('gridFields').querySelectorAll('input')){
-    if(!el.value.trim())continue;
-    const values=el.value.trim().split(/[,，、\s]+/).map(v=>v===''?NaN:Number(v));
-    if(!values.every(Number.isFinite)||new Set(values).size!==values.length)
-      throw Error(el.parentElement.textContent.trim()+' 请填写不重复的数字');
-    grid[el.dataset.axis]=values;
-    size*=values.length;
-  }
-  if(size<2)throw Error('至少为一个参数填写多个值，例如 10，20，30。');
-  if(size*$('periods').children.length>opts.max_batch_accounts)
-    throw Error('一批最多 '+opts.max_batch_accounts+' 次回测，请减少候选值或区间。');
-  return {grid,holdout:$('holdout').checked};
-}
-function previewBatch(){
-  const box=$('batchPreview');
-  try{
-    const {grid,holdout}=readBatch();
-    const size=Object.values(grid).reduce((n,v)=>n*v.length,1),count=$('periods').children.length;
-    box.classList.remove('error');
-    box.textContent=`${size} 组 × ${count} 段，共 ${size*count} 次回测。${holdout?'最后一段不参与排名。':''}依次执行，整批时限 ${opts.timeout_minutes} 分钟。`;
-  }catch(e){
-    box.classList.add('error');
-    box.textContent=e.message;
-  }
-}
-
 function batchValue(config,key){
   if(key==='interval')return config.portfolio.interval;
   const [i,,param]=key.split('.');
@@ -79,71 +17,106 @@ function batchStats(parts){
     sharpe:metrics.every(m=>m.sharpe_ratio!=null)?avg('sharpe_ratio'):null
   };
 }
-function batchResults(r,groups){
+function batchCountLabel(total,control){
+  return control?`（${total-1} 组候选 + 1 组原方案对照）`:`${total} 组`;
+}
+
+function batchPeriod(r,i){
+  const p=r.options.periods[i];
+  return `第 ${i+1} 段 · ${p.actual_start} 至 ${p.actual_end}`;
+}
+function batchParameter(batch,key,value){
+  const label=batch.labels[key],v=esc(value);
+  if(key==='interval')return `每 ${v} 日调仓`;
+  if(label==='持股数')return `持股 ${v} 只`;
+  if(label==='回看天数')return `回看 ${v} 日`;
+  return esc(label)+' '+v;
+}
+function benchmarkGap(gap,name){
+  if(gap==null)return '暂无基准数据';
+  if(gap===0)return `与${esc(name)}持平`;
+  const points=Math.abs(gap)*100;
+  return `${gap>0?'跑赢':'跑输'}${esc(name)} ${points<.01?'不足 0.01':money(points)} 个百分点`;
+}
+
+function batchResults(r,groups,analysis){
   const {grid,labels:titles,holdout,completed,failed}=r.batch, periods=r.options.periods;
   const length=periods.length-Number(holdout);
   const dims=Object.keys(grid),vary=dims.filter(k=>grid[k].length>1);
-  const title=g=>dims.map(k=>{
-    const v=esc(batchValue(g.config,k));
-    if(k==='interval')return '每'+v+'日调仓';
-    if(titles[k]==='持股数')return v+'只';
-    if(titles[k]==='回看天数')return '回看'+v+'日';
-    return esc(titles[k])+' '+v;
-  }).join(' · ');
-  const periodName=i=>`第 ${i+1} 段 · ${esc(periods[i].actual_start)} 至 ${esc(periods[i].actual_end)}`;
-  const orders={wins:'跑赢段数最多',floor:'最差区间收益最高',dd:'最大回撤最小',mean:'平均净收益最高',excess:'平均超额最高',sharpe:'平均夏普最高'};
+  const title=g=>g.key===r.batch.control?'原方案对照 · '+parameters(g):parameters(g);
+  const parameters=g=>!dims.length?'原方案':dims.map(k=>batchParameter(r.batch,k,batchValue(g.config,k))).join(' · ');
+  const orders={wins:'跑赢基准段数最多',floor:'最差区间收益最高',dd:'最大回撤最小',mean:'平均净收益最高',excess:'平均超额最高',sharpe:'平均夏普最高'};
+  const scoreNames={floor:'最差段净收益',dd:'最深回撤',mean:'平均净收益',excess:'平均超额收益',sharpe:'平均夏普'};
   const measures={mean:'净收益',excess:'超额收益',dd:'最大回撤',sharpe:'夏普比率'};
-  const fmtValue=(k,v)=>v==null?'—':k==='wins'?v+' / '+length+' 段':k==='sharpe'?num(v):
-    k==='excess'?money(v*100)+' 个百分点':pct(v);
+  const winCount=v=>length===1?(v?'跑赢基准':'未跑赢基准'):`${length} 段中跑赢 ${v} 段`;
+  function rankValue(k,v){
+    if(k==='wins')return winCount(v);
+    const value=v==null?'—':k==='sharpe'?num(v):k==='excess'?money(v*100)+' 个百分点':pct(v);
+    return scoreNames[k]+' '+value;
+  }
   const original=groups;
+  let candidates;
   const chosen=new Set();
-  let index=0,expanded=null,view='rank';
+  let index=0,expanded=null,view='overview';
   const size=5;
   const success=groups.filter(g=>g.parts.slice(0,length).every(p=>p.status==='success')).length;
-  page.innerHTML=`<div class="row"><h1>批量测试</h1><a href="#history">历史回测</a></div>
+  page.innerHTML=`<div class="row"><h1>稳健性报告</h1><a href="#history/robust">全部报告</a></div>
     <section class="batchHero"><div class="row"><h2>${esc(runTitle(r))}</h2>${pill(r.status)}</div>
-    ${benchmarkPicker()}<p>${groups.length} 组参数 × ${periods.length} 段 · 成功 ${completed} / ${groups.length*periods.length} 次${failed?' · 失败 '+failed+' 次':''}</p>
+    ${r.batch.study?`<p>研究假设　${esc(r.batch.study)}</p>`:''}
+    ${benchmarkPicker()}<p>${batchCountLabel(groups.length,r.batch.control)} × ${periods.length} 段 · 成功 ${completed} / ${groups.length*periods.length} 次${failed?' · 失败 '+failed+' 次':''}${r.batch.stress_count?' · 压力测试 '+r.batch.stress_count+' 次':''}</p>
     <details><summary>查看区间与参数</summary>
-      ${periods.map((p,i)=>`<p>${periodName(i)} · ${p.trading_days} 个交易日${i>=length?' · 样本外验证':''}</p>`).join('')}
+      ${periods.map((p,i)=>`<p>${esc(batchPeriod(r,i))} · ${p.trading_days} 个交易日${i>=length?' · 样本外验证':''}</p>`).join('')}
       ${dims.map(k=>`<p>${esc(titles[k])}　${esc(grid[k].join('、'))}</p>`).join('')}
       <p>初始资金 ${num(r.options.cash)} 元 · 每段独立空仓开始</p>
     </details>
-    <div class="tools"><button class="subtle" data-copy="${r.id}">复用批量设置</button>
-      <a href="#run/${r.id}">管理回测</a></div></section>
-    <div class="batchTabs"><button data-panel="rank" aria-pressed="true">参数排行</button>
-    <button data-panel="map" aria-pressed="false">热力图</button>
+    <div class="tools"><button class="subtle" data-copy="${r.id}">复用分析设置</button>
+      <a href="#run/${r.id}">管理报告</a><a href="#trials/${r.id}">实验记录</a></div></section>
+    <div class="batchTabs"><button data-panel="overview" aria-pressed="true">综合评价</button>
+    <button data-panel="rank" aria-pressed="false">参数排行</button>
+    <button ${vary.length?"":"hidden"} data-panel="map" aria-pressed="false">热力图</button>
     <button data-panel="compare" aria-pressed="false" id="batchCompare">对比 (0)</button></div>
-    <section id="rankPanel" class="batchBody">
+    <section id="overviewPanel" class="batchBody"></section>
+    <section id="rankPanel" class="batchBody" hidden>
       <div class="row"><h2>参数排行</h2><select aria-label="排序" id="batchOrder">${choices(orders,length===1?'mean':'wins')}</select></div>
-      <div class="tools"><label class="check"><input id="beatAll" type="checkbox">每段都跑赢</label>
+      <p id="rankRule"></p>
+      <div class="tools"><label class="check"><input id="beatAll" type="checkbox">每段都跑赢基准</label>
       <label class="check"><input id="lowRisk" type="checkbox">各段回撤 ≤ 15%</label></div>
+      <div id="rankControl"></div>
       <p id="rankInfo" aria-live="polite"></p>
       <div id="batchList"></div><div class="row batchPager">
       <button id="batchPrev">上一页</button><small id="batchPage"></small><button id="batchNext">下一页</button></div>
     </section>
     <section id="mapPanel" class="batchBody" hidden></section>
     <section id="comparePanel" class="batchBody" hidden></section>
-    <p class="batchNote">按 ${length} 个区间等权统计，收益不拼接。${holdout?'最后一段仅在明细中展示，不参与排名、筛选和热力图。':''}
+    <p class="batchNote">按 ${length} 个区间等权统计，收益不拼接。${holdout?'最后一段仅在综合评价中锁定参数后查看，不参与排名、筛选和热力图，也不带入普通回测。':''}
     ${success<groups.length?'排名区间未全部成功的组合列在末尾，不参与排名。':''}</p>`;
   function pick(g){
     return `<label class="check"><input type="checkbox" data-group="${g.key}" ${chosen.has(g.key)?'checked':''}>对比</label>`;
   }
   function details(g){
-    return `<div class="groupDetails">${g.parts.map((p,i)=>{
+    const benchmark=benchmarkName(activeBenchmark(r));
+    return `<div class="groupDetails">${g.parts.slice(0,length).map((p,i)=>{
       const m=p.metrics;
-      const block=`<div class="groupPeriod"><small>${periodName(i)} · ${periods[i].trading_days} 个交易日</small>
-        ${m?`<div class="batchStats">
+      const block=`<div class="groupPeriod"><small>${esc(batchPeriod(r,i))}</small>
+        ${m?`<div class="row periodGap"><b>${benchmarkGap(m.excess_return,benchmark)}</b><small>${periods[i].trading_days} 个交易日</small></div>
+        <div class="batchStats">
           <div><small>净收益</small>${colored(m.net_return)}</div>
-          <div><small>${esc(benchmarkName(activeBenchmark(r)))}</small>${colored(m.benchmark_return)}</div>
+          <div><small>${esc(benchmark)} 收益</small>${colored(m.benchmark_return)}</div>
           <div><small>最大回撤</small><b>${pct(m.max_drawdown)}</b></div>
-          <div><small>夏普</small><b>${num(m.sharpe_ratio)}</b></div></div>`:
+          <div><small>夏普比率</small><b>${num(m.sharpe_ratio)}</b></div></div>
+          ${p.diagnostics?.top_profit?`<small>最大盈利股 ${esc(p.diagnostics.top_profit)} · 占盈利股利润 ${shareText(p.diagnostics.profit_share)}</small>`:''}`:
           `<p class="error">${esc(p.error||labels[p.status])}</p>`}</div>`;
-      return i<length?block:`<details class="validation"><summary>查看样本外验证结果</summary>${block}</details>`;
+      return block;
     }).join('')}<div class="row"><button class="subtle" data-rerun="${g.key}">带入普通回测 →</button>${pick(g)}</div></div>`;
   }
   function renderRank(){
     const order=$('batchOrder').value;
-    const rows=groups.filter(g=>(!$('beatAll').checked||g.stats?.wins===length)&&
+    const control=groups.find(g=>g.key===r.batch.control);
+    const benchmark=benchmarkName(activeBenchmark(r));
+    $('rankRule').textContent=`每段净收益超过同期${benchmark} 的涨跌幅，就算跑赢。${holdout?'样本外验证段不参与排名。':''}`;
+    if(control)$('rankControl').innerHTML=`<details class="list"><summary>${title(control)}
+      <small>${control.stats?`平均净收益 ${pct(control.stats.mean)} · ${winCount(control.stats.wins)}`:'未完成'} · 不参与排名</small></summary>${details(control)}</details>`;
+    const rows=candidates.filter(g=>(!$('beatAll').checked||g.stats?.wins===length)&&
       (!$('lowRisk').checked||g.stats?.dd>=-.15));
     const score=(g,k)=>g.stats?.[k]??-Infinity;
     rows.sort((a,b)=>score(b,order)-score(a,order)||score(b,'floor')-score(a,'floor')||score(b,'dd')-score(a,'dd'));
@@ -151,12 +124,18 @@ function batchResults(r,groups){
     $('batchPrev').disabled=index===0;
     $('batchNext').disabled=index+1>=pages;
     $('batchPage').textContent=`第 ${index+1} / ${pages} 页`;
-    $('rankInfo').textContent=`${rows.length} / ${groups.length} 组 · ${orders[order]}${holdout?' · 已排除验证段':''}`;
+    const count=groups.length===1?'仅原方案':rows.length===candidates.length?`共 ${rows.length} 组候选`:`共 ${candidates.length} 组候选，符合条件的有 ${rows.length} 组`;
+    const tied=length>1&&rows.length>1&&rows.every(g=>g.stats&&g.stats.wins===rows[0].stats.wins);
+    const rule=order==='wins'&&rows.length>1
+      ?`${tied?`各组成绩相同，均为 ${winCount(rows[0].stats.wins)}。`:''}跑赢段数相同，先比最差一段的净收益，再比谁的回撤更小。`:'';
+    $('rankInfo').textContent=count+'。'+rule;
+    const secondary=(length===1?['wins','dd']:['wins','floor','dd']).filter(k=>k!==order);
     $('batchList').innerHTML=rows.slice(index*size,index*size+size).map((g,i)=>{
       const s=g.stats,open=g.key===expanded;
       return `<div class="rankRow"><button data-expand="${g.key}" aria-expanded="${open}">
-        <span>${s?index*size+i+1+'. ':''}${title(g)}</span><strong>${s?fmtValue(order,s[order]):'未完成'} ${open?'⌃':'⌄'}</strong>
-        ${s?`<small>最差区间 ${pct(s.floor)}　最深回撤 ${pct(s.dd)}</small>`:''}
+        <span>${s?index*size+i+1+'. ':''}${title(g)}</span><span aria-hidden="true">${open?'⌃':'⌄'}</span>
+        <strong>${s?rankValue(order,s[order]):'未完成'}</strong>
+        ${s?`<small>${secondary.map(k=>`<span>${rankValue(k,s[k])}</span>`).join('')}</small>`:''}
         </button>${open?details(g):''}</div>`;
     }).join('')||'<p class="empty">没有符合条件的组合</p>';
   }
@@ -181,7 +160,7 @@ function batchResults(r,groups){
     const [x,y]=selectedAxes;
     const rest=vary.filter(k=>k!==x&&k!==y);
     const allX=sorted(x),xs=allX.slice(xOffset,xOffset+4),ys=y?sorted(y):[null];
-    const rows=groups.filter(g=>rest.every(k=>batchValue(g.config,k)===fixed.get(k)));
+    const rows=candidates.filter(g=>rest.every(k=>batchValue(g.config,k)===fixed.get(k)));
     function score(g){
       if(segment!=='all')return batchStats([g.parts[Number(segment)]])?.[metric];
       if(metric==='dd'&&g.stats){
@@ -194,7 +173,7 @@ function batchResults(r,groups){
     const axis=(label,k,n)=>`<label>${label}<select data-axis-index="${n}">
       ${vary.map(v=>option(v,titles[v],k)).join('')}</select></label>`;
     const selectedGroup=rows.find(g=>g.key===cell);
-    const periodOptions=periods.slice(0,length).map((p,i)=>option(String(i),periodName(i),segment)).join('');
+    const periodOptions=periods.slice(0,length).map((p,i)=>option(String(i),batchPeriod(r,i),segment)).join('');
     $('mapPanel').innerHTML=`<div class="row"><h2>参数热力图</h2>
       <select id="heatMetric" aria-label="热力图指标">${choices(measures,metric)}</select></div>
       <label class="heatRange">回测区间<select id="heatSegment">
@@ -252,7 +231,7 @@ function batchResults(r,groups){
     }
     if(view==='rank')renderRank();
     else if(view==='map')renderMap();
-    else renderCompare();
+    else if(view==='compare')renderCompare();
   };
   for(const panel of page.querySelectorAll('.batchBody')){
     panel.addEventListener('change',e=>{
@@ -273,6 +252,13 @@ function batchResults(r,groups){
       const parts=g.parts.map((p,i)=>p.metrics?{...p,metrics:relativeMetrics(p.metrics,benchmark,i+1)}:p);
       return {...g,parts,stats:batchStats(parts.slice(0,length))};
     });
+    candidates=groups.filter(g=>g.key!==r.batch.control);
+    const base=groups.length===1?groups[0]:groups.find(g=>g.key===r.batch.baseline);
+    if(!$('overviewPanel').hasChildNodes()){
+      $('overviewPanel').innerHTML=studyOverview(r,candidates,analysis,base);
+      bindValidation(r,groups,analysis,title);
+    }
+    $('periodResults').innerHTML=studyPeriods(r,candidates,base,parameters);
     index=0;
     renderRank();
     if(view==='map')renderMap();

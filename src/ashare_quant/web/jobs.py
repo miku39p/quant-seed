@@ -138,22 +138,36 @@ def reconcile(run_id, reason):
         if any(c.get("status") != "success" for c in cases.values()):
             raise ValueError("方案与回测状态不一致")
         return True, None
+    from .. import trials
+    trials.interrupt(run_id, reason)
     if manifest["status"] == "running":
         manifest["status"] = "incomplete"
-        for case in cases.values():
+        for case in [*cases.values(), *manifest.get("stress", [])]:
             for part in case.get("periods", [case]):
                 if part.get("status") in ("pending", "running"):
                     part.update(status="failed", error=reason)
             if "periods" in case:
                 case["status"] = case_status(case["periods"])
         write_json(path, manifest)
-    errors = []
+    errors = [s["error"] for s in manifest.get("stress", []) if s.get("error")]
     for key, case in cases.items():
         for index, part in enumerate(case.get("periods", [case]), 1):
             if part.get("error"):
                 label = f"第 {index} 段 · {key}" if "periods" in case else key
                 errors.append(f"{label} · {part['error']}")
     return False, " / ".join(errors)[:600] or manifest.get("error")
+
+
+def recover_trials():
+    """Recover CLI and worker attempts left by a hard stop. Caller holds engine_lock."""
+    from .. import trials
+    for run in trials.unfinished():
+        reason = "回测进程中断"
+        try:
+            reconcile(run, reason)
+        except (OSError, ValueError, KeyError, TypeError):
+            logging.exception("无法核对回测归档 %s", run)
+        trials.interrupt(run, reason)
 
 
 def finish(key, reason, peak=0, seconds=None):
@@ -201,12 +215,16 @@ class Scheduler:
             self.schedule(db)
 
     def schedule(self, db):
+        startup = True
         while not self.stop.wait(0.5):
             try:
-                if not db.execute("SELECT 1 FROM jobs WHERE status IN ('queued','running','cancelling') LIMIT 1").fetchone():
+                if not startup and not db.execute(
+                        "SELECT 1 FROM jobs WHERE status IN ('queued','running','cancelling') LIMIT 1").fetchone():
                     continue
                 try:
                     with engine_lock() as lock:
+                        recover_trials()
+                        startup = False
                         self.dispatch(lock)
                 except Busy:
                     self.waiting("等待其他回测结束")
@@ -325,7 +343,10 @@ def worker(key):
             argv.extend(["--start", payload["start"], "--end", payload["end"]])
         for field, value in payload["trading"].items():
             argv.extend(["--" + field.replace("_", "-"), str(value)])
-        run_experiment(parse_args(argv), progress=progress, raw=json.dumps(payload["config"]).encode(),
+        args = parse_args(argv)
+        if "analysis" in payload:
+            args.analysis = payload["analysis"]
+        run_experiment(args, progress=progress, raw=json.dumps(payload["config"]).encode(),
                        run_id=row["run_id"], name=payload.get("name"), batch=payload.get("batch"))
     except Exception as exc:
         with database() as db:

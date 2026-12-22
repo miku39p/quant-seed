@@ -16,6 +16,7 @@ from ..cli import write_json
 from ..periods import period_rows, save_period_summary
 from ..report_view import execution_label, render_case, render_comparison, render_periods
 from ..stock_pnl import analyze
+from .. import robustness, trials
 from .jobs import Busy, database
 
 RUNS = Path("runs")
@@ -85,12 +86,54 @@ _index_lock = threading.Lock()
 _last_sync = None
 
 
-def batch_details(run_id):
+def batch_details(run_id, *, hide_validation=False):
+    """Web rankings must exclude holdout returns, including for legacy reports."""
     _, config, manifest = load(run_id)
     if "batch" not in config:
         raise FileNotFoundError
-    return [dict(key=k, config=config["cases"][k], parts=v["periods"])
-            for k, v in manifest["cases"].items()]
+    groups = []
+    for k, state in manifest["cases"].items():
+        parts = state["periods"]
+        if hide_validation and config["batch"]["holdout"]:
+            parts = [*parts[:-1], {"status": parts[-1]["status"], "reserved": True}]
+        groups.append(dict(key=k, config=config["cases"][k], parts=parts))
+    return groups
+
+
+def robustness_details(run_id, choice=None):
+    _, config, manifest = load(run_id)
+    if "batch" not in config:
+        raise FileNotFoundError
+    batch = config["batch"]
+    response = dict(stress=[spec | result for spec, result in zip(batch.get("plan", []),
+                                                                  manifest.get("stress", []), strict=True)])
+    if choice is not None:
+        if not isinstance(choice, dict) or set(choice) != {"key", "reason"} or not batch["holdout"]:
+            raise ValueError("请选择验证组合并填写依据")
+        key = choice["key"]
+        if (not isinstance(key, str) or manifest["status"] == "running"
+                or manifest["cases"].get(key, {}).get("status") != "success"):
+            raise ValueError("请选择已完成的参数组合")
+        response["selection"] = trials.validation(run_id, key, choice["reason"])
+        response["validation"] = manifest["cases"][key]["periods"][-1]
+    elif batch["holdout"]:
+        response["selection"] = trials.validation(run_id)
+        window = config["periods"][-1]
+        uses = trials.other_uses(run_id, next(iter(batch["base"].values())), window)
+        # A source created before the journal was introduced can still disclose the holdout.
+        source, _, key = batch.get("source", "").partition("/")
+        if source and source not in uses:
+            try:
+                _, original, state = load(source)
+            except (FileNotFoundError, ValueError):
+                response["unknown_source"] = True
+            else:
+                if state["cases"].get(key, {}).get("status") == "success" and any(
+                        w["actual_start"] <= window["actual_end"] and w["actual_end"] >= window["actual_start"]
+                        for w in original.get("periods") or [original]):
+                    uses.add(source)
+        response["prior"] = len(uses)
+    return response
 
 
 def _summary(run_id):
@@ -101,7 +144,12 @@ def _summary(run_id):
         key, template = next(iter(batch["base"].items()))
         cases.append(dict(key=key, config=template, status=manifest["status"]))
         parts = [p["status"] for state in manifest["cases"].values() for p in state["periods"]]
+        stress = manifest.get("stress", [])
         batch = dict(grid=batch["grid"], labels=batch["labels"], holdout=batch["holdout"],
+                     study=batch.get("study"), source=batch.get("source"), stress=batch.get("stress"),
+                     baseline=batch.get("baseline"), control=batch.get("control"),
+                     summary=robustness.summary(config, manifest),
+                     stress_count=len(stress), stress_failed=sum(row["status"] == "failed" for row in stress),
                      groups=len(manifest["cases"]), completed=parts.count("success"), failed=parts.count("failed"))
     else:
         for key, state in manifest["cases"].items():
@@ -119,13 +167,13 @@ def _summary(run_id):
     return dict(id=run_id, status=manifest["status"], cases=cases, batch=batch,
                 name=notes.get("name", ""), note=notes.get("note", ""),
                 favorite=marker.exists() or marker.is_symlink(),
-                options={k: config.get(k) for k in (*OPTIONS, "periods")},
+                options={k: config.get(k) for k in (*OPTIONS, "periods", "analysis")},
                 comparison=(not batch and ("periods" in config or (manifest["status"] == "success" and len(cases) > 1))))
 
 
 def _stamp(path):
     # Each manifest, config and notes write is an atomic rename in this directory.
-    return ":".join(str(f.lstat().st_mtime_ns) for f in (path, path / "manifest.json", path / "config.json"))
+    return "v1:" + ":".join(str(f.lstat().st_mtime_ns) for f in (path, path / "manifest.json", path / "config.json"))
 
 
 def history(force=False):

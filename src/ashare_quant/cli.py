@@ -198,6 +198,21 @@ def write_json(path, obj):
 
 
 def run_experiment(args, *, progress=None, raw=None, run_id=None, name=None, batch=None):
+    run_id = run_id or datetime.now(timezone.utc).strftime("backtest-%Y%m%dT%H%M%S%fZ")
+    if (Path("runs") / run_id).exists():
+        raise FileExistsError(f"回测编号已存在 {run_id}")
+    try:
+        return _execute(args, progress, raw, run_id, name, batch)
+    except BaseException as exc:
+        if (Path("runs") / run_id / "manifest.json").is_file():
+            from .web.jobs import reconcile
+            reconcile(run_id, str(exc) or "回测中断")
+        raise
+
+
+def _execute(args, progress, raw, run_id, name, batch):
+    from . import trials
+
     if raw is None:
         raw = args.config.read_bytes()
     doc, cases = parse_config(raw)
@@ -209,25 +224,14 @@ def run_experiment(args, *, progress=None, raw=None, run_id=None, name=None, bat
     multi = bool(args.periods) or batch is not None
     ranges = args.periods or [dict(start=str(args.start), end=str(args.end))]
     periods = resolve_periods(args.data, ranges) if multi else [None]
+    plan = []
     if batch is not None:
-        doc, cases, batch = expand_grid(doc, cases, batch, periods)
-    period = None if multi else prepare_period(args)
+        doc, cases, batch = expand_grid(doc, cases, batch, periods, trading=vars(args), data=args.data)
+        plan = batch["plan"]
     provenance = project_info()
     provenance.setdefault("quant_seed", version("quant-seed"))
     if args.hash_snapshot:
         provenance.update(snapshot_info(args.data))
-    auto_clean()
-    run_id = run_id or datetime.now(timezone.utc).strftime("backtest-%Y%m%dT%H%M%S%fZ")
-    if progress:
-        progress(run_id, "准备账户", 0)
-    root = Path("runs") / run_id
-    root.mkdir(parents=True)
-    if multi and not batch:
-        for key in cases:
-            (root / "cases" / key).mkdir(parents=True)
-    if name:
-        write_json(root / "notes.json", {"name": name, "note": ""})
-    (root / "input.json").write_bytes(raw)
     config = dict(
         **doc, **vars(args), ruleset=RULESET, tick_cny=TICK_CNY,
         run_id=run_id, snapshot=args.data.resolve().name,
@@ -241,9 +245,29 @@ def run_experiment(args, *, progress=None, raw=None, run_id=None, name=None, bat
                       actual_end=max(p["actual_end"] for p in periods))
     else:
         config.pop("periods")
+        try:
+            period = prepare_period(args)
+        except Exception as exc:
+            # Keep preparation failures in the journal without creating a broken archive.
+            config.update(actual_start=args.start, actual_end=args.end)
+            trials.register(config, name, cases)
+            for key in cases:
+                trials.record(run_id, key, 1, dict(status="failed", error=str(exc)))
+            raise
         config.update(actual_start=period.days[0].date(), actual_end=period.days[-1].date())
     if batch:
         config["batch"] = batch
+    auto_clean()
+    if progress:
+        progress(run_id, "准备账户", 0)
+    root = Path("runs") / run_id
+    root.mkdir(parents=True)
+    if multi and not batch:
+        for key in cases:
+            (root / "cases" / key).mkdir(parents=True)
+    if name:
+        write_json(root / "notes.json", {"name": name, "note": ""})
+    (root / "input.json").write_bytes(raw)
     write_json(root / "config.json", config)
     states = {key: {"status": "pending"} for key in cases}
     if multi:
@@ -252,52 +276,75 @@ def run_experiment(args, *, progress=None, raw=None, run_id=None, name=None, bat
     manifest = {"status": "running", "cases": states}
     if batch:
         manifest["batch"] = True
+    stresses = [dict(status="pending") for _ in plan]
+    if stresses:
+        manifest["stress"] = stresses
     status_file = root / "manifest.json"
     write_json(status_file, manifest)
+    trials.register(config, name, cases)
     results = {}
-    total_accounts = len(periods) * len(cases)
+    total_accounts = len(periods) * len(cases) + len(plan)
+    account = 0
     for n, window in enumerate(periods, 1):
         label = f"第 {n}/{len(periods)} 段 · " if multi else ""
-        current = args
+        current = argparse.Namespace(**vars(args))
+        tasks = [(key, case, {}) for key, case in cases.items()]
+        tasks.extend((f"stress-{i}", cases[batch["baseline"]], change)
+                     for i, change in enumerate(plan) if change["period"] == n)
+        prep_error = None
         if multi:
-            current = argparse.Namespace(**vars(args))
             current.start, current.end = date.fromisoformat(window["start"]), date.fromisoformat(window["end"])
             if progress:
-                progress(run_id, label + "读取行情", int(99 * (n - 1) / len(periods)))
+                progress(run_id, label + "读取行情", int(99 * account / total_accounts))
             try:
                 period = prepare_period(current)
             except Exception as exc:
-                for state in states.values():
-                    state["periods"][n - 1].update(status="failed", error=str(exc))
-                    state["status"] = case_status(state["periods"])
-                write_json(status_file, manifest)
-                print(f"{label}准备行情失败，{exc}", file=sys.stderr)
-                continue
-        for index, (key, case) in enumerate(cases.items()):
+                prep_error = str(exc)
+        for index, (key, case, change) in enumerate(tasks):
             out = root / "cases" / key
-            state = states[key]
-            part = state
-            if multi:
-                out = out / f"p{n}"
-                part = state["periods"][n - 1]
+            if change:
+                part = stresses[int(key.split("-")[1])]
+            else:
+                state = states[key]
+                part = state["periods"][n - 1] if multi else state
+                if multi:
+                    out = out / f"p{n}"
             if not batch:
                 out.mkdir(parents=True)
-            account = (n - 1) * len(cases) + index
-            display = f"{label}第 {index + 1}/{len(cases)} 组" if batch else label + key
+            title = change.get("label") or (f"第 {index + 1}/{len(cases)} 组" if batch else key)
+            if batch and key == batch.get("control"):
+                title = "原方案对照"
+            display = label + title
+            actual = argparse.Namespace(**vars(current))
+            vars(actual).update(change.get("costs", {}))
+            if "universe" in change:
+                case = replace(case, universe=change["universe"])
             print(f"{display} · {case.universe}", flush=True)
+            trials.record(run_id, key, n, {"status": "running"})
+            metrics = None
             try:
+                if prep_error is not None:
+                    raise ValueError(prep_error)
+                active_period = period
+                if "start" in change:
+                    actual.start = date.fromisoformat(change["start"])
+                    active_period = prepare_period(actual)
+
                 def step(day, total):
                     stage = f"模拟第 {day}/{total} 日" if day else "准备行情"
                     progress(run_id, f"{display} · {stage}", int(99 * (account + day / total) / total_accounts))
 
                 if progress:
-                    step(0, len(period.days))
-                inputs_hash, *result = simulate(current, case, period, step if progress else None)
+                    step(0, len(active_period.days))
+                inputs_hash, *result = simulate(actual, case, active_period, step if progress else None)
                 if progress:
                     progress(run_id, f"{display} · 生成报告", int(99 * (account + 1) / total_accounts))
-                report = save_report(None if batch else out, key, case, args.cash, config, *result)
+                report = save_report(None if batch else out, key, case, args.cash,
+                                     config | change.get("costs", {}), *result)
+                metrics = report if batch else report[0]
                 if batch:
-                    part["metrics"] = {k: report[k] for k in METRICS}
+                    part["metrics"] = {k: metrics[k] for k in METRICS}
+                    part["diagnostics"] = dict(metrics["diagnostics"], trading_days=metrics["trading_days"])
                 elif not multi:
                     results[key] = report
                 part.update(status="success", inputs_sha256=inputs_hash)
@@ -309,11 +356,13 @@ def run_experiment(args, *, progress=None, raw=None, run_id=None, name=None, bat
             finally:
                 # Release daily snapshots and quotes before starting another account.
                 result = report = None
-            if multi:
+            if multi and not change:
                 state["status"] = case_status(state["periods"])
+            trials.record(run_id, key, n, part, metrics and (metrics | metrics.get("diagnostics", {})))
             write_json(status_file, manifest)
+            account += 1
 
-    complete = all(state["status"] == "success" for state in states.values())
+    complete = all(state["status"] == "success" for state in [*states.values(), *stresses])
     try:
         if multi and not batch:
             save_period_summary(root, root, config, manifest, name or args.config.stem)
@@ -670,8 +719,9 @@ def main():
                 with engine_lock():
                     run_factor_cli(args)
         else:
-            from .web.jobs import engine_lock
+            from .web.jobs import engine_lock, recover_trials
             with engine_lock():
+                recover_trials()
                 run_experiment(args)
     except (ValueError, OSError) as exc:
         action = {"clean": "清理", "serve": "启动服务", "backtest": "回测", "factor": "因子检验",

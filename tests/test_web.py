@@ -443,7 +443,7 @@ class WebTests(unittest.TestCase):
         self.assertEqual(expanded["cases"]["g36"]["strategies"][1]["count"], 20)
         self.assertEqual(expanded["cases"]["g36"]["strategies"][0]["params"]["lookback"], 60)
         self.assertEqual(info["base"], cfg["cases"])
-        for bad in (None, {}, {"grid": {}}, {"grid": {"interval": [1]}},
+        for bad in (None, {}, {"grid": {}}, {"grid": {"interval": [20]}},
                     {"grid": {"interval": [1, 1]}}, {"grid": {"0.count": [1, False]}},
                     {"grid": {"1.params.fast": [3, 50]}}, {"grid": {"0.count": [3, 0]}},
                     {"grid": {"interval": list(range(1, 514))}}, {"grid": {"0.weight": [.1, .5]}},
