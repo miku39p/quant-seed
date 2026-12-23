@@ -1,0 +1,302 @@
+// Keep the latest proposals in this browser tab. Only an explicit save changes the factor library.
+let last=null;
+let pending=null;
+
+export function selectedIdeas(){
+  if(!last)return [];
+  return last.items.filter(item=>item.checked&&item.key).map(item=>({
+    key:item.key, idea:{model:last.model,demo:last.mode==='demo',goal:last.goal,
+      reason:item.reason,failure:item.failure,generated:!!item.spec}
+  }));
+}
+
+function suggestion(item,i){
+  const id=`aiPick${i}`;
+  return `<article class="list aiSuggestion">
+    <div class="row">
+      ${item.key?`<label class="check"><input type="checkbox" id="${id}" data-pick="${i}" ${item.checked?'checked':''}>
+        <b>${esc(item.title)}</b></label>`:`<b>${esc(item.title)}</b>`}
+      ${item.spec&&!item.key?`<button type="button" class="subtle" data-save-idea="${i}">保存到因子实验</button>`:
+        item.spec?'<small>已保存</small>':''}
+    </div>
+    ${item.spec?`<p>原始值${item.spec.direction==='high'?'越高':'越低'}，评分越高。</p>`:''}
+    <p>${esc(item.reason)}</p>
+    <p><b>可能失效的情况</b>　${esc(item.failure)}</p>
+    ${item.formula?`<details><summary>评分公式</summary><p>${esc(item.formula)}</p></details>`:''}
+  </article>`;
+}
+
+export function renderAI(container,config){
+  let disabled;
+  const draft=pending??last;
+  container.innerHTML=`<section class="aiResearch">
+    <div class="row"><h2>AI 选因子</h2>
+      <button type="button" id="configureAI" aria-haspopup="dialog">配置 AI</button></div>
+    <p id="aiProvider"></p>
+    <small id="aiConfigNotice" role="status"></small>
+    <form id="aiForm">
+      <div class="fields studyNames">
+        <label>研究方式<select id="aiMode">
+          ${choices({select:'从已有因子中挑选',generate:'设计新因子'},draft?.kind??'select')}
+        </select></label>
+        <label>候选数量<select id="aiCount">${[1,2,3,4,5].map(n=>option(String(n),n+' 个',String(draft?.count??3))).join('')}</select></label>
+      </div>
+      <label>研究方向<textarea id="aiGoal" rows="3" maxlength="500" required placeholder="例如，寻找市场下跌时波动较小、换手较低的因子">${esc(draft?.goal??'')}</textarea></label>
+      <div class="tools">${['下跌时更抗跌','趋势上涨且有成交量配合','缩量后的反转机会'].map(t=>
+        `<button type="button" class="subtle" data-example="${t}">${t}</button>`).join('')}</div>
+      <p id="aiDisclosure"></p>
+      <div class="row list"><small>候选仅代表研究假设，需用本地行情检验。</small>
+        <button class="primary" id="askAI" type="submit">开始选因子</button></div>
+    </form>
+    <p id="aiError" class="error" role="alert"></p>
+  </section><div id="aiOutput" aria-live="polite"></div>`;
+  const form=$('aiForm'), output=$('aiOutput'), error=$('aiError');
+  const controls=[...form.elements];
+  const connected=()=>form.isConnected;
+  function provider(){
+    disabled=config.mode==='unconfigured';
+    const demo=config.mode==='demo';
+    $('aiProvider').classList.toggle('hint',demo||disabled);
+    $('aiProvider').textContent=demo?'本地演示 · 当前展示预设示例，未连接真实模型。':disabled?
+      '请点击「配置 AI」填写接口地址、密钥和模型。':`${config.model} · ${config.url}`;
+  }
+  provider();
+  $('configureAI').onclick=()=>configureAI(container,updated=>{
+    config=opts.factor_ai=updated;
+    provider();
+    state();
+    $('aiConfigNotice').textContent='配置已保存，下次请求使用新设置。';
+  });
+  function state(){
+    const generate=$('aiMode').value==='generate';
+    $('aiDisclosure').textContent=config.mode==='demo'||disabled?'':generate?
+      '发送研究方向、数量和允许的行情字段及运算符。请勿填写密钥或个人信息。':
+      '发送研究方向、数量和因子目录（含自定义因子名称与公式）。不发送持仓、行情或回测结果。';
+    $('askAI').textContent=pending?'正在处理…':generate?'生成候选公式':'开始选因子';
+    const saving=last?.items.some(item=>item.saving);
+    $('configureAI').disabled=!!pending||saving;
+    controls.forEach(el=>el.disabled=disabled||!!pending||saving);
+    output.querySelectorAll('[data-save-idea]').forEach(el=>el.disabled=!!pending||saving);
+    if(output.querySelector('#aiTransfer'))selection();
+  }
+  function selection(){
+    const n=selectedIdeas().length;
+    $('aiTransfer').disabled=!n||!!pending||last.items.some(item=>item.saving);
+    $('aiTransfer').textContent=n?`带入自动筛选（${n}）`:'带入自动筛选';
+  }
+  function draw(){
+    if(!last)return;
+    output.innerHTML=`<section class="aiResearch">
+      <div class="row"><h2>候选因子 · ${last.items.length} 个</h2>
+        <small>${last.mode==='demo'?'本地演示':esc(last.model)}</small></div>
+      <p>${esc(last.goal)}</p>
+      ${last.skipped?`<p>已跳过 ${last.skipped} 个无效、重复或超量的建议。</p>`:''}
+      ${last.kind==='generate'?'<p>新公式保存到因子实验后可勾选。未保存的公式不会加入因子库。</p>':''}
+      ${last.items.map(suggestion).join('')}
+      <div class="row list"><small>下一步可调整因子参数、回测区间和筛选规则。</small>
+        <button class="primary" type="button" id="aiTransfer">带入自动筛选</button></div>
+      <p id="aiSaveError" class="error" role="alert"></p>
+    </section>`;
+    state();
+    $('aiTransfer').onclick=()=>{location.hash='factor/screen/new/ai';};
+  }
+  form.onclick=e=>{
+    if(e.target.dataset.example)$('aiGoal').value=e.target.dataset.example;
+  };
+  $('aiMode').onchange=state;
+  output.onchange=e=>{
+    const index=e.target.dataset.pick;
+    if(index===undefined)return;
+    last.items[index].checked=e.target.checked;
+    selection();
+  };
+  output.onclick=async e=>{
+    const button=e.target.closest('[data-save-idea]');
+    if(!button||button.disabled)return;
+    const item=last.items[button.dataset.saveIdea];
+    item.saving=true;
+    state();
+    $('aiSaveError').textContent='';
+    try{
+      const saved=await api('factor/lab',item.spec);
+      item.key=saved.key;
+      item.checked=true;
+      if(labState.catalog&&!labState.catalog.factors.some(t=>t.key===saved.key)){
+        labState.catalog.factors.unshift(saved);
+        if($('labCount'))$('labCount').textContent=labState.catalog.factors.length;
+      }
+    }catch(err){
+      if(connected())$('aiSaveError').textContent=err.message;
+    }finally{
+      item.saving=false;
+      if(connected()){
+        if(item.key)draw();
+        else state();
+      }else if($('aiForm')){
+        $('aiForm').dispatchEvent(new Event('saved'));
+      }
+    }
+  };
+  form.addEventListener('saved',draw);
+  async function finish(task){
+    try{
+      await task.promise;
+      if(connected()){
+        draw();
+        output.scrollIntoView({block:'start'});
+      }
+    }catch(err){
+      if(connected())error.textContent=err.message;
+    }finally{
+      if(pending===task)pending=null;
+      if(connected())state();
+    }
+  }
+  form.onsubmit=e=>{
+    e.preventDefault();
+    if(disabled||pending)return;
+    const goal=$('aiGoal').value.trim(),kind=$('aiMode').value,count=Number($('aiCount').value);
+    if(!goal){error.textContent='请填写研究方向';return;}
+    error.textContent='';
+    pending={goal,kind,count,promise:api('factor/ai',{mode:kind,prompt:goal,count,provider:config.url||''}).then(result=>{
+      last={...result,goal,kind,count,items:result.items.map(t=>({...t,checked:!!t.key}))};
+    })};
+    state();
+    finish(pending);
+  };
+  if(last)draw();else state();
+  if(pending)finish(pending);
+}
+
+
+async function configureAI(container,onSave){
+  const dialog=document.createElement('dialog');
+  dialog.id='aiConfig';
+  dialog.setAttribute('aria-labelledby','aiConfigTitle');
+  dialog.innerHTML=`<form autocomplete="off">
+    <h2 id="aiConfigTitle">配置 AI</h2>
+    <label>API 地址<input id="aiUrl" type="url" maxlength="2048" required placeholder="https://api.example.com/v1" autocapitalize="none" spellcheck="false"></label>
+    <label>API Key<input id="aiKey" type="password" maxlength="4096" autocomplete="new-password" spellcheck="false"></label>
+    <small id="aiKeyHelp"></small>
+    <div class="row list"><b>模型</b>
+      <button type="button" id="aiFetchModels">获取模型</button></div>
+    <select aria-label="选择模型" id="aiModelList" required></select>
+    <input aria-label="模型名称" id="aiModelName" maxlength="100" placeholder="填写完整模型名" autocapitalize="none" spellcheck="false" hidden>
+    <button type="button" class="subtle" id="aiModelToggle">手动填写</button>
+    <p id="aiConfigMessage" role="status"></p>
+    <p>获取模型时会向上方地址发送密钥。保存后配置写入服务器的 .env。</p>
+    <div class="row list"><button type="button" id="aiCancel">取消</button>
+      <button type="submit" class="primary" id="aiSaveConfig">保存配置</button></div>
+  </form>`;
+  container.append(dialog);
+  const form=dialog.querySelector('form'), url=$('aiUrl'), key=$('aiKey');
+  const list=$('aiModelList'), manual=$('aiModelName'), toggle=$('aiModelToggle');
+  const fetchModels=$('aiFetchModels'), save=$('aiSaveConfig'), message=$('aiConfigMessage');
+  const cancel=$('aiCancel'), help=$('aiKeyHelp');
+  let initial, busy=false, typing=false;
+  const active=()=>dialog.isConnected&&dialog.open;
+  const tell=(text,error=false)=>{
+    message.textContent=text;
+    message.classList.toggle('error',error);
+  };
+  function update(loading=false){
+    busy=loading;
+    for(const el of form.elements)el.disabled=el!==cancel&&(busy||!initial||initial.locked);
+    list.hidden=typing;
+    manual.hidden=!typing;
+    list.disabled||=typing;
+    manual.disabled||=!typing;
+    manual.required=typing;
+    toggle.textContent=typing?'从列表选择':'手动填写';
+    const keep=initial?.has_key&&url.value.trim()===initial.url;
+    key.required=!keep;
+    key.placeholder=keep?'已设置，留空沿用':'请输入 API Key';
+    help.textContent=keep?'只换模型时无需重新填写。':initial?.has_key?'更换地址后需重新填写密钥。':'密钥保存后不会回显。';
+  }
+  function choicesFor(models,selected){
+    list.replaceChildren(new Option('请选择模型',''));
+    for(const name of models)list.add(new Option(name,name));
+    list.value=models.includes(selected)?selected:'';
+  }
+  cancel.onclick=()=>dialog.close();
+  dialog.onclose=()=>{key.value='';dialog.remove();};
+  dialog.oncancel=e=>{if(cancel.disabled)e.preventDefault();};
+  update(true);
+  tell('正在读取配置…');
+  dialog.showModal();
+  try{
+    initial=await api('factor/ai/config');
+    if(!active())return;
+    url.value=initial.url;
+    choicesFor(initial.model?[initial.model]:[],initial.model);
+    tell(initial.locked?'系统环境变量已接管 AI 配置，请在服务端调整。':'',initial.locked);
+    update();
+    if(!initial.locked)(initial.url?fetchModels:url).focus();
+  }catch(err){
+    tell(err.message,true);
+    return;
+  }
+  function resetModels(){
+    choicesFor([],'');
+    manual.value='';
+    tell('');
+    update();
+  }
+  url.oninput=()=>{
+    if(key.value)key.value='';
+    resetModels();
+  };
+  key.oninput=()=>{
+    const current=url.value.trim()===initial.url?initial.model:'';
+    choicesFor(current?[current]:[],current);
+    tell('');
+  };
+  toggle.onclick=()=>{
+    typing=!typing;
+    if(typing&&!manual.value)manual.value=list.value;
+    update();
+    (typing?manual:list).focus();
+  };
+  const credentials=()=>({url:url.value.trim(),key:key.value.trim()});
+  fetchModels.onclick=async()=>{
+    if(busy||!url.reportValidity()||!key.reportValidity())return;
+    update(true);
+    tell('正在获取模型…');
+    try{
+      const {models}=await api('factor/ai/models',credentials());
+      if(!active())return;
+      choicesFor(models,(typing?manual.value:list.value)||initial.model);
+      if(models.length===1)list.value=models[0];
+      typing=false;
+      tell(`共 ${models.length} 个模型，请选择支持对话的模型。`);
+    }catch(err){
+      typing=true;
+      tell(err.message+'。可手动填写模型名。',true);
+    }finally{
+      if(active()){
+        update();
+        (typing?manual:list).focus();
+      }
+    }
+  };
+  form.onsubmit=async e=>{
+    e.preventDefault();
+    if(busy||!initial||initial.locked)return;
+    update(true);
+    cancel.disabled=true;
+    save.textContent='保存中…';
+    tell('');
+    try{
+      const updated=await api('factor/ai/config',{...credentials(),model:typing?manual.value.trim():list.value});
+      if(active()){
+        dialog.close();
+        onSave(updated);
+      }
+    }catch(err){
+      tell(err.message,true);
+    }finally{
+      save.textContent='保存配置';
+      update();
+    }
+  };
+}

@@ -71,6 +71,17 @@ class ScreeningTests(unittest.TestCase):
         jobs.finish(key, "退出")
         return self.request(path="factor/screens/" + key)
 
+    def test_suggestion_notes_survive_screening_and_never_change_strategy(self):
+        item = self.body["items"][0]
+        note = dict(model="demo-model", demo=True, goal="趋势", reason="延续", failure="反转", generated=False)
+        item["idea"] = dict(note, params={"lookback": 99})
+        self.request(self.body, 400)
+        item["idea"] = note
+        detail = self.run_job(self.request(self.body, 202)["id"])
+        self.assertEqual(detail["status"], "success")
+        self.assertEqual(detail["items"][0]["idea"], note)
+        self.assertEqual(detail["items"][0]["params"]["lookback"], 3)
+
     def test_full_pipeline_freezes_custom_factor_and_seals_labels(self):
         custom = create_factor(MEAN_CLOSE)
         self.body["items"].extend([dict(key=custom["key"]), dict(key="reversal", params=dict(lookback=3))])

@@ -9,6 +9,7 @@ dependencies = [
     "numpy==1.26.4",
     "pandas==2.3.3",
     "mlflow==2.22.5",
+    "python-dotenv>=1,<2",
     "starlette>=1.10,<2",
     "uvicorn>=0.57,<1",
 ]

@@ -48,9 +48,10 @@ async def request_json(request, *, allow_empty=False):
 
 
 def inputs(data):
+    from .ai_config import status as ai_status
     calendar = data / "calendars/day.txt"
     days = calendar.read_text().split() if calendar.is_file() else []
-    return dict(screening=True, max_cases=MAX_CASES, max_strategies=MAX_STRATEGIES, max_batch_accounts=MAX_ACCOUNTS,
+    return dict(screening=True, factor_ai=ai_status(), max_cases=MAX_CASES, max_strategies=MAX_STRATEGIES, max_batch_accounts=MAX_ACCOUNTS,
                 **catalog(), universes=UNIVERSES, trading=trading_options({}),
                 benchmarks=BENCHMARKS, default_benchmark=DEFAULT_BENCHMARK,
                 risk_presets=grouped_presets(),
@@ -283,6 +284,13 @@ def create_app(args):
             return JSONResponse(await run_in_threadpool(manager.submit, body, args.data), 202)
         if request.url.path == "/api/quality":
             return JSONResponse(await run_in_threadpool(check_data, body))
+        if request.url.path in ("/api/factor/ai/config", "/api/factor/ai/models"):
+            from .ai_config import list_models, save
+            action = save if request.url.path.endswith("/config") else list_models
+            return JSONResponse(await run_in_threadpool(action, body))
+        if request.url.path == "/api/factor/ai":
+            from .factor_ai import propose
+            return JSONResponse(await run_in_threadpool(propose, body))
         if request.url.path == "/api/factor/run":
             return JSONResponse(await run_in_threadpool(run_factor, body))
         if request.url.path == "/api/factor/corr":
@@ -373,7 +381,7 @@ def create_app(args):
         name = request.path_params.get("name", "index.html")
         if name == "report.js":
             return FileResponse(STATIC.parents[1] / name)
-        if name not in ("index.html", "app.js", "benchmark.js", "batch.js", "robustness.js", "market.js", "quality.js", "attribution.js", "management.js", "factor.js", "screening.js", "signals.js", "paper.js", "risk.js", "style.css"):
+        if name not in ("index.html", "app.js", "benchmark.js", "batch.js", "robustness.js", "market.js", "quality.js", "attribution.js", "management.js", "factor.js", "factor-ai.js", "screening.js", "signals.js", "paper.js", "risk.js", "style.css"):
             raise FileNotFoundError
         return FileResponse(STATIC / name)
 
@@ -384,6 +392,10 @@ def create_app(args):
     def factor_meta(request):
         from ..research import factor_catalog
         return JSONResponse(factor_catalog())
+
+    def ai_configuration(request):
+        from .ai_config import configuration
+        return JSONResponse(configuration())
 
     def factor_lab(request):
         from ..research.lab import get_factor, lab_catalog
@@ -413,6 +425,10 @@ def create_app(args):
         Route("/api/market", submit, methods=["POST"]),
         Route("/api/quality", submit, methods=["POST"]),
         Route("/api/factor/catalog", factor_meta),
+        Route("/api/factor/ai", submit, methods=["POST"]),
+        Route("/api/factor/ai/config", ai_configuration),
+        Route("/api/factor/ai/config", submit, methods=["POST"]),
+        Route("/api/factor/ai/models", submit, methods=["POST"]),
         Route("/api/factor/screens", screens),
         Route("/api/factor/screens/{job}", screens),
         Route("/api/factor/screens", submit, methods=["POST"]),

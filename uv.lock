@@ -2317,6 +2317,7 @@ dependencies = [
     { name = "numpy" },
     { name = "pandas" },
     { name = "pyqlib" },
+    { name = "python-dotenv" },
     { name = "starlette" },
     { name = "uvicorn" },
 ]
@@ -2328,6 +2329,7 @@ requires-dist = [
     { name = "numpy", specifier = "==1.26.4" },
     { name = "pandas", specifier = "==2.3.3" },
     { name = "pyqlib", editable = "refs/qlib" },
+    { name = "python-dotenv", specifier = ">=1,<2" },
     { name = "starlette", specifier = ">=1.10,<2" },
     { name = "uvicorn", specifier = ">=0.57,<1" },
 ]

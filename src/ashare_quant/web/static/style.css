@@ -903,3 +903,17 @@ button.signalDayChoice[aria-expanded=true]{border-color:var(--green);box-shadow:
 .screenResult summary small{display:block;font-weight:400;margin-top:5px}
 .screenResult .compareGrid td:first-child{text-align:left;white-space:normal}
 #screenParams .fields{margin-top:10px}
+
+.aiResearch,.aiNote{overflow-wrap:anywhere}
+.aiResearch .tools{margin-top:10px}
+.aiResearch .pill{max-width:100%;white-space:normal}
+.aiResearch .error:empty,.aiResearch #aiDisclosure:empty{display:none}
+.aiResearch .aiSuggestion label{font-size:16px;color:var(--ink)}
+.aiSuggestion details p{white-space:pre-wrap;background:var(--paper);padding:10px;border-radius:8px}
+.aiNote{border-left:3px solid var(--green);padding-left:12px}
+
+#aiConfig{width:min(480px,92vw);overflow-wrap:anywhere}
+#aiConfig :is(select,input){width:100%;margin-top:8px}
+#aiConfigMessage:empty,#aiConfigNotice:empty{display:none}
+#aiConfigMessage:not(.error),#aiConfigNotice{color:var(--green)}
+#aiModelToggle{margin-top:6px}

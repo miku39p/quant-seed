@@ -71,14 +71,14 @@ class ReleaseTests(unittest.TestCase):
                     self.assertIn("ashare_quant/_build_info.json", archive.namelist())
                     self.assertIn("ashare_quant/report.css", archive.namelist())
                     self.assertIn("ashare_quant/report.js", archive.namelist())
-                    for module in ("signals.py", "paper.py", "paper_engine.py", "web/paper.py",
+                    for module in ("signals.py", "paper.py", "paper_engine.py", "web/paper.py", "web/factor_ai.py", "web/ai_config.py",
                                    "research/factor.py", "research/labels.py", "strategies/_expressions.py"):
                         self.assertIn(f"ashare_quant/{module}", archive.namelist())
                     for name in ("low_volatility", "multi_factor", "volume_momentum", "amplitude", "ma_deviation",
                                  "volume_ratio", "rsv", "rank", "corr", "sump", "beta", "kmid"):
                         for ext in ("json", "py"):
                             self.assertIn(f"ashare_quant/strategies/{name}.{ext}", archive.namelist())
-                    for asset in ("index.html", "app.js", "benchmark.js", "batch.js", "market.js", "quality.js", "attribution.js", "factor.js", "signals.js", "paper.js", "style.css"):
+                    for asset in ("index.html", "app.js", "benchmark.js", "batch.js", "market.js", "quality.js", "attribution.js", "factor.js", "factor-ai.js", "screening.js", "signals.js", "paper.js", "style.css"):
                         self.assertIn(f"ashare_quant/web/static/{asset}", archive.namelist())
         self.assertEqual(set(packages), {"pyqlib", "quant-seed"})
         version = packages["pyqlib"]["Version"]

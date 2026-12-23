@@ -74,7 +74,15 @@ function screeningSources(history){
   return sources;
 }
 
-function formPage(history,previous){
+function ideaNote(idea){
+  if(!idea)return '';
+  return `<div class="aiNote">
+    <p><b>${idea.demo?'本地演示':esc(idea.model)} · ${idea.generated?'设计新因子':'从目录挑选'}</b>　${esc(idea.goal)}</p>
+    <p>${esc(idea.reason)}</p><p>可能失效的情况　${esc(idea.failure)}</p>
+  </div>`;
+}
+
+function formPage(history,previous,ideas=[]){
   const sources=screeningSources(history);
   if(!sources.length){
     page.innerHTML=back+'<section class="empty">请先完成一条单策略回测，用它提供持股数、资金和交易设置。<p><a href="#new">＋ 新建回测</a></p></section>';
@@ -84,7 +92,8 @@ function formPage(history,previous){
   const periods=plan?.windows??[{start:sources[0].options.actual_start,end:sources[0].options.actual_end}];
   const missing=plan&&!sources.some(s=>s.value===plan.source);
   const models=opts.models;
-  const preselected=plan?.items??[];
+  const preselected=plan?.items??ideas;
+  const proposed=new Map(preselected.filter(t=>t.idea).map(t=>[t.key,t.idea]));
   page.innerHTML=`${back}<h1>新建自动筛选</h1>
     <form id="form" novalidate>
       <section class="runSettings"><h2>研究设置</h2>
@@ -94,6 +103,7 @@ function formPage(history,previous){
         <div id="sourceInfo"></div>
       </section>
       <section><h2>候选因子</h2><p>选择 1 至 ${CORR_MAX_SIGNALS} 个内置或自定义因子。默认使用各自的参数，可展开调整。</p>
+        ${ideas.length?`<p class="hint">已从 <a href="#factor/ai">AI 选因子</a> 带入${ideas[0].idea.demo?'本地演示':''}候选。展开可查看理由。${ideas.some(t=>!models[t.key])?'已跳过删除的因子。':''}</p>`:''}
         ${plan?'<p class="hint">复用时使用当前因子公式，已删除的因子将跳过。请核对参数和验证区间。</p>':''}
         ${factorPicker(Object.entries(models))}
         <div id="screenParams"></div>
@@ -142,6 +152,7 @@ function formPage(history,previous){
       const node=document.createElement('details'), model=models[key];
       node.className='list';
       node.innerHTML=`<summary>${esc(model.title||key)}</summary><p>${esc(model.formula||model.description)}</p>
+        ${ideaNote(proposed.get(key))}
         <div class="fields">${params(key,preselected.find(t=>t.key===key)?.params??{},model)}</div>`;
       settings.set(key,node);
       $('screenParams').append(node);
@@ -164,7 +175,7 @@ function formPage(history,previous){
     const rules=Object.fromEntries(fields.map(([key])=>[key,Number(form.elements[key].value)/scale(key)]));
     rules.holdout=$('holdout').checked;
     rules.neighbors=$('neighbors').checked;
-    const items=[...settings].map(([key,node])=>({key,params:readParams(node,models[key])}));
+    const items=[...settings].map(([key,node])=>({key,params:readParams(node,models[key]),idea:proposed.get(key)}));
     const payload={name:$('screenName').value.trim(),source:source().value,periods:readPeriods(),items,rules,snapshot:opts.snapshot};
     form.dataset.submitting='1';
     submit.disabled=true;
@@ -191,6 +202,7 @@ function candidate(item,plan){
       <small>${item.score!=null?'平均 Rank IC '+factorFmt(item.score)+' · ':''}${item.wins!=null?`${item.returns.length} 段中跑赢 ${item.wins} 段 · `:''}${esc(item.reason||'')}</small>
     </summary>
     <p>${esc(item.formula)}${paramsText?'　'+paramsText:''}</p>
+    ${ideaNote(item.idea)}
     ${item.tests?.length?table(['单因子检验','有效日','样本覆盖率','Rank IC','Rank IC 胜率'],item.tests.map((t,i)=>
       [periodLabel(windows[i],i),t.days,shareText(t.coverage),factorFmt(t.rank_ic),shareText(t.win_rate)])):''}
     ${(item.correlations??[]).map(c=>`<p>与${esc(c.peer)}的各段排名相关性　${c.values.map(v=>factorFmt(v)).join(' · ')}</p>`).join('')}
@@ -236,6 +248,17 @@ function detail(task){
 
 export async function screenPage(current,id,reuse){
   if(id==='new'){
+    if(reuse==='ai'&&opts.factor_ai){
+      const {selectedIdeas}=await import('./factor-ai.js');
+      const ideas=selectedIdeas();
+      if(!ideas.length){
+        if(current===version)page.innerHTML=back+'<section class="empty">请回到 <a href="#factor/ai">AI 选因子</a> 重新勾选候选。</section>';
+        return;
+      }
+      const history=await api('runs');
+      if(current===version)formPage(history,null,ideas);
+      return;
+    }
     const [history,previous]=await Promise.all([api('runs'),reuse?api(endpoint+'/'+encodeURIComponent(reuse)):null]);
     if(current===version)formPage(history,previous);
   }else{

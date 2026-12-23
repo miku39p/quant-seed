@@ -42,6 +42,17 @@ def _rules(raw, count):
     return rules
 
 
+def _idea(value):
+    """Keep the original suggestion as a note, separate from executable parameters."""
+    limits = {"model": 100, "goal": 500, "reason": 140, "failure": 140}
+    if (not isinstance(value, dict) or set(value) != set(limits) | {"demo", "generated"}
+            or any(type(value[k]) is not bool for k in ("demo", "generated"))
+            or any(not isinstance(value[k], str) or not 1 <= len(value[k].strip()) <= n
+                   for k, n in limits.items())):
+        raise ValueError("因子建议说明无效")
+    return {k: v.strip() if k in limits else v for k, v in value.items()}
+
+
 def _signal(item, count):
     return dict(name=item["key"], params=item["params"], count=count, weight=1)
 
@@ -88,7 +99,7 @@ def prepare(body, data):
     benchmark_windows(data, template["benchmark"], windows)
     records_by_key, candidates, cases = {}, [], {}
     for item in items:
-        if not isinstance(item, dict) or item.keys() - {"key", "params"} or not isinstance(item.get("key"), str):
+        if not isinstance(item, dict) or item.keys() - {"key", "params", "idea"} or not isinstance(item.get("key"), str):
             raise ValueError("因子设置无效")
         code = item["key"]
         if any(c["key"] == code for c in candidates):
@@ -101,6 +112,8 @@ def prepare(body, data):
         params = resolve_parameters(display["parameters"], item.get("params"))
         candidate = dict(key=code, title=display["title"], formula=display.get("formula", ""), params=params,
                          labels={k: v.get("title", k) for k, v in display["parameters"].items()})
+        if "idea" in item:
+            candidate["idea"] = _idea(item["idea"])
         candidates.append(candidate)
         cases[f"c{len(candidates)}"] = dict(spec, strategies=[_signal(candidate, count)])
     with pinned_factors(records_by_key):

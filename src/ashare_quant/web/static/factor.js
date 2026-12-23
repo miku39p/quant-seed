@@ -1014,7 +1014,7 @@ function bindFactorLabEditor(cat) {
 }
 
 async function renderFactorManagePage(current, tabParam) {
-  if (['single', 'corr', 'library', 'lab', 'screen'].includes(tabParam)) factorFilter.tab = tabParam;
+  if (['single', 'corr', 'library', 'lab', 'screen'].includes(tabParam) || (opts.factor_ai && tabParam === 'ai')) factorFilter.tab = tabParam;
   const [recordsInit, cat, labCat] = await Promise.all([
     factorApi('factor/archive'),
     api('factor/catalog'),
@@ -1045,6 +1045,7 @@ async function renderFactorManagePage(current, tabParam) {
           <button type="button" role="tab" data-tab="single">单因子检验 <span class="risk-count" id="singleCount">0</span></button>
           <button type="button" role="tab" data-tab="corr">多因子相关性 <span class="risk-count" id="corrCountTab">0</span></button>
           <button type="button" role="tab" data-tab="lab">因子实验 <span class="risk-count" id="labCount">0</span></button>
+          ${opts.factor_ai ? '<button type="button" role="tab" data-tab="ai">AI 选因子</button>' : ''}
           ${opts.screening ? '<button type="button" role="tab" data-tab="screen">自动筛选</button>' : ''}
           <button type="button" role="tab" data-tab="library">策略库说明</button>
         </div>
@@ -1121,13 +1122,19 @@ async function renderFactorManagePage(current, tabParam) {
     const isLibrary = factorFilter.tab === 'library';
     const isLab = factorFilter.tab === 'lab';
     const isScreen = factorFilter.tab === 'screen';
-    filterTools.hidden = isLibrary || isScreen;
+    const isAI = factorFilter.tab === 'ai';
+    filterTools.hidden = isLibrary || isScreen || isAI;
     search.placeholder = isLab ? '搜索名称、公式或编号' : '搜索名称、备注、因子、股票池或日期';
     listWrap.hidden = isLibrary || isLab;
     libraryBox.hidden = !isLibrary;
     labBox.hidden = !isLab;
-    newBtn.hidden = isLibrary;
-    if (isScreen) {
+    newBtn.hidden = isLibrary || isAI;
+    if (isAI) {
+      listWrap.innerHTML = '<p>正在加载 AI 选因子…</p>';
+      import('/static/factor-ai.js').then(module => {
+        if (current === version && factorFilter.tab === 'ai') module.renderAI(listWrap, opts.factor_ai);
+      }).catch(err => { if (current === version) notice(err.message); });
+    } else if (isScreen) {
       newBtn.textContent = '＋ 新建筛选';
       newBtn.href = '#factor/screen/new';
       listWrap.innerHTML = '<p>正在加载筛选任务…</p>';
@@ -1143,7 +1150,7 @@ async function renderFactorManagePage(current, tabParam) {
       newBtn.href = '#factor/new/' + (factorFilter.tab === 'corr' ? 'corr' : 'single');
     }
 
-    if (!isLibrary && !isLab && !isScreen) {
+    if (!isLibrary && !isLab && !isScreen && !isAI) {
       const shown = factorFilter.tab === 'corr' ? corrList : singleList;
       if (shown.length) {
         listWrap.innerHTML = `<div class="deck">${shown.map(factorRecordCard).join('')}</div>`;
