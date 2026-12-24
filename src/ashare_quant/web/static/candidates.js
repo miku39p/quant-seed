@@ -1,0 +1,377 @@
+// Persistent research candidate management: review, trace screening runs, deduplicate and manually admit.
+const picked = new Set();
+let pickedItems = [];
+let currentFilter = {status: 'all', query: ''};
+
+const LIFECYCLE_LABELS = {
+  pending: '待筛选',
+  running: '筛选中',
+  passed: '已通过',
+  rejected: '未通过',
+  failed: '计算失败',
+  admitted: '已入库',
+};
+const SOURCE_LABELS = {ai: 'AI 生成', demo: '本地演示', rule: '本地规则'};
+const STATUS_FILTERS = {
+  all: '全部状态',
+  pending: '待筛选',
+  running: '筛选中',
+  passed: '已通过',
+  rejected: '未通过',
+  failed: '计算失败',
+  admitted: '已入库',
+};
+
+const periodLabel = (p, i) => `第 ${i + 1} 段 · ${esc(p.actual_start)} 至 ${esc(p.actual_end)}`;
+
+export function selectedCandidates() {
+  return pickedItems.map(c => ({key: c.factor_key || c.key, idea: c.idea}));
+}
+
+function lifecyclePill(state) {
+  const cls = state === 'passed' || state === 'admitted' ? 'success' : state === 'failed' ? 'failed' : state === 'running' ? 'running' : '';
+  return `<span class="pill ${cls}">${esc(LIFECYCLE_LABELS[state] || state)}</span>`;
+}
+
+function renderRunTrace(r) {
+  const windows = r.windows || [];
+  const statusText = {passed: '通过', rejected: '淘汰', failed: '计算失败', interrupted: '已中断'}[r.status] || r.stage || r.status;
+  const paramsText = Object.entries(r.params || {}).map(([k, v]) => esc((r.labels || {})[k] || k) + ' ' + esc(v)).join(' · ');
+  const dup = r.duplicate;
+  return `<article class="list candidateRun">
+    <div class="row">
+      <a href="#factor/screen/${esc(r.job)}"><b>${esc(r.label)}</b></a>
+      <span class="pill ${r.status === 'passed' ? 'success' : r.status === 'failed' ? 'failed' : ''}">${esc(statusText)}</span>
+    </div>
+    <p><small>${fmt(r.created * 1000)} · ${esc(opts.universes[r.universe] || r.universe || '')} · ${esc(r.snapshot || '')} · ${r.holdout ? '含样本外验证' : '仅样本内'}${r.source_name ? ' · ' + esc(r.source_name) : ''}</small></p>
+    ${paramsText ? `<p>${paramsText}</p>` : ''}
+    ${dup ? `<p class="dupHint">${dup.kind === 'exact' ? '重复实验' : '重叠区间复测'}（此前 ${dup.count} 次）：<a href="#factor/screen/${esc(dup.job)}">${esc(dup.label)}</a></p>` : ''}
+    ${r.reason ? `<p>${esc(r.reason)}</p>` : ''}
+    ${r.tests?.length ? table(['单因子检验', '有效日', '样本覆盖率', 'Rank IC', 'Rank IC 胜率'], r.tests.map((t, i) =>
+      [periodLabel(windows[i] || {}, i), t.days, shareText(t.coverage), factorFmt(t.rank_ic), shareText(t.win_rate)])) : ''}
+    ${(r.correlations ?? []).map(c => `<p>与${esc(c.peer)}的各段排名相关性　${c.values.map(v => factorFmt(v)).join(' · ')}</p>`).join('')}
+    ${r.returns ? table(['样本内回测', '净收益', '基准收益', '最大回撤'], r.returns.map((m, i) =>
+      [periodLabel(windows[i] || {}, i), colored(m.net_return), colored(m.benchmark_return), pct(m.max_drawdown)])) : ''}
+    ${r.stress_loss != null ? `<p>压力测试最大降幅 ${money(r.stress_loss * 100)} 个百分点</p>` : ''}
+    ${r.neighbors ? `<p>相邻组合平均净收益　${r.neighbors.map(v => pct(v)).join(' · ')}</p>` : ''}
+    ${r.validation ? `<p><b>样本外验证</b>　净收益 ${colored(r.validation.net_return)} · 基准 ${colored(r.validation.benchmark_return)} · 回撤 ${pct(r.validation.max_drawdown)}</p>
+      ${r.unknown_source ? '<p class="hint">原方案已清理，无法核对验证日期。</p>' : ''}
+      ${r.prior ? `<p class="hint">已有 ${r.prior} 次实验涉及验证段，样本可能不独立。</p>` : ''}` : ''}
+    ${r.removed ? '<p><small>稳健性报告已清理，保留筛选时的指标。</small></p>' : r.run ? `<p><a href="#batch/${esc(r.run)}">查看稳健性报告 →</a></p>` : ''}
+  </article>`;
+}
+
+function candidateCard(c, focusId) {
+  const checked = picked.has(c.key);
+  const full = picked.size >= CORR_MAX_SIGNALS && !checked;
+  const open = Number(focusId) === c.id;
+  const admitted = c.lifecycle === 'admitted';
+  return `<article class="card candidateCard" data-candidate-card="${c.id}">
+    <div class="row">
+      <label class="check candidateTitle">
+        <input type="checkbox" data-candidate-pick="${esc(c.key)}" ${checked ? 'checked' : ''} ${full ? 'disabled' : ''}>
+        <b>${esc(c.title)}</b>
+      </label>
+      <div class="tools">${lifecyclePill(c.lifecycle)}<span class="pill">${esc(SOURCE_LABELS[c.source] || c.source)}</span></div>
+    </div>
+    <p><small>${esc(c.model || SOURCE_LABELS[c.source] || '')} · 原始值${c.direction === 'high' ? '越高' : '越低'}，评分越高 · 预热 ${c.warmup} 日</small></p>
+    <p><b>研究方向</b>　${esc(c.goal)}</p>
+    <p>${esc(c.reason)}</p>
+    <p><b>可能失效的情况</b>　${esc(c.failure)}</p>
+    ${c.note ? `<p class="aiNote">${esc(c.note)}</p>` : ''}
+    <details><summary>评分公式</summary><p><code>${esc(c.formula)}</code></p></details>
+    <p class="candidateMeta">
+      已筛选 ${c.screen_count} 次${c.repeat_count ? ` · 重复实验 ${c.repeat_count} 次` : ''}${admitted ? ` · 已入库 <code>${esc(c.factor_key)}</code>` : ''}
+      ${c.latest_screen ? ` · 最近：<a href="#factor/screen/${esc(c.latest_screen.job)}">${esc(c.latest_screen.label)}</a>` : ''}
+    </p>
+    <details class="candidateTrace" data-trace="${c.id}" ${open ? 'open' : ''}>
+      <summary>追溯各步结果（${c.screen_count} 次）</summary>
+      <div class="traceBody" data-trace-body="${c.id}"><p><small>展开后加载筛选记录…</small></p></div>
+    </details>
+    <div class="tools list">
+      ${admitted
+        ? `<a class="btn subtle" href="#factor/lab/${c.factor_id}">查看因子实验 →</a>`
+        : `<button type="button" class="primary" data-admit="${c.id}">确认入库</button>`}
+      <button type="button" class="subtle" data-screen-one="${esc(c.key)}">带入筛选</button>
+      <button type="button" class="subtle" data-edit-candidate="${c.id}">改名 / 备注</button>
+      <button type="button" class="danger subtle" data-delete-candidate="${c.id}" ${c.lifecycle === 'running' ? 'disabled' : ''}>删除</button>
+    </div>
+  </article>`;
+}
+
+export async function renderCandidates(current, container, focusId = null) {
+  let items;
+  try {
+    items = await api('factor/candidates');
+  } catch (err) {
+    if (current === version) container.innerHTML = `<section class="error" role="alert">${esc(err.message)}</section>`;
+    return;
+  }
+  if (current !== version || !container.isConnected) return;
+  if ($('candidateCount')) $('candidateCount').textContent = String(items.length);
+
+  const byKey = new Map(items.map(c => [c.key, c]));
+  for (const key of [...picked]) if (!byKey.has(key)) picked.delete(key);
+  const syncPicked = () => {
+    pickedItems = [...picked].map(k => byKey.get(k)).filter(Boolean);
+  };
+  syncPicked();
+
+  container.innerHTML = `<section class="candidateControls">
+    <div class="row">
+      <div class="tools">
+        <select id="candidateStatus" aria-label="按候选状态筛选">${choices(STATUS_FILTERS, currentFilter.status)}</select>
+        <input class="search" type="search" id="candidateSearch" placeholder="搜索名称、公式、研究方向、模型或备注" value="${esc(currentFilter.query)}" aria-label="搜索候选因子">
+      </div>
+      <div class="tools candidateBar" id="candidateBar" hidden>
+        <span id="candidatePicked"></span>
+        <button type="button" class="subtle" id="candidateClear">清空</button>
+        <button type="button" class="primary" id="candidateScreen">带入自动筛选</button>
+      </div>
+    </div>
+  </section>
+  <div id="candidateList"></div>`;
+
+  const statusSel = $('candidateStatus'), searchInput = $('candidateSearch'), listEl = $('candidateList');
+  const bar = $('candidateBar'), pickedText = $('candidatePicked'), screenBtn = $('candidateScreen');
+
+  function updateBar() {
+    syncPicked();
+    const n = picked.size;
+    bar.hidden = !n;
+    pickedText.textContent = `已选 ${n} / ${CORR_MAX_SIGNALS} 个`;
+    screenBtn.textContent = n ? `带入自动筛选（${n}）` : '带入自动筛选';
+    const full = n >= CORR_MAX_SIGNALS;
+    listEl.querySelectorAll('[data-candidate-pick]').forEach(box => {
+      box.disabled = full && !box.checked;
+    });
+  }
+
+  async function loadTrace(id) {
+    const body = listEl.querySelector(`[data-trace-body="${id}"]`);
+    if (!body || body.dataset.loaded === '1' || body.dataset.loading === '1') return;
+    body.dataset.loading = '1';
+    body.innerHTML = '<p><small>正在加载筛选记录…</small></p>';
+    try {
+      const detail = await api('factor/candidates/' + id);
+      if (!body.isConnected) return;
+      body.dataset.loaded = '1';
+      body.innerHTML = detail.runs.length
+        ? detail.runs.map(renderRunTrace).join('')
+        : '<p><small>尚未提交自动筛选。可点击「带入筛选」进行验证。</small></p>';
+    } catch (err) {
+      if (body.isConnected) body.innerHTML = `<p class="error" role="alert">${esc(err.message)}</p>`;
+    } finally {
+      if (body.isConnected) delete body.dataset.loading;
+    }
+  }
+
+  function draw() {
+    currentFilter.status = statusSel.value;
+    currentFilter.query = searchInput.value;
+    const words = currentFilter.query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const filtered = items.filter(c => {
+      if (currentFilter.status !== 'all' && c.lifecycle !== currentFilter.status) return false;
+      if (!words.length) return true;
+      const hay = [c.title, c.key, c.formula, c.expression, c.description, c.goal, c.reason, c.failure, c.note, c.model, c.source, c.factor_key || ''].join(' ').toLowerCase();
+      return words.every(w => hay.includes(w));
+    });
+    listEl.innerHTML = filtered.length
+      ? `<div class="deck">${filtered.map(c => candidateCard(c, focusId)).join('')}</div>`
+      : managementEmpty(
+        items.length ? '没有匹配的候选因子。' : '还没有候选因子。到「AI 选因子」生成新公式并加入候选管理。',
+        items.length ? '' : `<a class="btn primary" href="#factor/ai">前往 AI 选因子</a>`,
+      );
+    updateBar();
+    listEl.querySelectorAll('details[data-trace]').forEach(el => {
+      el.addEventListener('toggle', () => {
+        if (el.open) loadTrace(Number(el.dataset.trace));
+      });
+      if (el.open) {
+        loadTrace(Number(el.dataset.trace));
+        if (Number(focusId) === Number(el.dataset.trace)) el.closest('[data-candidate-card]')?.scrollIntoView({block: 'start'});
+      }
+    });
+  }
+
+  statusSel.onchange = draw;
+  searchInput.oninput = draw;
+  $('candidateClear').onclick = () => {
+    picked.clear();
+    listEl.querySelectorAll('[data-candidate-pick]').forEach(b => { b.checked = false; });
+    updateBar();
+  };
+  screenBtn.onclick = () => {
+    syncPicked();
+    if (pickedItems.length) location.hash = 'factor/screen/new/candidates';
+  };
+  listEl.onchange = e => {
+    const key = e.target.dataset.candidatePick;
+    if (!key) return;
+    if (e.target.checked && picked.size >= CORR_MAX_SIGNALS) {
+      e.target.checked = false;
+      notice(`每次最多带入 ${CORR_MAX_SIGNALS} 个候选`);
+      return;
+    }
+    notice();
+    if (e.target.checked) picked.add(key); else picked.delete(key);
+    updateBar();
+  };
+  listEl.onclick = e => {
+    const admitBtn = e.target.closest('[data-admit]');
+    if (admitBtn) {
+      const cand = items.find(c => c.id === Number(admitBtn.dataset.admit));
+      if (cand) openAdmitDialog(cand, () => renderCandidates(current, container, cand.id));
+      return;
+    }
+    const oneBtn = e.target.closest('[data-screen-one]');
+    if (oneBtn) {
+      picked.clear();
+      picked.add(oneBtn.dataset.screenOne);
+      syncPicked();
+      location.hash = 'factor/screen/new/candidates';
+      return;
+    }
+    const editBtn = e.target.closest('[data-edit-candidate]');
+    if (editBtn) {
+      const cand = items.find(c => c.id === Number(editBtn.dataset.editCandidate));
+      if (cand) openEditDialog(cand, () => renderCandidates(current, container, cand.id));
+      return;
+    }
+    const delBtn = e.target.closest('[data-delete-candidate]');
+    if (delBtn && !delBtn.disabled) {
+      const cand = items.find(c => c.id === Number(delBtn.dataset.deleteCandidate));
+      if (cand) openDeleteDialog(cand, () => renderCandidates(current, container));
+    }
+  };
+  draw();
+}
+
+function openEditDialog(cand, onDone) {
+  const dialog = document.createElement('dialog');
+  dialog.className = 'candidateDialog';
+  dialog.setAttribute('aria-labelledby', 'candEditTitle');
+  dialog.innerHTML = `<form>
+    <h2 id="candEditTitle">编辑候选信息</h2>
+    <label>因子名称<input id="candEditName" maxlength="64" required value="${esc(cand.title)}"></label>
+    <label>备注<textarea id="candEditNote" maxlength="1000" rows="4" placeholder="记录人工复核结论或后续调整建议">${esc(cand.note || '')}</textarea></label>
+    <p id="candEditError" class="error" role="alert"></p>
+    <div class="row list"><button type="button" id="candEditCancel">取消</button>
+      <button type="submit" class="primary" id="candEditSave">保存</button></div>
+  </form>`;
+  document.body.append(dialog);
+  dialog.onclose = () => dialog.remove();
+  $('candEditCancel').onclick = () => dialog.close();
+  dialog.querySelector('form').onsubmit = async e => {
+    e.preventDefault();
+    const saveBtn = $('candEditSave');
+    saveBtn.disabled = true;
+    $('candEditError').textContent = '';
+    try {
+      const updated = await factorApi('factor/candidates/' + cand.id, 'PATCH', {
+        title: $('candEditName').value.trim(),
+        note: $('candEditNote').value.trim(),
+      });
+      dialog.close();
+      onDone?.(updated);
+    } catch (err) {
+      $('candEditError').textContent = err.message;
+      saveBtn.disabled = false;
+    }
+  };
+  dialog.showModal();
+}
+
+function openDeleteDialog(cand, onDone) {
+  const dialog = document.createElement('dialog');
+  dialog.className = 'candidateDialog';
+  dialog.setAttribute('aria-labelledby', 'candDelTitle');
+  dialog.innerHTML = `<h2 id="candDelTitle">删除候选因子？</h2>
+    <p><b>${esc(cand.title)}</b></p>
+    <p>${cand.lifecycle === 'admitted' ? '仅删除候选记录，不会删除已入库的正式自定义因子。' : '将删除这条候选及其备注，已运行的筛选任务记录保留在队列数据库中。'}</p>
+    <p id="candDelError" class="error" role="alert"></p>
+    <div class="row list"><button type="button" id="candDelCancel" autofocus>取消</button>
+      <button type="button" class="confirmDelete" id="candDelConfirm">确认删除</button></div>`;
+  document.body.append(dialog);
+  dialog.onclose = () => dialog.remove();
+  $('candDelCancel').onclick = () => dialog.close();
+  $('candDelConfirm').onclick = async () => {
+    const btn = $('candDelConfirm');
+    btn.disabled = true;
+    $('candDelError').textContent = '';
+    try {
+      await factorApi('factor/candidates/' + cand.id, 'DELETE');
+      picked.delete(cand.key);
+      dialog.close();
+      onDone?.();
+    } catch (err) {
+      $('candDelError').textContent = err.message;
+      btn.disabled = false;
+    }
+  };
+  dialog.showModal();
+}
+
+export async function openAdmitDialog(candOrState, onAdmitted) {
+  const dialog = document.createElement('dialog');
+  dialog.id = 'admitDialog';
+  dialog.setAttribute('aria-labelledby', 'admitTitle');
+  dialog.innerHTML = '<h2 id="admitTitle">确认入库到因子实验</h2><p>正在读取候选详情…</p>';
+  document.body.append(dialog);
+  dialog.onclose = () => dialog.remove();
+  dialog.showModal();
+  let cand = candOrState;
+  if (!cand.spec || cand.description === undefined) {
+    try {
+      cand = await api('factor/candidates/' + candOrState.id);
+    } catch (err) {
+      dialog.innerHTML = `<h2 id="admitTitle">确认入库到因子实验</h2>
+        <p class="error" role="alert">${esc(err.message)}</p>
+        <div class="row list"><button type="button" id="admitCancel">关闭</button></div>`;
+      $('admitCancel').onclick = () => dialog.close();
+      return;
+    }
+  }
+  if (!dialog.open) return;
+  const passed = cand.lifecycle === 'passed';
+  dialog.innerHTML = `<form>
+    <h2 id="admitTitle">确认入库到因子实验</h2>
+    <p><small>当前状态：${esc(LIFECYCLE_LABELS[cand.lifecycle] || cand.lifecycle)} · 公式 <code>${esc(cand.formula)}</code></small></p>
+    ${passed ? '' : '<p class="hint">该候选尚未通过自动筛选。如需强行入库供人工研究，请先勾选下方确认项。</p>'}
+    <label>因子名称<input id="admitName" maxlength="64" required value="${esc(cand.title)}"></label>
+    <label>因子说明<textarea id="admitDesc" maxlength="300" rows="3">${esc(cand.description || '')}</textarea></label>
+    <label>入库备注<textarea id="admitNote" maxlength="1000" rows="3" placeholder="记录确认入库的原因与适用范围">${esc(cand.note || '')}</textarea></label>
+    ${passed ? '' : '<label class="check list"><input type="checkbox" id="admitForce">该候选尚未通过自动筛选，我确认仍人工入库</label>'}
+    <p id="admitError" class="error" role="alert"></p>
+    <div class="row list"><button type="button" id="admitCancel">取消</button>
+      <button type="submit" class="primary" id="admitSubmit" ${passed ? '' : 'disabled'}>确认入库</button></div>
+  </form>`;
+  $('admitCancel').onclick = () => dialog.close();
+  const forceBox = $('admitForce'), submitBtn = $('admitSubmit');
+  if (forceBox) forceBox.onchange = () => { submitBtn.disabled = !forceBox.checked; };
+  dialog.querySelector('form').onsubmit = async e => {
+    e.preventDefault();
+    if (!passed && !forceBox?.checked) return;
+    submitBtn.disabled = true;
+    $('admitError').textContent = '';
+    try {
+      const updated = await factorApi('factor/candidates/' + cand.id + '/admit', 'POST', {
+        title: $('admitName').value.trim(),
+        description: $('admitDesc').value.trim(),
+        note: $('admitNote').value.trim(),
+        force: !passed && Boolean(forceBox?.checked),
+      });
+      opts = await api('options');
+      if (labState.catalog) {
+        labState.catalog = await api('factor/lab');
+        if ($('labCount')) $('labCount').textContent = labState.catalog.factors.length;
+      }
+      dialog.close();
+      notice(`已确认入库为正式自定义因子：${updated.title}（${updated.factor_key}）`);
+      onAdmitted?.(updated);
+    } catch (err) {
+      $('admitError').textContent = err.message;
+      submitBtn.disabled = !passed && !forceBox?.checked;
+    }
+  };
+}

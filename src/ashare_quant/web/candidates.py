@@ -1,0 +1,549 @@
+"""Persistent research candidate store, traceability, duplicate lookup and manual admission."""
+
+import json
+import re
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+
+from ..research import lab
+from ..storage import insert_row, sqlite_database, update_row
+from . import jobs, results
+
+DATABASE = Path("state/factor-candidates.db")
+SCHEMA_VERSION = 1
+MAX_CANDIDATES = 500
+MAX_BATCH = 20
+SOURCES = ("ai", "demo", "rule")
+STATUSES = ("pending", "running", "passed", "rejected", "failed", "admitted")
+KEY_PATTERN = re.compile(r"^candidate_([1-9][0-9]*)$")
+
+SCHEMA = """
+    CREATE TABLE IF NOT EXISTS candidates (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        key TEXT UNIQUE NOT NULL,
+        title TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        direction TEXT NOT NULL CHECK(direction IN ('high', 'low')),
+        expression TEXT NOT NULL,
+        formula TEXT NOT NULL,
+        warmup INTEGER NOT NULL,
+        spec TEXT NOT NULL,
+        source TEXT NOT NULL CHECK(source IN ('ai', 'demo', 'rule')),
+        model TEXT NOT NULL DEFAULT '',
+        goal TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        failure TEXT NOT NULL,
+        note TEXT NOT NULL DEFAULT '',
+        factor_id INTEGER,
+        factor_key TEXT,
+        admitted_at TEXT,
+        created TEXT NOT NULL,
+        updated TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS candidates_expression ON candidates(expression);
+    CREATE INDEX IF NOT EXISTS candidates_factor_key ON candidates(factor_key);
+"""
+
+
+@contextmanager
+def database():
+    with sqlite_database(DATABASE) as db:
+        if db.execute("PRAGMA user_version").fetchone()[0] < SCHEMA_VERSION:
+            db.executescript(SCHEMA)
+            db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+        yield db
+
+
+def _json(value):
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, allow_nan=False, separators=(",", ":"))
+
+
+def _now():
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _text(value, label, lo, hi, *, multiline=False):
+    if not isinstance(value, str):
+        raise ValueError(f"{label}须为文本")
+    stripped = value.strip()
+    if not lo <= len(stripped) <= hi:
+        raise ValueError(f"{label}应为 {lo} 至 {hi} 个字符")
+    allowed = "\n\r\t" if multiline else ""
+    if any(not ch.isprintable() and ch not in allowed for ch in value):
+        raise ValueError(f"{label}不能包含控制字符")
+    return stripped
+
+
+def _clean_idea(raw):
+    allowed = {"model", "goal", "reason", "failure", "demo", "source", "generated"}
+    if not isinstance(raw, dict) or set(raw) - allowed:
+        raise ValueError("候选来源与假设信息无效")
+    if "demo" in raw and type(raw["demo"]) is not bool:
+        raise ValueError("候选来源标记无效")
+    if "generated" in raw and type(raw["generated"]) is not bool:
+        raise ValueError("候选生成标记无效")
+    demo = raw.get("demo")
+    source = raw.get("source")
+    if source is None:
+        source = "demo" if demo else "ai"
+    if source not in SOURCES:
+        raise ValueError("候选来源只能是 ai、demo 或 rule")
+    if demo is not None and (source == "demo") != demo:
+        raise ValueError("候选来源标记与 demo 不一致")
+    model = raw.get("model", "")
+    model_min = 0 if source == "rule" else 1
+    model = _text(model, "模型名称", model_min, 100)
+    goal = _text(raw.get("goal"), "研究方向", 1, 500, multiline=True)
+    reason = _text(raw.get("reason"), "入选理由", 1, 140, multiline=True)
+    failure = _text(raw.get("failure"), "失效条件", 1, 140, multiline=True)
+    return dict(source=source, model=model, goal=goal, reason=reason, failure=failure)
+
+
+def _clean_spec(raw):
+    spec = lab._clean_spec(raw, require_text=True)
+    compiled = lab.compile_factor(spec)
+    if "$" not in compiled["expression"] or compiled["warmup"] > 2500:
+        raise ValueError("候选公式必须引用行情字段且预热窗口不超过 2500 日")
+    stored = {
+        "title": spec["title"],
+        "description": spec["description"],
+        "direction": spec["direction"],
+        "tree": spec["tree"],
+        "parameters": spec["parameters"],
+    }
+    return stored, compiled
+
+
+def _idea_dict(row):
+    return {
+        "model": row["model"] or ("local-rule" if row["source"] == "rule" else row["source"]),
+        "demo": row["source"] == "demo",
+        "goal": row["goal"],
+        "reason": row["reason"],
+        "failure": row["failure"],
+        "generated": True,
+        "source": row["source"],
+    }
+
+
+def _live_factors():
+    return {f["key"]: f for f in lab.list_factors()}
+
+
+def _screen_rows():
+    if not (jobs.STATE / "jobs.db").is_file():
+        return []
+    with jobs.database() as db:
+        has_screens = db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='screens'"
+        ).fetchone()
+        if not has_screens:
+            return []
+        rows = db.execute("""
+            SELECT id, created, label, status, stage, progress, error, seconds,
+                   json_extract(payload, '$.screen') AS plan, result
+            FROM jobs JOIN screens ON job = id
+            ORDER BY jobs.rowid DESC
+        """).fetchall()
+    parsed = []
+    for row in rows:
+        try:
+            plan = json.loads(row["plan"])
+            items = json.loads(row["result"] or "[]")
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(plan, dict):
+            continue
+        plan_items = plan.get("items") or []
+        by_key = {p.get("key"): p for p in plan_items if isinstance(p, dict)}
+        if not items:
+            items = [dict(p, status="pending", stage="等待检验") for p in plan_items if isinstance(p, dict)]
+        else:
+            merged = []
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                base = by_key.get(item.get("key"), {})
+                entry = dict(item)
+                for field in ("candidate_id", "expression", "fingerprint", "signal_key", "duplicate", "labels", "formula", "params"):
+                    if field not in entry and field in base:
+                        entry[field] = base[field]
+                if row["status"] in ("failed", "cancelled") and entry.get("status") in ("running", "pending", "waiting"):
+                    entry["status"] = "interrupted"
+                    entry["reason"] = "任务已取消" if row["status"] == "cancelled" else "任务中断"
+                merged.append(entry)
+            items = merged
+        parsed.append(dict(
+            job=row["id"], created=row["created"], label=row["label"], job_status=row["status"],
+            stage=row["stage"], progress=row["progress"], error=row["error"], seconds=row["seconds"],
+            plan=plan, items=items,
+        ))
+    return parsed
+
+
+def _run_entry(screen, item):
+    plan = screen["plan"]
+    run_id = item.get("run")
+    removed = bool(run_id and not (results.RUNS / run_id / "manifest.json").is_file())
+    entry = dict(
+        job=screen["job"],
+        label=screen["label"],
+        created=screen["created"],
+        job_status=screen["job_status"],
+        snapshot=plan.get("snapshot"),
+        universe=plan.get("case", {}).get("portfolio", {}).get("universe"),
+        source_name=plan.get("source_name"),
+        holdout=bool(plan.get("rules", {}).get("holdout")),
+        windows=plan.get("windows", []),
+        rules=plan.get("rules", {}),
+        params=item.get("params", {}),
+        labels=item.get("labels", {}),
+        status=item.get("status", "pending"),
+        stage=item.get("stage", ""),
+        reason=item.get("reason", ""),
+        score=item.get("score"),
+        tests=item.get("tests"),
+        correlations=item.get("correlations"),
+        returns=item.get("returns"),
+        wins=item.get("wins"),
+        worst_drawdown=item.get("worst_drawdown"),
+        stress_loss=item.get("stress_loss"),
+        neighbors=item.get("neighbors"),
+        validation=item.get("validation"),
+        prior=item.get("prior"),
+        unknown_source=item.get("unknown_source"),
+        run=run_id,
+        removed=removed,
+        duplicate=item.get("duplicate"),
+        fingerprint=item.get("fingerprint"),
+    )
+    return entry
+
+
+def _fingerprint_for(entry):
+    if entry.get("fingerprint"):
+        return entry["fingerprint"]
+    windows = [(w.get("actual_start"), w.get("actual_end")) for w in entry.get("windows") or []]
+    return _json([entry.get("snapshot"), entry.get("universe"), entry.get("params"), windows, entry.get("rules")])
+
+
+def _match_runs(row, screens):
+    cid = row["id"]
+    ckey = row["key"]
+    fkey = row["factor_key"]
+    expr = row["expression"]
+    matched = []
+    for screen in screens:
+        for item in screen["items"]:
+            if (item.get("candidate_id") == cid
+                    or item.get("key") == ckey
+                    or (fkey and item.get("key") == fkey)
+                    or (item.get("expression") and item.get("expression") == expr)):
+                matched.append(_run_entry(screen, item))
+                break
+    return matched
+
+
+def _hydrate(row, screens, live_factors, *, include_runs=False):
+    runs = _match_runs(row, screens)
+    fkey = row["factor_key"]
+    factor_exists = bool(fkey and fkey in live_factors)
+    active_job = any(r["job_status"] in ("queued", "running", "cancelling") for r in runs)
+    finished = [r for r in runs if r["job_status"] not in ("queued", "running", "cancelling")]
+    if factor_exists:
+        lifecycle = "admitted"
+    elif active_job:
+        lifecycle = "running"
+    elif any(r["status"] == "passed" for r in finished):
+        lifecycle = "passed"
+    elif finished and finished[0]["status"] == "rejected":
+        lifecycle = "rejected"
+    elif finished:
+        lifecycle = "failed"
+    else:
+        lifecycle = "pending"
+    distinct = {_fingerprint_for(r) for r in runs}
+    screen_count = len(runs)
+    latest = None
+    if runs:
+        head = runs[0]
+        latest = {k: head[k] for k in ("job", "label", "created", "job_status", "status", "stage", "reason", "score", "run", "removed")}
+    spec = json.loads(row["spec"])
+    data = {
+        "id": row["id"],
+        "key": row["key"],
+        "title": row["title"],
+        "description": row["description"],
+        "direction": row["direction"],
+        "expression": row["expression"],
+        "formula": row["formula"],
+        "warmup": row["warmup"],
+        "spec": spec,
+        "source": row["source"],
+        "model": row["model"],
+        "goal": row["goal"],
+        "reason": row["reason"],
+        "failure": row["failure"],
+        "idea": _idea_dict(row),
+        "note": row["note"],
+        "factor_id": row["factor_id"] if factor_exists else None,
+        "factor_key": fkey if factor_exists else None,
+        "factor_exists": factor_exists,
+        "admitted_at": row["admitted_at"] if factor_exists else None,
+        "lifecycle": lifecycle,
+        "screen_count": screen_count,
+        "repeat_count": max(0, screen_count - len(distinct)),
+        "latest_screen": latest,
+        "created": row["created"],
+        "updated": row["updated"],
+    }
+    if include_runs:
+        for r in runs:
+            r.pop("fingerprint", None)
+        data["runs"] = runs
+    return data
+
+
+def _fetch_row(db, candidate_id):
+    if type(candidate_id) is not int or candidate_id < 1:
+        raise ValueError("候选编号无效")
+    row = db.execute("SELECT * FROM candidates WHERE id=?", (candidate_id,)).fetchone()
+    if row is None:
+        raise FileNotFoundError("候选因子不存在或已删除")
+    return row
+
+
+def _create_one(item, live_by_expr, screens, live_factors):
+    if not isinstance(item, dict) or set(item) != {"spec", "idea"}:
+        raise ValueError("请提供候选公式和研究假设")
+    spec, compiled = _clean_spec(item["spec"])
+    idea = _clean_idea(item["idea"])
+    expression = compiled["expression"]
+    with database() as db:
+        existing = db.execute("SELECT * FROM candidates WHERE expression=? ORDER BY id LIMIT 1", (expression,)).fetchone()
+        if existing is not None:
+            return _hydrate(existing, screens, live_factors) | {"duplicate": True}
+        if expression in live_by_expr:
+            hit = live_by_expr[expression]
+            raise ValueError(f"公式已存在于因子实验：{hit['title']}（{hit['key']}）")
+        count = db.execute("SELECT COUNT(*) FROM candidates").fetchone()[0]
+        if count >= MAX_CANDIDATES:
+            raise ValueError(f"最多保存 {MAX_CANDIDATES} 个候选因子，请先清理")
+        now = _now()
+        cid = insert_row(db, "candidates", dict(
+            key="pending",
+            title=spec["title"],
+            description=spec["description"],
+            direction=spec["direction"],
+            expression=expression,
+            formula=compiled["formula"],
+            warmup=compiled["warmup"],
+            spec=_json(spec),
+            source=idea["source"],
+            model=idea["model"],
+            goal=idea["goal"],
+            reason=idea["reason"],
+            failure=idea["failure"],
+            note="",
+            created=now,
+            updated=now,
+        ))
+        update_row(db, "candidates", {"key": f"candidate_{cid}"}, "id=?", (cid,))
+        row = _fetch_row(db, cid)
+    return _hydrate(row, screens, live_factors) | {"duplicate": False}
+
+
+def create(body):
+    if not isinstance(body, dict):
+        raise ValueError("请求格式无效")
+    screens = _screen_rows()
+    live_factors = _live_factors()
+    live_by_expr = {f["expression"]: f for f in live_factors.values()}
+    if "items" in body:
+        if set(body) != {"items"}:
+            raise ValueError("批量保存仅支持 items 字段")
+        raw_items = body["items"]
+        if not isinstance(raw_items, list) or not 1 <= len(raw_items) <= MAX_BATCH:
+            raise ValueError(f"每次最多保存 1 至 {MAX_BATCH} 个候选因子")
+        return {"items": [_create_one(item, live_by_expr, screens, live_factors) for item in raw_items]}
+    return _create_one(body, live_by_expr, screens, live_factors)
+
+
+def _record_bridge(row):
+    spec = json.loads(row["spec"])
+    return {
+        "id": row["id"],
+        "candidate_id": row["id"],
+        "key": row["key"],
+        "title": row["title"],
+        "description": row["description"],
+        "direction": row["direction"],
+        "tree": spec["tree"],
+        "parameters": spec["parameters"],
+        "expression": row["expression"],
+        "formula": row["formula"],
+        "warmup": row["warmup"],
+        "idea": _idea_dict(row),
+    }
+
+
+def find_candidate_record(key):
+    """Return a CustomFactor-compatible dict for screening only; never in public catalog."""
+    if not isinstance(key, str) or not DATABASE.is_file():
+        return None
+    match = KEY_PATTERN.fullmatch(key)
+    if not match:
+        return None
+    with database() as db:
+        row = db.execute("SELECT * FROM candidates WHERE key=?", (key,)).fetchone()
+    return None if row is None else _record_bridge(row)
+
+
+def find_by_factor_key(key):
+    """Locate the originating candidate record when re-screening an admitted custom factor."""
+    if not isinstance(key, str) or not key or not DATABASE.is_file():
+        return None
+    with database() as db:
+        row = db.execute("SELECT * FROM candidates WHERE factor_key=? ORDER BY id DESC LIMIT 1", (key,)).fetchone()
+    return None if row is None else _record_bridge(row)
+
+
+def listing(status=None, query=""):
+    if status not in (None, "", "all", *STATUSES):
+        raise ValueError("筛选状态无效")
+    if not DATABASE.is_file():
+        return []
+    screens = _screen_rows()
+    live_factors = _live_factors()
+    with database() as db:
+        rows = db.execute("SELECT * FROM candidates ORDER BY id DESC").fetchall()
+    items = [_hydrate(row, screens, live_factors) for row in rows]
+    if status and status != "all":
+        items = [item for item in items if item["lifecycle"] == status]
+    words = str(query or "").lower().split()
+    if words:
+        def haystack(item):
+            return " ".join((
+                item["title"], item["key"], item["formula"], item["expression"], item["description"],
+                item["goal"], item["reason"], item["failure"], item["note"], item["model"], item["source"],
+                item["factor_key"] or "",
+            )).lower()
+        items = [item for item in items if all(word in haystack(item) for word in words)]
+    return items
+
+
+def by_expression():
+    """Read-only index for annotating existing candidates during AI generation."""
+    if not DATABASE.is_file():
+        return {}
+    return {item["expression"]: item for item in listing()}
+
+
+def states_for_ids(ids):
+    unique_ids = sorted({i for i in ids if type(i) is int and i > 0})
+    if not unique_ids or not DATABASE.is_file():
+        return {}
+    screens = _screen_rows()
+    live_factors = _live_factors()
+    marks = ", ".join("?" for _ in unique_ids)
+    with database() as db:
+        rows = db.execute(f"SELECT * FROM candidates WHERE id IN ({marks})", unique_ids).fetchall()
+    result = {}
+    for row in rows:
+        item = _hydrate(row, screens, live_factors)
+        admitted = item["lifecycle"] == "admitted"
+        result[item["id"]] = {
+            "id": item["id"],
+            "key": item["key"],
+            "lifecycle": item["lifecycle"],
+            "admitted": admitted,
+            "factor_id": item["factor_id"] if admitted else None,
+            "factor_key": item["factor_key"] if admitted else None,
+        }
+    return result
+
+
+def detail(candidate_id):
+    if not DATABASE.is_file():
+        if type(candidate_id) is not int or candidate_id < 1:
+            raise ValueError("候选编号无效")
+        raise FileNotFoundError("候选因子不存在或已删除")
+    screens = _screen_rows()
+    live_factors = _live_factors()
+    with database() as db:
+        row = _fetch_row(db, candidate_id)
+    return _hydrate(row, screens, live_factors, include_runs=True)
+
+
+def update(candidate_id, body):
+    if not isinstance(body, dict) or not body or set(body) - {"title", "note"}:
+        raise ValueError("只能修改名称和备注")
+    if not DATABASE.is_file():
+        raise FileNotFoundError("候选因子不存在或已删除")
+    changes = {}
+    if "title" in body:
+        changes["title"] = _text(body["title"], "因子名称", 1, 64)
+    if "note" in body:
+        changes["note"] = _text(body["note"], "备注", 0, 1000, multiline=True)
+    with database() as db:
+        row = _fetch_row(db, candidate_id)
+        if "title" in changes:
+            spec = json.loads(row["spec"])
+            spec["title"] = changes["title"]
+            changes["spec"] = _json(spec)
+        changes["updated"] = _now()
+        update_row(db, "candidates", changes, "id=?", (candidate_id,))
+    return detail(candidate_id)
+
+
+def delete(candidate_id):
+    if not DATABASE.is_file():
+        raise FileNotFoundError("候选因子不存在或已删除")
+    cand = detail(candidate_id)
+    if cand["lifecycle"] == "running":
+        raise jobs.Busy("该候选正在排队或筛选中，请等待任务结束后再删除")
+    with database() as db:
+        _fetch_row(db, candidate_id)
+        db.execute("DELETE FROM candidates WHERE id=?", (candidate_id,))
+    return {"ok": True}
+
+
+def admit(candidate_id, body):
+    if not isinstance(body, dict) or set(body) - {"title", "description", "note", "force"}:
+        raise ValueError("入库参数无效")
+    force = body.get("force", False)
+    if type(force) is not bool:
+        raise ValueError("force 必须为布尔值")
+    cand = detail(candidate_id)
+    if cand["lifecycle"] == "admitted":
+        raise jobs.Busy(f"该候选已入库为 {cand['factor_key']}")
+    live_factors = _live_factors()
+    for factor in live_factors.values():
+        if factor["expression"] == cand["expression"]:
+            raise ValueError(f"因子实验中已有相同公式：{factor['title']}（{factor['key']}）")
+    if cand["lifecycle"] != "passed" and not force:
+        raise ValueError("该候选尚未通过自动筛选，请先完成筛选或在确认框中勾选人工破格入库")
+    spec = dict(cand["spec"])
+    if "title" in body:
+        spec["title"] = _text(body["title"], "因子名称", 1, 64)
+    if "description" in body:
+        spec["description"] = _text(body["description"], "因子说明", 0, 300, multiline=True)
+    note = cand["note"]
+    if "note" in body:
+        note = _text(body["note"], "备注", 0, 1000, multiline=True)
+    saved = lab.create_factor(spec)
+    now = _now()
+    with database() as db:
+        _fetch_row(db, candidate_id)
+        update_row(db, "candidates", {
+            "title": spec["title"],
+            "description": spec["description"],
+            "spec": _json(spec),
+            "note": note,
+            "factor_id": saved["id"],
+            "factor_key": saved["key"],
+            "admitted_at": now,
+            "updated": now,
+        }, "id=?", (candidate_id,))
+    return detail(candidate_id)

@@ -2,22 +2,29 @@
 
 import json
 from datetime import datetime, timezone
+from hashlib import sha256
 from pathlib import Path
 from statistics import mean
 
+from .. import trials
 from ..batch import MAX_ACCOUNTS
 from ..config import DEFAULT_BENCHMARK, benchmark_code, parse_config
 from ..periods import PeriodError, resolve_periods
 from ..quality import benchmark_windows, calendar
 from ..research.factor import MAX_CORR_ITEMS, evaluate_correlation, evaluate_factor
-from ..research.lab import display_signal, find_factor, load_signal, pinned_factors
+from ..research.lab import compile_factor, display_signal, find_factor, load_signal, pinned_factors
 from ..research.labels import parse_horizons
 from ..research.params import resolve_parameters
-from . import jobs, results, signal_tracks
+from . import candidates as candidate_store, jobs, results, signal_tracks
 
 # Fractions are stored unscaled. The web form converts percentage inputs once.
 DEFAULTS = dict(horizon=5, coverage=.9, rank_ic=.02, win_rate=.52, correlation=.7,
                 drawdown=.2, wins=1, stress_loss=.05, neighbors=False, holdout=False)
+_GATE_KEYS = ("coverage", "rank_ic", "win_rate", "correlation", "drawdown", "wins", "stress_loss", "neighbors")
+
+
+def _canonical(value):
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, allow_nan=False, separators=(",", ":")).encode()
 
 
 def _rules(raw, count):
@@ -45,22 +52,156 @@ def _rules(raw, count):
 def _idea(value):
     """Keep the original suggestion as a note, separate from executable parameters."""
     limits = {"model": 100, "goal": 500, "reason": 140, "failure": 140}
-    if (not isinstance(value, dict) or set(value) != set(limits) | {"demo", "generated"}
+    required = set(limits) | {"demo", "generated"}
+    if (not isinstance(value, dict) or set(value) - {"source"} != required
             or any(type(value[k]) is not bool for k in ("demo", "generated"))
             or any(not isinstance(value[k], str) or not 1 <= len(value[k].strip()) <= n
                    for k, n in limits.items())):
         raise ValueError("因子建议说明无效")
-    return {k: v.strip() if k in limits else v for k, v in value.items()}
+    cleaned = {k: v.strip() if k in limits else v for k, v in value.items() if k in required}
+    if "source" in value:
+        if value["source"] not in candidate_store.SOURCES:
+            raise ValueError("因子建议来源无效")
+        cleaned["source"] = value["source"]
+    return cleaned
 
 
 def _signal(item, count):
     return dict(name=item["key"], params=item["params"], count=count, weight=1)
 
 
-def prepare(body, data):
-    """Resolve the source and candidate definitions before entering the queue."""
-    if not isinstance(body, dict) or set(body) != {"name", "source", "items", "periods", "rules"}:
+def _signal_identity(key, params, expression):
+    return ["expr", expression] if expression else ["builtin", key, params]
+
+
+def _experiment_fingerprint(signal_identity, snapshot_name, spec, count, counts, template, windows, rules):
+    payload = {
+        "signal": signal_identity,
+        "snapshot": snapshot_name,
+        "portfolio": spec["portfolio"],
+        "signal_risk_cfg": (spec.get("signal_risk") or {}).get("config"),
+        "account_risk_cfg": (spec.get("account_risk") or {}).get("config"),
+        "count": count,
+        "counts": counts,
+        "cash": template["cash"],
+        "benchmark": template["benchmark"],
+        "trading": template["trading"],
+        "windows": [[w["actual_start"], w["actual_end"]] for w in windows],
+        "horizon": rules["horizon"],
+        "holdout": rules["holdout"],
+        "gates": {k: rules[k] for k in _GATE_KEYS},
+    }
+    return sha256(_canonical(payload)).hexdigest()
+
+
+def _windows_overlap(left, right):
+    return any(a["actual_start"] <= b["actual_end"] and a["actual_end"] >= b["actual_start"]
+               for a in left for b in right)
+
+
+def _prior_experiments(candidates, spec, windows):
+    """Identify exact duplicate screening experiments, overlapping repeats and prior trial runs."""
+    universe = spec["portfolio"]["universe"]
+    exact = {c["key"]: [] for c in candidates}
+    overlaps = {c["key"]: [] for c in candidates}
+    if (jobs.STATE / "jobs.db").is_file():
+        with jobs.database() as db:
+            has_screens = db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='screens'"
+            ).fetchone()
+            rows = db.execute("""
+                SELECT id, created, label, status,
+                       json_extract(payload, '$.screen') AS plan, result
+                FROM jobs JOIN screens ON job = id
+                WHERE status IN ('queued', 'running', 'cancelling', 'success')
+                ORDER BY jobs.rowid DESC
+            """).fetchall() if has_screens else []
+        for row in rows:
+            try:
+                prior_plan = json.loads(row["plan"])
+                prior_items = json.loads(row["result"] or "[]")
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(prior_plan, dict):
+                continue
+            by_key = {i.get("key"): i for i in prior_items if isinstance(i, dict)}
+            p_windows = prior_plan.get("windows") or []
+            p_case = prior_plan.get("case") or {}
+            p_universe = p_case.get("portfolio", {}).get("universe")
+            p_counts = prior_plan.get("counts") or [None]
+            p_rules = prior_plan.get("rules") or {}
+            p_template = {k: prior_plan.get(k) for k in ("cash", "benchmark", "trading")}
+            for p_item in prior_plan.get("items") or []:
+                if not isinstance(p_item, dict):
+                    continue
+                res = by_key.get(p_item.get("key"), {})
+                if res.get("status") == "interrupted":
+                    continue
+                p_expr = p_item.get("expression", "")
+                p_identity = _signal_identity(p_item.get("key"), p_item.get("params", {}), p_expr)
+                p_sig = p_item.get("signal_key") or sha256(_canonical(p_identity)).hexdigest()
+                p_fp = p_item.get("fingerprint") or _experiment_fingerprint(
+                    p_identity, prior_plan.get("snapshot"), p_case, p_counts[0], p_counts,
+                    p_template, p_windows, DEFAULTS | p_rules,
+                )
+                entry = {
+                    "job": row["id"],
+                    "label": row["label"],
+                    "created": row["created"],
+                    "status": res.get("status") or ("pending" if row["status"] in ("queued", "running", "cancelling") else row["status"]),
+                    "reason": res.get("reason", ""),
+                }
+                for cand in candidates:
+                    if p_fp == cand["fingerprint"]:
+                        exact[cand["key"]].append(entry)
+                    elif p_sig == cand["signal_key"] and p_universe == universe and _windows_overlap(p_windows, windows):
+                        overlaps[cand["key"]].append(entry)
+    trial_hits = {c["key"]: set() for c in candidates}
+    if trials.DATABASE.is_file():
+        with trials.database() as db:
+            has_trials = db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='trials'"
+            ).fetchone()
+            t_rows = db.execute(
+                "SELECT DISTINCT run, start, end, context, parameters FROM trials WHERE status='success'"
+            ).fetchall() if has_trials else []
+        for t_row in t_rows:
+            try:
+                t_params = json.loads(t_row["parameters"])
+                t_ctx = json.loads(t_row["context"])
+            except (TypeError, ValueError):
+                continue
+            if t_params.get("portfolio", {}).get("universe") != universe:
+                continue
+            if not any(t_row["start"] <= w["actual_end"] and t_row["end"] >= w["actual_start"] for w in windows):
+                continue
+            t_formulas = t_ctx.get("formulas") or {}
+            t_strategies = t_params.get("strategies") or []
+            for cand in candidates:
+                for strat in t_strategies:
+                    s_name = strat.get("name")
+                    s_formula = (t_formulas.get(s_name) or {}).get("formula", "")
+                    if s_name == cand["key"] or (cand["formula"] and s_formula == cand["formula"]):
+                        trial_hits[cand["key"]].add(t_row["run"])
+                        break
+    for cand in candidates:
+        key = cand["key"]
+        if exact[key]:
+            head = exact[key][0]
+            cand["duplicate"] = dict(head, kind="exact", count=len(exact[key]))
+        elif overlaps[key]:
+            head = overlaps[key][0]
+            cand["duplicate"] = dict(head, kind="overlap", count=len(overlaps[key]))
+        if trial_hits[key]:
+            cand["trial_overlaps"] = len(trial_hits[key])
+
+
+def _resolve_plan(body, data):
+    if not isinstance(body, dict) or set(body) - {"skip_duplicates"} != {"name", "source", "items", "periods", "rules"}:
         raise ValueError("请填写研究名称、回测方案、候选因子、区间和筛选规则")
+    skip_duplicates = body.get("skip_duplicates", False)
+    if type(skip_duplicates) is not bool:
+        raise ValueError("skip_duplicates 必须为布尔值")
     name, source, items = body["name"], body["source"], body["items"]
     if not isinstance(name, str) or not 1 <= len(name.strip()) <= 60 or any(ord(c) < 32 for c in name):
         raise ValueError("研究名称须为 1 至 60 字的单行文本")
@@ -97,7 +238,8 @@ def prepare(body, data):
                 raise PeriodError(i + 1, "太短，请延长区间或缩短持有期")
             window["signal_end"] = days[days.index(window["actual_end"]) - rules["horizon"] - 1]
     benchmark_windows(data, template["benchmark"], windows)
-    records_by_key, candidates, cases = {}, [], {}
+    snapshot_name = data.resolve().name
+    records_by_key, candidates, cases, seen_signals = {}, [], {}, set()
     for item in items:
         if not isinstance(item, dict) or item.keys() - {"key", "params", "idea"} or not isinstance(item.get("key"), str):
             raise ValueError("因子设置无效")
@@ -105,6 +247,12 @@ def prepare(body, data):
         if any(c["key"] == code for c in candidates):
             raise ValueError("请勿重复选择同一因子")
         record = find_factor(code)
+        cand_bridge = None
+        if record is None:
+            record = candidate_store.find_candidate_record(code)
+            cand_bridge = record
+        else:
+            cand_bridge = candidate_store.find_by_factor_key(code)
         if record:
             records_by_key[code] = record
         with pinned_factors(records_by_key):
@@ -114,14 +262,86 @@ def prepare(body, data):
                          labels={k: v.get("title", k) for k, v in display["parameters"].items()})
         if "idea" in item:
             candidate["idea"] = _idea(item["idea"])
+        elif record and "idea" in record:
+            candidate["idea"] = _idea(record["idea"])
+        if cand_bridge:
+            candidate["candidate_id"] = cand_bridge["candidate_id"]
+        if code in records_by_key:
+            rec = records_by_key[code]
+            expr = compile_factor({
+                "title": rec["title"],
+                "description": rec["description"],
+                "direction": rec["direction"],
+                "tree": rec["tree"],
+                "parameters": rec["parameters"],
+            }, params=params, calculate_warmup=False)["expression"]
+        else:
+            expr = ""
+        signal_identity = _signal_identity(code, params, expr)
+        signal_key = sha256(_canonical(signal_identity)).hexdigest()
+        if signal_key in seen_signals:
+            raise ValueError("候选列表中包含公式与参数完全相同的重复项")
+        seen_signals.add(signal_key)
+        candidate["expression"] = expr
+        candidate["signal_key"] = signal_key
+        candidate["fingerprint"] = _experiment_fingerprint(
+            signal_identity, snapshot_name, spec, count, counts, template, windows, rules
+        )
         candidates.append(candidate)
         cases[f"c{len(candidates)}"] = dict(spec, strategies=[_signal(candidate, count)])
     with pinned_factors(records_by_key):
         parse_config(json.dumps(dict(version=1, cases=cases), allow_nan=False))
-    screen = dict(source=source, source_name=signal_tracks.case_name(root, config, manifest, key),
-                  case=spec, counts=counts, items=candidates, windows=windows, rules=rules,
-                  snapshot=data.resolve().name, accounts=accounts, **template)
-    return dict(name=name.strip(), data=str(data.resolve()), screen=screen, definitions=records_by_key)
+    _prior_experiments(candidates, spec, windows)
+    return dict(
+        name=name.strip(), source=source, source_name=signal_tracks.case_name(root, config, manifest, key),
+        spec=spec, count=count, counts=counts, ranking=ranking, template=template, windows=windows, rules=rules,
+        snapshot=snapshot_name, candidates=candidates, cases=cases, records_by_key=records_by_key,
+        accounts=accounts, skip_duplicates=skip_duplicates,
+    )
+
+
+def check(body, data):
+    """Preview duplicate screening experiments without enqueuing a job."""
+    resolved = _resolve_plan(body, data)
+    items = [
+        {
+            "key": c["key"],
+            "title": c["title"],
+            "fingerprint": c["fingerprint"],
+            "duplicate": c.get("duplicate"),
+            "trial_overlaps": c.get("trial_overlaps", 0),
+        }
+        for c in resolved["candidates"]
+    ]
+    return {
+        "items": items,
+        "exact_count": sum(1 for i in items if (i["duplicate"] or {}).get("kind") == "exact"),
+        "overlap_count": sum(1 for i in items if (i["duplicate"] or {}).get("kind") == "overlap"),
+    }
+
+
+def prepare(body, data):
+    """Resolve the source and candidate definitions before entering the queue."""
+    resolved = _resolve_plan(body, data)
+    candidates = resolved["candidates"]
+    records_by_key = resolved["records_by_key"]
+    spec = resolved["spec"]
+    count = resolved["count"]
+    counts = resolved["counts"]
+    windows = resolved["windows"]
+    ranking = resolved["ranking"]
+    accounts = resolved["accounts"]
+    if resolved["skip_duplicates"]:
+        candidates = [c for c in candidates if (c.get("duplicate") or {}).get("kind") != "exact"]
+        if not candidates:
+            raise ValueError("所选候选均为已执行过的完全重复实验")
+        kept_keys = {c["key"] for c in candidates}
+        records_by_key = {k: v for k, v in records_by_key.items() if k in kept_keys}
+        accounts = len(candidates) * (len(counts) * len(windows) + 2 * len(ranking))
+    screen = dict(source=resolved["source"], source_name=resolved["source_name"],
+                  case=spec, counts=counts, items=candidates, windows=windows, rules=resolved["rules"],
+                  snapshot=resolved["snapshot"], accounts=accounts, **resolved["template"])
+    return dict(name=resolved["name"], data=str(data.resolve()), screen=screen, definitions=records_by_key)
 
 
 def records(job=None):
@@ -145,9 +365,16 @@ def _record(row, full):
                 failed=sum(t["status"] == "failed" for t in items),
                 universe=plan["case"]["portfolio"]["universe"], holdout=plan["rules"]["holdout"])
     if full:
+        cids = [item["candidate_id"] for item in [*items, *plan.get("items", [])] if item.get("candidate_id")]
+        states = candidate_store.states_for_ids(cids) if cids else {}
         for item in items:
             if item.get("run") and not (results.RUNS / item["run"] / "manifest.json").is_file():
                 item["removed"] = True
+            if item.get("candidate_id") in states:
+                item["candidate_state"] = states[item["candidate_id"]]
+        for item in plan.get("items", []):
+            if item.get("candidate_id") in states:
+                item["candidate_state"] = states[item["candidate_id"]]
         if data["status"] in ("failed", "cancelled"):
             for item in items:
                 if item["status"] in ("running", "pending", "waiting"):

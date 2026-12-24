@@ -51,7 +51,7 @@ def inputs(data):
     from .ai_config import status as ai_status
     calendar = data / "calendars/day.txt"
     days = calendar.read_text().split() if calendar.is_file() else []
-    return dict(screening=True, factor_ai=ai_status(), max_cases=MAX_CASES, max_strategies=MAX_STRATEGIES, max_batch_accounts=MAX_ACCOUNTS,
+    return dict(screening=True, candidates=True, factor_ai=ai_status(), max_cases=MAX_CASES, max_strategies=MAX_STRATEGIES, max_batch_accounts=MAX_ACCOUNTS,
                 **catalog(), universes=UNIVERSES, trading=trading_options({}),
                 benchmarks=BENCHMARKS, default_benchmark=DEFAULT_BENCHMARK,
                 risk_presets=grouped_presets(),
@@ -264,6 +264,12 @@ def create_app(args):
             except (KeyError, IndexError, ZeroDivisionError) as exc:
                 raise ValueError("回测归档或行情记录不完整，无法核对") from exc
 
+    @manager.lock("snapshot.lock", shared=True, wait=True)
+    def screen_check(body):
+        from .screening import check
+        payload = dict(body) if isinstance(body, dict) else body
+        return check(payload, active(payload))
+
     def enqueue(body, token, screening=False):
         with manager.backtest_submission():
             data = active(body)
@@ -275,7 +281,7 @@ def create_app(args):
             return jobs.submit(payload, policy.max_queued_jobs, token)
 
     async def submit(request):
-        body = await request_json(request, allow_empty=request.method == "DELETE")
+        body = await request_json(request, allow_empty=request.method == "DELETE" or request.url.path.endswith("/admit"))
         if isinstance(body, JSONResponse):
             return body
         if request.url.path == "/api/market":
@@ -291,6 +297,19 @@ def create_app(args):
         if request.url.path == "/api/factor/ai":
             from .factor_ai import propose
             return JSONResponse(await run_in_threadpool(propose, body))
+        if request.url.path == "/api/factor/candidates":
+            from .candidates import create as create_candidate
+            return JSONResponse(await run_in_threadpool(create_candidate, body), 201)
+        if "candidate_id" in request.path_params:
+            from .candidates import admit as admit_candidate, delete as delete_candidate, update as update_candidate
+            cid = request.path_params["candidate_id"]
+            if request.url.path.endswith("/admit"):
+                return JSONResponse(await run_in_threadpool(admit_candidate, cid, body))
+            if request.method == "DELETE":
+                return JSONResponse(await run_in_threadpool(delete_candidate, cid))
+            return JSONResponse(await run_in_threadpool(update_candidate, cid, body))
+        if request.url.path == "/api/factor/screens/check":
+            return JSONResponse(await run_in_threadpool(screen_check, body))
         if request.url.path == "/api/factor/run":
             return JSONResponse(await run_in_threadpool(run_factor, body))
         if request.url.path == "/api/factor/corr":
@@ -381,7 +400,7 @@ def create_app(args):
         name = request.path_params.get("name", "index.html")
         if name == "report.js":
             return FileResponse(STATIC.parents[1] / name)
-        if name not in ("index.html", "app.js", "benchmark.js", "batch.js", "robustness.js", "market.js", "quality.js", "attribution.js", "management.js", "factor.js", "factor-ai.js", "screening.js", "signals.js", "paper.js", "risk.js", "style.css"):
+        if name not in ("index.html", "app.js", "benchmark.js", "batch.js", "robustness.js", "market.js", "quality.js", "attribution.js", "management.js", "factor.js", "factor-ai.js", "candidates.js", "screening.js", "signals.js", "paper.js", "risk.js", "style.css"):
             raise FileNotFoundError
         return FileResponse(STATIC / name)
 
@@ -396,6 +415,13 @@ def create_app(args):
     def ai_configuration(request):
         from .ai_config import configuration
         return JSONResponse(configuration())
+
+    def factor_candidates(request):
+        from .candidates import detail as candidate_detail, listing as list_candidates
+        if "candidate_id" in request.path_params:
+            return JSONResponse(candidate_detail(request.path_params["candidate_id"]))
+        q = request.query_params
+        return JSONResponse(list_candidates(q.get("status"), q.get("q", "")))
 
     def factor_lab(request):
         from ..research.lab import get_factor, lab_catalog
@@ -429,7 +455,13 @@ def create_app(args):
         Route("/api/factor/ai/config", ai_configuration),
         Route("/api/factor/ai/config", submit, methods=["POST"]),
         Route("/api/factor/ai/models", submit, methods=["POST"]),
+        Route("/api/factor/candidates", factor_candidates),
+        Route("/api/factor/candidates", submit, methods=["POST"]),
+        Route("/api/factor/candidates/{candidate_id:int}", factor_candidates),
+        Route("/api/factor/candidates/{candidate_id:int}", submit, methods=["PATCH", "DELETE"]),
+        Route("/api/factor/candidates/{candidate_id:int}/admit", submit, methods=["POST"]),
         Route("/api/factor/screens", screens),
+        Route("/api/factor/screens/check", submit, methods=["POST"]),
         Route("/api/factor/screens/{job}", screens),
         Route("/api/factor/screens", submit, methods=["POST"]),
         Route("/api/factor/run", submit, methods=["POST"]),
