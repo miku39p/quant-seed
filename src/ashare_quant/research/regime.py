@@ -98,6 +98,12 @@ def _sample_note(count, min_samples):
     return f"样本不足（{count} < {min_samples} 日）"
 
 
+def _at_least(value, threshold):
+    # Allow only floating-point noise at inclusive cutoffs, well below the
+    # precision of rule parameters. Display rounding must not change a state.
+    return value >= threshold or math.isclose(value, threshold, rel_tol=0.0, abs_tol=1e-14)
+
+
 def _classify_slice(data, days, benchmark, left, right, config):
     """Strictly causal regime classification on days[left:right] using only closes <= day t."""
     warmup = rule_warmup(config)
@@ -127,20 +133,20 @@ def _classify_slice(data, days, benchmark, left, right, config):
         pos = idx - base
         px = float(closes[pos])
         ma = float(np.mean(closes[pos - ma_w + 1 : pos + 1]))
-        trend = px / ma - 1.0
+        trend = (px - ma) / ma
 
         vol_slice = closes[pos - vol_w : pos + 1]
         daily_rets = vol_slice[1:] / vol_slice[:-1] - 1.0
         vol = float(np.std(daily_rets, ddof=1) * sqrt_annual)
 
         peak = float(np.max(closes[pos - dd_w + 1 : pos + 1]))
-        drawdown = px / peak - 1.0
+        drawdown = (px - peak) / peak
 
-        if drawdown <= -panic_dd or (vol >= panic_vol and trend < 0.0):
+        if _at_least(-drawdown, panic_dd) or (_at_least(vol, panic_vol) and trend < 0.0):
             state = "panic"
-        elif trend >= bull_t:
+        elif _at_least(trend, bull_t):
             state = "bull"
-        elif trend <= -bear_t:
+        elif _at_least(-trend, bear_t):
             state = "bear"
         else:
             state = "sideways"

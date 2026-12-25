@@ -3,7 +3,7 @@
 import asyncio
 import csv
 import io
-import math
+import json
 import tempfile
 import unittest
 from contextlib import chdir, redirect_stderr, redirect_stdout
@@ -16,8 +16,6 @@ from ashare_quant.cli import parse_args
 from ashare_quant.research import (
     REGIME_ORDER,
     classify_market,
-    evaluate_factor_regimes,
-    evaluate_return_regimes,
     validate_rule_config,
 )
 from ashare_quant.web import jobs
@@ -190,6 +188,23 @@ class RegimeCoreTests(unittest.TestCase):
         self.assertEqual(before["series"], after_same_window["series"])
         self.assertEqual(before["series"], after_extended["series"][: len(before["series"])])
         self.assertEqual(before["summary"], after_same_window["summary"])
+
+    def test_inclusive_thresholds_use_unrounded_indicators(self):
+        # Each exact trend example has a 5-day mean of 100. The near misses
+        # round to the same displayed values but must not meet the threshold.
+        for prices, expected in [
+            ([100, 98, 97, 96, 95, 94, 93, 92, 91, 90], "panic"),
+            ([100, 98, 97, 96, 95, 94, 93, 92, 91, 90.00001], "bear"),
+            ([100] * 5 + [99, 100, 100, 100, 101], "bull"),
+            ([100] * 5 + [99, 100, 100, 100, 100.99999], "sideways"),
+            ([100] * 5 + [101, 100, 100, 100, 99], "bear"),
+            ([100] * 5 + [101, 100, 100, 100, 99.00001], "sideways"),
+        ]:
+            with self.subTest(prices=prices):
+                _write_bin(self.tmp / "features/sh000300/close.day.bin", prices)
+                cfg = dict(TEST_RULE, ma_window=5, bull_trend=0.01, bear_trend=0.01)
+                res = classify_market(self.tmp, start=self.days[9], end=self.days[9], config=cfg)
+                self.assertEqual(res["latest"]["state"], expected)
 
     def test_four_regimes_priority_low_sample_and_validation_errors(self):
         res = classify_market(
@@ -423,6 +438,46 @@ class RegimeWebIntegrationTests(unittest.TestCase):
             "end": self.days[-1],
         }, 400)
 
+    def test_independent_periods_and_incomplete_cases(self):
+        run_id = "backtest-20250101T000000000000Z"
+        root = self.work / "runs" / run_id
+        request = {"items": [{"run_id": run_id, "case_key": "lv"}], "config": TEST_RULE}
+        case = {"portfolio": {"universe": "csi300"}, "strategies": [{"name": "low_volatility"}]}
+        state = {"status": "success", "periods": [{"status": "success"}, {"status": "success"}]}
+        manifest = {"status": "success", "cases": {"lv": state}}
+        root.mkdir(parents=True)
+        manifest_path = root / "manifest.json"
+        manifest_path.write_text(json.dumps(manifest))
+
+        # Adjacent and overlapping accounts each lose 10%, both entirely sideways.
+        for start in (17, 16):
+            periods = []
+            for idx, day in enumerate((15, start), 1):
+                out = root / f"cases/lv/p{idx}"
+                out.mkdir(parents=True, exist_ok=True)
+                a, b = self.days[day:day + 2]
+                periods.append(dict(actual_start=a, actual_end=b, trading_days=2))
+                (out / "equity.csv").write_text(f"datetime,nav,benchmark_nav\n{a},1,1\n{b},0.9,1\n")
+            config = dict(run_id=run_id, cases={"lv": case}, periods=periods)
+            (root / "config.json").write_text(json.dumps(config))
+            rows = self.req("POST", "regimes/backtests", request)["cases"]
+            self.assertEqual([row["period"] for row in rows], [1, 2])
+            for row in rows:
+                for cell in (row["overall"], row["regimes"]["sideways"]):
+                    self.assertEqual(cell["net_return"], -0.1)
+                    self.assertEqual(cell["max_drawdown"], -0.1)
+                    self.assertEqual(cell["sample_days"], 2)
+
+        for status in ("failed", "pending", "running"):
+            state["periods"][1]["status"] = status
+            state["status"] = status
+            manifest_path.write_text(json.dumps(manifest))
+            error = self.req("POST", "regimes/backtests", request, 400)
+            self.assertIn("第 2 段", error["error"])
+        state["periods"][1]["status"] = "success"
+        manifest_path.write_text(json.dumps(manifest))
+        self.req("POST", "regimes/backtests", request, 400)
+
     def test_backtest_regime_breakdown_causal_t_minus_1_and_multi_period(self):
         rule = self.req("POST", "regimes/rules", {
             "name": "策略分阶段规则",
@@ -504,7 +559,7 @@ class RegimeWebIntegrationTests(unittest.TestCase):
             rev_case["regimes"]["panic"]["net_return"],
         )
 
-        # 2. Multi-period backtest merges segments cleanly without cross-segment NAV jumps.
+        # 2. Each period must match its own account, including the benchmark.
         multi_job = self.req("POST", "jobs", {
             "name": "多段验证",
             "cash": 100000,
@@ -529,25 +584,19 @@ class RegimeWebIntegrationTests(unittest.TestCase):
             "rule_id": rule["id"],
             "items": [{"run_id": multi_run, "case_key": "lv"}],
         }, 200)
-        multi_case = multi_bt["cases"][0]
-        self.assertEqual(multi_case["trading_days"], 30 + 34)
-        self.assertEqual(
-            sum(multi_case["regimes"][s]["sample_days"] for s in REGIME_ORDER),
-            64,
-        )
-        # Prove period 2 resets prev_nav/prev_bench cleanly (overall compounded == p1_final * p2_final - 1).
-        def _last_navs(rel):
-            with (self.work / "runs" / multi_run / rel).open(encoding="utf-8") as f:
-                last = list(csv.DictReader(f))[-1]
-            return float(last["nav"]), float(last["benchmark_nav"])
+        self.assertEqual(len(multi_bt["cases"]), 2)
+        for idx, (row, count) in enumerate(zip(multi_bt["cases"], (30, 34), strict=True), 1):
+            self.assertEqual(row["period"], idx)
+            self.assertEqual(row["trading_days"], count)
+            self.assertEqual(sum(row["regimes"][s]["sample_days"] for s in REGIME_ORDER), count)
+            self.assertEqual(row["overall"]["episodes"], 1)
+            path = self.work / "runs" / multi_run / f"cases/lv/p{idx}/equity.csv"
+            with path.open(encoding="utf-8") as stream:
+                last = list(csv.DictReader(stream))[-1]
+            self.assertAlmostEqual(row["overall"]["net_return"], float(last["nav"]) - 1, places=5)
+            self.assertAlmostEqual(row["overall"]["benchmark_return"], float(last["benchmark_nav"]) - 1, places=5)
 
-        p1_nav, p1_bench = _last_navs("cases/lv/p1/equity.csv")
-        p2_nav, p2_bench = _last_navs("cases/lv/p2/equity.csv")
-        self.assertAlmostEqual(multi_case["overall"]["net_return"], p1_nav * p2_nav - 1.0, places=5)
-        self.assertAlmostEqual(multi_case["overall"]["benchmark_return"], p1_bench * p2_bench - 1.0, places=5)
-        self.assertEqual(multi_case["overall"]["episodes"], 2)
-
-        # Overlapping date across multi-period segments must be rejected with 400.
+        # A stray row outside the archived period is still invalid.
         p1_path = self.work / "runs" / multi_run / "cases/lv/p1/equity.csv"
         p2_path = self.work / "runs" / multi_run / "cases/lv/p2/equity.csv"
         orig_p2 = p2_path.read_text(encoding="utf-8")

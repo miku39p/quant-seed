@@ -1,18 +1,6 @@
 // Market regime rules, causal regime classification, and regime-conditioned factor/backtest analysis.
 let selectedRuleId = '';
 let renderToken = 0;
-let lastMarket = null;
-let lastFactor = null;
-let lastBacktest = null;
-
-function invalidateCache(ruleId = null) {
-  const drop = item => !item
-    || (opts.snapshot && item.snapshot && item.snapshot !== opts.snapshot)
-    || (ruleId !== null && item.rule?.id === ruleId);
-  if (drop(lastMarket)) lastMarket = null;
-  if (drop(lastFactor)) lastFactor = null;
-  if (drop(lastBacktest)) lastBacktest = null;
-}
 
 const STATE_META = {
   bull: {label: '上涨', cls: 'regime-bull'},
@@ -157,6 +145,7 @@ function renderFactorResult(data) {
 function renderBacktestResult(data) {
   if (!data) return '';
   const blocks = data.cases.map((entry, idx) => {
+    const period = entry.period ? ` · 第 ${entry.period} 段` : '';
     const capId = `regimeBtCap_${idx}`;
     const rows = [
       {pill: '<span class="pill">全区间</span>', d: entry.overall},
@@ -175,7 +164,7 @@ function renderBacktestResult(data) {
     return `<article class="card regimeBlock">
       <div class="row">
         <div>
-          <h4>${esc(entry.run_name)} · ${esc(entry.case_key)}</h4>
+          <h4>${esc(entry.run_name)} · ${esc(entry.case_key)}${period}</h4>
           <small class="regimeMeta">策略 ${esc(entry.strategies.join(' + '))} · ${esc(entry.universe_title)} · ${esc(entry.actual_start)} 至 ${esc(entry.actual_end)}（${entry.trading_days} 日）</small>
         </div>
         <small class="regimeMeta">回测基准 ${esc(entry.run_benchmark_label)} · 状态基准 ${esc(data.benchmark_label)}</small>
@@ -183,7 +172,7 @@ function renderBacktestResult(data) {
       ${entry.snapshot_mismatch ? `<p class="dupHint">提示：该回测归档快照为 ${esc(entry.run_snapshot)}，当前市场状态按最新快照 ${esc(data.snapshot)} 指数行情计算。</p>` : ''}
       <div tabindex="0" role="region" aria-labelledby="${capId}" class="tableWrap regimeTableWrap">
         <table class="factorTable regimeTable">
-          <caption id="${capId}" class="srOnly">${esc(entry.run_name)} 在各市场状态下的策略表现</caption>
+          <caption id="${capId}" class="srOnly">${esc(entry.run_name)}${period} 在各市场状态下的策略表现</caption>
           <thead><tr>
             <th scope="col">市场状态</th><th scope="col">样本日数</th><th scope="col">出现段数</th>
             <th scope="col">策略净收益</th><th scope="col">基准收益</th><th scope="col">超额收益</th>
@@ -317,7 +306,7 @@ function availableBacktestCases(runs, models) {
   for (const r of runs || []) {
     if (r.batch) continue;
     for (const c of r.cases || []) {
-      if (c.status !== 'success') continue;
+      if (c.status !== 'success' || c.periods?.some(p => p.status !== 'success')) continue;
       const names = (c.config?.strategies || []).map(s => models[s.name]?.title || s.name).join(' + ');
       out.push({
         value: `${r.id}|${c.key}`,
@@ -344,7 +333,6 @@ export async function renderRegimes(current, container) {
   }
   if (!active()) return;
 
-  invalidateCache();
   if (selectedRuleId && !meta.rules.some(r => String(r.id) === String(selectedRuleId))) {
     selectedRuleId = '';
   }
@@ -405,7 +393,7 @@ export async function renderRegimes(current, container) {
       </div>
       <p id="regimeClassifyError" class="error" role="alert"></p>
     </section>
-    <div id="regimeClassifyOut">${renderMarketResult(lastMarket)}</div>
+    <div id="regimeClassifyOut"></div>
 
     <section class="regimePanel">
       <div class="row">
@@ -426,13 +414,13 @@ export async function renderRegimes(current, container) {
       </div>
       <p id="regimeFactorError" class="error" role="alert"></p>
     </section>
-    <div id="regimeFactorOut">${renderFactorResult(lastFactor)}</div>
+    <div id="regimeFactorOut"></div>
 
     <section class="regimePanel">
       <div class="row">
         <div>
           <h2>策略回测分阶段分析</h2>
-          <p class="regimeMeta">勾选 1 至 ${meta.max_backtests} 个已完成回测方案，按前一交易日收盘市场状态统计净收益、超额收益与最大回撤。</p>
+          <p class="regimeMeta">勾选 1 至 ${meta.max_backtests} 个已完成回测方案，按前一交易日收盘市场状态统计净收益、超额收益与最大回撤。多区间方案逐段展示，各段独立计算。</p>
         </div>
       </div>
       <div class="regimePickGrid" id="regimeBtPicks">${btBoxes}</div>
@@ -442,7 +430,7 @@ export async function renderRegimes(current, container) {
       </div>
       <p id="regimeBtError" class="error" role="alert"></p>
     </section>
-    <div id="regimeBtOut">${renderBacktestResult(lastBacktest)}</div>`;
+    <div id="regimeBtOut"></div>`;
 
   const ruleSel = $('regimeRuleSelect');
   const benchSel = $('regimeBench');
@@ -466,8 +454,6 @@ export async function renderRegimes(current, container) {
     }
   };
   syncRuleUI();
-  ruleSel.onchange = syncRuleUI;
-  benchSel.onchange = syncRuleUI;
 
   const rulePayload = () => {
     const saved = currentRuleObj();
@@ -482,7 +468,6 @@ export async function renderRegimes(current, container) {
     const saved = currentRuleObj();
     if (saved) openRuleDialog(meta, saved, updated => {
       selectedRuleId = String(updated.id);
-      invalidateCache(updated.id);
       if (active()) renderRegimes(current, container);
     });
   };
@@ -490,12 +475,79 @@ export async function renderRegimes(current, container) {
     const saved = currentRuleObj();
     if (saved) openDeleteRuleDialog(saved, () => {
       selectedRuleId = '';
-      invalidateCache(saved.id);
       if (active()) renderRegimes(current, container);
     });
   };
 
-  const bindPickLimit = (boxId, attr, limit, hintId, unit) => {
+  // Invalidate both the visible result and pending requests when their inputs change.
+  const bindAnalysis = (buttonId, section, path, inputs, render) => {
+    const button = $(buttonId);
+    const error = $('regime' + section + 'Error');
+    const output = $('regime' + section + 'Out');
+    const unavailable = button.disabled;
+    let revision = 0;
+    const reset = () => {
+      revision++;
+      button.disabled = unavailable;
+      error.textContent = '';
+      output.innerHTML = '';
+    };
+    button.onclick = async () => {
+      reset();
+      const request = revision;
+      const currentRequest = () => active() && revision === request;
+      button.disabled = true;
+      try {
+        const result = await api('regimes/' + path, {
+          ...rulePayload(),
+          ...inputs(),
+          ...(opts.snapshot ? {snapshot: opts.snapshot} : {}),
+        });
+        if (currentRequest()) output.innerHTML = render(result);
+      } catch (err) {
+        if (currentRequest()) error.textContent = err.message;
+      } finally {
+        if (currentRequest()) button.disabled = unavailable;
+      }
+    };
+    return reset;
+  };
+
+  const dates = () => ({start: $('regimeStart').value, end: $('regimeEnd').value});
+  const resetMarket = bindAnalysis('runRegimeClassify', 'Classify', 'classify', dates, renderMarketResult);
+  const resetFactor = bindAnalysis('runRegimeFactors', 'Factor', 'factors', () => {
+    const items = [...$('regimeFactorPicks').querySelectorAll('input[data-regime-factor]:checked')]
+      .map(el => el.dataset.regimeFactor);
+    if (!items.length) throw Error('请至少勾选一个因子或策略');
+    return {
+      ...dates(), items,
+      universe: $('regimeUniverse').value,
+      horizon: Number($('regimeHorizon').value),
+      groups: Number($('regimeGroups').value),
+    };
+  }, renderFactorResult);
+  const resetBacktest = bindAnalysis('runRegimeBacktests', 'Bt', 'backtests', () => {
+    const items = [...$('regimeBtPicks').querySelectorAll('input[data-regime-bt]:checked')].map(el => {
+      const [run_id, case_key] = el.dataset.regimeBt.split('|');
+      return {run_id, case_key};
+    });
+    if (!items.length) throw Error('请至少勾选一个回测方案');
+    return {items};
+  }, renderBacktestResult);
+
+  ruleSel.onchange = benchSel.onchange = () => {
+    syncRuleUI();
+    resetMarket();
+    resetFactor();
+    resetBacktest();
+  };
+  $('regimeStart').oninput = $('regimeEnd').oninput = () => {
+    resetMarket();
+    resetFactor();
+  };
+  for (const id of ['regimeUniverse', 'regimeHorizon', 'regimeGroups']) $(id).onchange = resetFactor;
+
+  const bindPickLimit = (boxId, attr, limit, hintId, unit, reset) => {
     const box = $(boxId);
     box.onchange = e => {
       const checked = [...box.querySelectorAll(`input[${attr}]:checked`)];
@@ -504,95 +556,11 @@ export async function renderRegimes(current, container) {
         notice(`一次最多选择 ${limit} 个${unit}`);
         return;
       }
+      reset();
       notice();
       $(hintId).textContent = `已选 ${checked.length} / ${limit} 个${unit}`;
     };
   };
-  bindPickLimit('regimeFactorPicks', 'data-regime-factor', meta.max_factors, 'regimeFactorHint', '因子');
-  bindPickLimit('regimeBtPicks', 'data-regime-bt', meta.max_backtests, 'regimeBtHint', '方案');
-
-  let classifySeq = 0, factorSeq = 0, btSeq = 0;
-
-  $('runRegimeClassify').onclick = async () => {
-    const seq = ++classifySeq;
-    const btn = $('runRegimeClassify');
-    btn.disabled = true;
-    $('regimeClassifyError').textContent = '';
-    try {
-      const res = await api('regimes/classify', {
-        ...rulePayload(),
-        start: $('regimeStart').value,
-        end: $('regimeEnd').value,
-        ...(opts.snapshot ? {snapshot: opts.snapshot} : {}),
-      });
-      if (!active() || seq !== classifySeq) return;
-      lastMarket = res;
-      $('regimeClassifyOut').innerHTML = renderMarketResult(res);
-    } catch (err) {
-      if (active() && seq === classifySeq) $('regimeClassifyError').textContent = err.message;
-    } finally {
-      if (active() && seq === classifySeq) btn.disabled = false;
-    }
-  };
-
-  $('runRegimeFactors').onclick = async () => {
-    const keys = [...$('regimeFactorPicks').querySelectorAll('input[data-regime-factor]:checked')]
-      .map(el => el.dataset.regimeFactor);
-    if (!keys.length) {
-      $('regimeFactorError').textContent = '请至少勾选一个因子或策略';
-      return;
-    }
-    const seq = ++factorSeq;
-    const btn = $('runRegimeFactors');
-    btn.disabled = true;
-    $('regimeFactorError').textContent = '';
-    try {
-      const res = await api('regimes/factors', {
-        ...rulePayload(),
-        items: keys,
-        universe: $('regimeUniverse').value,
-        start: $('regimeStart').value,
-        end: $('regimeEnd').value,
-        horizon: Number($('regimeHorizon').value),
-        groups: Number($('regimeGroups').value),
-        ...(opts.snapshot ? {snapshot: opts.snapshot} : {}),
-      });
-      if (!active() || seq !== factorSeq) return;
-      lastFactor = res;
-      $('regimeFactorOut').innerHTML = renderFactorResult(res);
-    } catch (err) {
-      if (active() && seq === factorSeq) $('regimeFactorError').textContent = err.message;
-    } finally {
-      if (active() && seq === factorSeq) btn.disabled = false;
-    }
-  };
-
-  $('runRegimeBacktests').onclick = async () => {
-    const items = [...$('regimeBtPicks').querySelectorAll('input[data-regime-bt]:checked')].map(el => {
-      const [run_id, case_key] = el.dataset.regimeBt.split('|');
-      return {run_id, case_key};
-    });
-    if (!items.length) {
-      $('regimeBtError').textContent = '请至少勾选一个回测方案';
-      return;
-    }
-    const seq = ++btSeq;
-    const btn = $('runRegimeBacktests');
-    btn.disabled = true;
-    $('regimeBtError').textContent = '';
-    try {
-      const res = await api('regimes/backtests', {
-        ...rulePayload(),
-        items,
-        ...(opts.snapshot ? {snapshot: opts.snapshot} : {}),
-      });
-      if (!active() || seq !== btSeq) return;
-      lastBacktest = res;
-      $('regimeBtOut').innerHTML = renderBacktestResult(res);
-    } catch (err) {
-      if (active() && seq === btSeq) $('regimeBtError').textContent = err.message;
-    } finally {
-      if (active() && seq === btSeq) btn.disabled = false;
-    }
-  };
+  bindPickLimit('regimeFactorPicks', 'data-regime-factor', meta.max_factors, 'regimeFactorHint', '因子', resetFactor);
+  bindPickLimit('regimeBtPicks', 'data-regime-bt', meta.max_backtests, 'regimeBtHint', '方案', resetBacktest);
 }

@@ -309,30 +309,11 @@ def _load_case_returns(run_id, case_key):
     if state is None:
         raise FileNotFoundError(f"回测 {run_id} 中不存在方案 {case_key}")
     case_cfg = config["cases"][case_key]
-    segments = []
-    if "periods" in state:
-        for idx, part in enumerate(state["periods"], 1):
-            if part.get("status") != "success":
-                continue
-            _, out = results.account(root, manifest, f"{case_key}~{idx}")
-            segments.append(_read_equity_segment(results.child(out, "equity.csv")))
-        if not segments:
-            raise ValueError(f"方案 {case_key} 没有成功完成的回测区间")
-    else:
-        if state.get("status") != "success":
-            raise ValueError(f"方案 {case_key} 未成功完成，无法分析")
-        _, out = results.account(root, manifest, case_key)
-        segments.append(_read_equity_segment(results.child(out, "equity.csv")))
-
-    daily = []
-    seen_dates = set()
-    for seg in segments:
-        for row in seg:
-            if row["date"] in seen_dates:
-                raise ValueError(f"方案 {case_key} 包含重复交易日 {row['date']}，无法合并分阶段分析")
-            seen_dates.add(row["date"])
-            daily.append(row)
-    daily.sort(key=lambda r: r["date"])
+    for idx, part in enumerate(state.get("periods", []), 1):
+        if part.get("status") != "success":
+            raise ValueError(f"方案 {case_key} 第 {idx} 段未成功完成，无法分析整个方案")
+    if state.get("status") != "success":
+        raise ValueError(f"方案 {case_key} 未成功完成，无法分析")
 
     notes = {}
     if (root / "notes.json").is_file() and not (root / "notes.json").is_symlink():
@@ -352,11 +333,19 @@ def _load_case_returns(run_id, case_key):
         "run_benchmark": run_bm,
         "run_benchmark_label": BENCHMARKS.get(run_bm, run_bm),
         "run_snapshot": config.get("snapshot"),
-        "actual_start": daily[0]["date"],
-        "actual_end": daily[-1]["date"],
-        "trading_days": len(daily),
     }
-    return daily, meta
+    # Each period starts with fresh capital and holdings. Even overlapping dates
+    # belong to distinct accounts and must never share a NAV or drawdown peak.
+    for idx, window in enumerate(config.get("periods", [config]), 1):
+        period = idx if "periods" in config else None
+        token = f"{case_key}~{idx}" if period else case_key
+        _, out = results.account(root, manifest, token)
+        daily = _read_equity_segment(results.child(out, "equity.csv"))
+        start, end = daily[0]["date"], daily[-1]["date"]
+        if (window.get("actual_start", start) != start or window.get("actual_end", end) != end
+                or window.get("trading_days", len(daily)) != len(daily)):
+            raise ValueError(f"方案 {case_key} 第 {idx} 段日度净值与归档区间不一致")
+        yield daily, dict(meta, period=period, actual_start=start, actual_end=end, trading_days=len(daily))
 
 
 def analyze_backtests(data, body):
@@ -383,21 +372,21 @@ def analyze_backtests(data, body):
         if pair in seen:
             raise ValueError(f"重复选择了同一回测方案：{pair[0]} / {pair[1]}")
         seen.add(pair)
-        daily, meta = _load_case_returns(raw["run_id"], raw["case_key"])
-        res = evaluate_return_regimes(
-            data,
-            daily_returns=daily,
-            benchmark=benchmark,
-            config=config,
-            rule=rule,
-        )
-        shared_meta = res
-        cases_out.append({
-            **meta,
-            "snapshot_mismatch": bool(meta["run_snapshot"] and meta["run_snapshot"] != res["snapshot"]),
-            "overall": res["overall"],
-            "regimes": res["regimes"],
-        })
+        for daily, meta in _load_case_returns(*pair):
+            res = evaluate_return_regimes(
+                data,
+                daily_returns=daily,
+                benchmark=benchmark,
+                config=config,
+                rule=rule,
+            )
+            shared_meta = res
+            cases_out.append({
+                **meta,
+                "snapshot_mismatch": bool(meta["run_snapshot"] and meta["run_snapshot"] != res["snapshot"]),
+                "overall": res["overall"],
+                "regimes": res["regimes"],
+            })
 
     return {
         "snapshot": shared_meta["snapshot"],

@@ -129,6 +129,8 @@ uv run --frozen python -m unittest discover -s tests -v
 uv run --frozen python scripts/build_release.py
 ```
 
+市场状态页面的交互测试可用 Node.js 18 或更高版本单独运行 `node tests/test_regimes.mjs`。
+
 测试无需行情数据即可运行。发布包请用 `scripts/build_release.py` 构建，普通 `uv build` 不会锁定定制的 Qlib。构建产物为 `dist/quant-seed-版本-提交号/`，详见[发布安装与验证](docs/references/qlib.md#发布安装与验证)。
 
 依赖锁文件 `uv.lock` 由 uv 自动生成，改依赖后用 `uv lock` 更新，不要手动编辑。
