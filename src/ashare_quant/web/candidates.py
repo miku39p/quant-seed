@@ -2,6 +2,7 @@
 
 import json
 import re
+import threading
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -17,6 +18,7 @@ MAX_BATCH = 20
 SOURCES = ("ai", "demo", "rule")
 STATUSES = ("pending", "running", "passed", "rejected", "failed", "admitted")
 KEY_PATTERN = re.compile(r"^candidate_([1-9][0-9]*)$")
+_WRITE = threading.Lock()
 
 SCHEMA = """
     CREATE TABLE IF NOT EXISTS candidates (
@@ -41,7 +43,7 @@ SCHEMA = """
         created TEXT NOT NULL,
         updated TEXT NOT NULL
     );
-    CREATE INDEX IF NOT EXISTS candidates_expression ON candidates(expression);
+    CREATE UNIQUE INDEX IF NOT EXISTS candidates_expression ON candidates(expression);
     CREATE INDEX IF NOT EXISTS candidates_factor_key ON candidates(factor_key);
 """
 
@@ -158,7 +160,12 @@ def _screen_rows():
         plan_items = plan.get("items") or []
         by_key = {p.get("key"): p for p in plan_items if isinstance(p, dict)}
         if not items:
-            items = [dict(p, status="pending", stage="等待检验") for p in plan_items if isinstance(p, dict)]
+            if row["status"] in ("failed", "cancelled"):
+                reason = "任务已取消" if row["status"] == "cancelled" else "任务中断"
+                items = [dict(p, status="interrupted", stage="已中断", reason=reason)
+                         for p in plan_items if isinstance(p, dict)]
+            else:
+                items = [dict(p, status="pending", stage="等待检验") for p in plan_items if isinstance(p, dict)]
         else:
             merged = []
             for item in items:
@@ -186,7 +193,7 @@ def _run_entry(screen, item):
     plan = screen["plan"]
     run_id = item.get("run")
     removed = bool(run_id and not (results.RUNS / run_id / "manifest.json").is_file())
-    entry = dict(
+    return dict(
         job=screen["job"],
         label=screen["label"],
         created=screen["created"],
@@ -218,7 +225,6 @@ def _run_entry(screen, item):
         duplicate=item.get("duplicate"),
         fingerprint=item.get("fingerprint"),
     )
-    return entry
 
 
 def _fingerprint_for(entry):
@@ -228,42 +234,52 @@ def _fingerprint_for(entry):
     return _json([entry.get("snapshot"), entry.get("universe"), entry.get("params"), windows, entry.get("rules")])
 
 
-def _match_runs(row, screens):
+def _match_runs(row, screens, *, factor_exists):
     cid = row["id"]
     ckey = row["key"]
     fkey = row["factor_key"]
     expr = row["expression"]
     matched = []
     for screen in screens:
+        hit = None
         for item in screen["items"]:
             if (item.get("candidate_id") == cid
                     or item.get("key") == ckey
-                    or (fkey and item.get("key") == fkey)
-                    or (item.get("expression") and item.get("expression") == expr)):
-                matched.append(_run_entry(screen, item))
+                    or (factor_exists and fkey and item.get("key") == fkey)):
+                hit = item
                 break
+        if hit is None:
+            for item in screen["items"]:
+                if item.get("expression") and item.get("expression") == expr:
+                    hit = item
+                    break
+        if hit is not None:
+            matched.append(_run_entry(screen, hit))
     return matched
 
 
 def _hydrate(row, screens, live_factors, *, include_runs=False):
-    runs = _match_runs(row, screens)
     fkey = row["factor_key"]
-    factor_exists = bool(fkey and fkey in live_factors)
+    live = live_factors.get(fkey) if fkey else None
+    factor_exists = bool(live and live["expression"] == row["expression"])
+    runs = _match_runs(row, screens, factor_exists=factor_exists)
     active_job = any(r["job_status"] in ("queued", "running", "cancelling") for r in runs)
     finished = [r for r in runs if r["job_status"] not in ("queued", "running", "cancelling")]
+    completed = [r for r in finished if r["status"] != "interrupted"]
     if factor_exists:
         lifecycle = "admitted"
     elif active_job:
         lifecycle = "running"
-    elif any(r["status"] == "passed" for r in finished):
+    elif any(r["status"] == "passed" for r in completed):
         lifecycle = "passed"
-    elif finished and finished[0]["status"] == "rejected":
+    elif completed and completed[0]["status"] == "rejected":
         lifecycle = "rejected"
-    elif finished:
+    elif completed:
         lifecycle = "failed"
     else:
         lifecycle = "pending"
-    distinct = {_fingerprint_for(r) for r in runs}
+    non_interrupted = [r for r in runs if r["status"] != "interrupted"]
+    distinct = {_fingerprint_for(r) for r in non_interrupted}
     screen_count = len(runs)
     latest = None
     if runs:
@@ -293,7 +309,7 @@ def _hydrate(row, screens, live_factors, *, include_runs=False):
         "admitted_at": row["admitted_at"] if factor_exists else None,
         "lifecycle": lifecycle,
         "screen_count": screen_count,
-        "repeat_count": max(0, screen_count - len(distinct)),
+        "repeat_count": max(0, len(non_interrupted) - len(distinct)),
         "latest_screen": latest,
         "created": row["created"],
         "updated": row["updated"],
@@ -314,60 +330,78 @@ def _fetch_row(db, candidate_id):
     return row
 
 
-def _create_one(item, live_by_expr, screens, live_factors):
+def _validate_item(item):
     if not isinstance(item, dict) or set(item) != {"spec", "idea"}:
         raise ValueError("请提供候选公式和研究假设")
     spec, compiled = _clean_spec(item["spec"])
     idea = _clean_idea(item["idea"])
-    expression = compiled["expression"]
-    with database() as db:
-        existing = db.execute("SELECT * FROM candidates WHERE expression=? ORDER BY id LIMIT 1", (expression,)).fetchone()
-        if existing is not None:
-            return _hydrate(existing, screens, live_factors) | {"duplicate": True}
-        if expression in live_by_expr:
-            hit = live_by_expr[expression]
-            raise ValueError(f"公式已存在于因子实验：{hit['title']}（{hit['key']}）")
-        count = db.execute("SELECT COUNT(*) FROM candidates").fetchone()[0]
-        if count >= MAX_CANDIDATES:
-            raise ValueError(f"最多保存 {MAX_CANDIDATES} 个候选因子，请先清理")
-        now = _now()
-        cid = insert_row(db, "candidates", dict(
-            key="pending",
-            title=spec["title"],
-            description=spec["description"],
-            direction=spec["direction"],
-            expression=expression,
-            formula=compiled["formula"],
-            warmup=compiled["warmup"],
-            spec=_json(spec),
-            source=idea["source"],
-            model=idea["model"],
-            goal=idea["goal"],
-            reason=idea["reason"],
-            failure=idea["failure"],
-            note="",
-            created=now,
-            updated=now,
-        ))
-        update_row(db, "candidates", {"key": f"candidate_{cid}"}, "id=?", (cid,))
-        row = _fetch_row(db, cid)
-    return _hydrate(row, screens, live_factors) | {"duplicate": False}
+    return spec, compiled, idea
 
 
 def create(body):
     if not isinstance(body, dict):
         raise ValueError("请求格式无效")
-    screens = _screen_rows()
-    live_factors = _live_factors()
-    live_by_expr = {f["expression"]: f for f in live_factors.values()}
-    if "items" in body:
+    batch_mode = "items" in body
+    if batch_mode:
         if set(body) != {"items"}:
             raise ValueError("批量保存仅支持 items 字段")
         raw_items = body["items"]
         if not isinstance(raw_items, list) or not 1 <= len(raw_items) <= MAX_BATCH:
             raise ValueError(f"每次最多保存 1 至 {MAX_BATCH} 个候选因子")
-        return {"items": [_create_one(item, live_by_expr, screens, live_factors) for item in raw_items]}
-    return _create_one(body, live_by_expr, screens, live_factors)
+    else:
+        raw_items = [body]
+    prepared = [_validate_item(item) for item in raw_items]
+    with _WRITE:
+        screens = _screen_rows()
+        live_factors = _live_factors()
+        live_by_expr = {f["expression"]: f for f in live_factors.values()}
+        results_list = []
+        with database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            exprs = list({compiled["expression"] for _, compiled, _ in prepared})
+            marks = ", ".join("?" for _ in exprs)
+            by_expr = {
+                row["expression"]: row
+                for row in db.execute(f"SELECT * FROM candidates WHERE expression IN ({marks})", exprs).fetchall()
+            }
+            new_exprs = [expr for expr in exprs if expr not in by_expr]
+            for expr in new_exprs:
+                if expr in live_by_expr:
+                    hit = live_by_expr[expr]
+                    raise ValueError(f"公式已存在于因子实验：{hit['title']}（{hit['key']}）")
+            count = db.execute("SELECT COUNT(*) FROM candidates").fetchone()[0]
+            if count + len(new_exprs) > MAX_CANDIDATES:
+                raise ValueError(f"最多保存 {MAX_CANDIDATES} 个候选因子，请先清理")
+            now = _now()
+            for spec, compiled, idea in prepared:
+                expr = compiled["expression"]
+                if expr in by_expr:
+                    results_list.append((by_expr[expr], True))
+                    continue
+                cid = insert_row(db, "candidates", dict(
+                    key="pending",
+                    title=spec["title"],
+                    description=spec["description"],
+                    direction=spec["direction"],
+                    expression=expr,
+                    formula=compiled["formula"],
+                    warmup=compiled["warmup"],
+                    spec=_json(spec),
+                    source=idea["source"],
+                    model=idea["model"],
+                    goal=idea["goal"],
+                    reason=idea["reason"],
+                    failure=idea["failure"],
+                    note="",
+                    created=now,
+                    updated=now,
+                ))
+                update_row(db, "candidates", {"key": f"candidate_{cid}"}, "id=?", (cid,))
+                row = _fetch_row(db, cid)
+                by_expr[expr] = row
+                results_list.append((row, False))
+        hydrated = [_hydrate(row, screens, live_factors) | {"duplicate": is_dup} for row, is_dup in results_list]
+        return {"items": hydrated} if batch_mode else hydrated[0]
 
 
 def _record_bridge(row):
@@ -392,8 +426,7 @@ def find_candidate_record(key):
     """Return a CustomFactor-compatible dict for screening only; never in public catalog."""
     if not isinstance(key, str) or not DATABASE.is_file():
         return None
-    match = KEY_PATTERN.fullmatch(key)
-    if not match:
+    if not KEY_PATTERN.fullmatch(key):
         return None
     with database() as db:
         row = db.execute("SELECT * FROM candidates WHERE key=?", (key,)).fetchone()
@@ -401,12 +434,17 @@ def find_candidate_record(key):
 
 
 def find_by_factor_key(key):
-    """Locate the originating candidate record when re-screening an admitted custom factor."""
+    """Locate the originating candidate record when re-screening an unmodified admitted factor."""
     if not isinstance(key, str) or not key or not DATABASE.is_file():
+        return None
+    live = lab.find_factor(key)
+    if live is None:
         return None
     with database() as db:
         row = db.execute("SELECT * FROM candidates WHERE factor_key=? ORDER BY id DESC LIMIT 1", (key,)).fetchone()
-    return None if row is None else _record_bridge(row)
+    if row is None or live["expression"] != row["expression"]:
+        return None
+    return _record_bridge(row)
 
 
 def listing(status=None, query=""):
@@ -479,34 +517,38 @@ def detail(candidate_id):
 def update(candidate_id, body):
     if not isinstance(body, dict) or not body or set(body) - {"title", "note"}:
         raise ValueError("只能修改名称和备注")
-    if not DATABASE.is_file():
-        raise FileNotFoundError("候选因子不存在或已删除")
     changes = {}
     if "title" in body:
         changes["title"] = _text(body["title"], "因子名称", 1, 64)
     if "note" in body:
         changes["note"] = _text(body["note"], "备注", 0, 1000, multiline=True)
-    with database() as db:
-        row = _fetch_row(db, candidate_id)
-        if "title" in changes:
-            spec = json.loads(row["spec"])
-            spec["title"] = changes["title"]
-            changes["spec"] = _json(spec)
-        changes["updated"] = _now()
-        update_row(db, "candidates", changes, "id=?", (candidate_id,))
-    return detail(candidate_id)
+    with _WRITE:
+        if not DATABASE.is_file():
+            raise FileNotFoundError("候选因子不存在或已删除")
+        with database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = _fetch_row(db, candidate_id)
+            if "title" in changes:
+                spec = json.loads(row["spec"])
+                spec["title"] = changes["title"]
+                changes["spec"] = _json(spec)
+            changes["updated"] = _now()
+            update_row(db, "candidates", changes, "id=?", (candidate_id,))
+        return detail(candidate_id)
 
 
 def delete(candidate_id):
-    if not DATABASE.is_file():
-        raise FileNotFoundError("候选因子不存在或已删除")
-    cand = detail(candidate_id)
-    if cand["lifecycle"] == "running":
-        raise jobs.Busy("该候选正在排队或筛选中，请等待任务结束后再删除")
-    with database() as db:
-        _fetch_row(db, candidate_id)
-        db.execute("DELETE FROM candidates WHERE id=?", (candidate_id,))
-    return {"ok": True}
+    with _WRITE:
+        if not DATABASE.is_file():
+            raise FileNotFoundError("候选因子不存在或已删除")
+        cand = detail(candidate_id)
+        if cand["lifecycle"] == "running":
+            raise jobs.Busy("该候选正在排队或筛选中，请等待任务结束后再删除")
+        with database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            _fetch_row(db, candidate_id)
+            db.execute("DELETE FROM candidates WHERE id=?", (candidate_id,))
+        return {"ok": True}
 
 
 def admit(candidate_id, body):
@@ -515,35 +557,42 @@ def admit(candidate_id, body):
     force = body.get("force", False)
     if type(force) is not bool:
         raise ValueError("force 必须为布尔值")
-    cand = detail(candidate_id)
-    if cand["lifecycle"] == "admitted":
-        raise jobs.Busy(f"该候选已入库为 {cand['factor_key']}")
-    live_factors = _live_factors()
-    for factor in live_factors.values():
-        if factor["expression"] == cand["expression"]:
-            raise ValueError(f"因子实验中已有相同公式：{factor['title']}（{factor['key']}）")
-    if cand["lifecycle"] != "passed" and not force:
-        raise ValueError("该候选尚未通过自动筛选，请先完成筛选或在确认框中勾选人工破格入库")
-    spec = dict(cand["spec"])
-    if "title" in body:
-        spec["title"] = _text(body["title"], "因子名称", 1, 64)
-    if "description" in body:
-        spec["description"] = _text(body["description"], "因子说明", 0, 300, multiline=True)
-    note = cand["note"]
-    if "note" in body:
-        note = _text(body["note"], "备注", 0, 1000, multiline=True)
-    saved = lab.create_factor(spec)
-    now = _now()
-    with database() as db:
-        _fetch_row(db, candidate_id)
-        update_row(db, "candidates", {
-            "title": spec["title"],
-            "description": spec["description"],
-            "spec": _json(spec),
-            "note": note,
-            "factor_id": saved["id"],
-            "factor_key": saved["key"],
-            "admitted_at": now,
-            "updated": now,
-        }, "id=?", (candidate_id,))
-    return detail(candidate_id)
+    title = _text(body["title"], "因子名称", 1, 64) if "title" in body else None
+    description = _text(body["description"], "因子说明", 0, 300, multiline=True) if "description" in body else None
+    note = _text(body["note"], "备注", 0, 1000, multiline=True) if "note" in body else None
+    with _WRITE:
+        cand = detail(candidate_id)
+        if cand["lifecycle"] == "admitted":
+            raise jobs.Busy(f"该候选已入库为 {cand['factor_key']}")
+        live_factors = _live_factors()
+        for factor in live_factors.values():
+            if factor["expression"] == cand["expression"]:
+                raise ValueError(f"因子实验中已有相同公式：{factor['title']}（{factor['key']}）")
+        if cand["lifecycle"] != "passed" and not force:
+            raise ValueError("该候选尚未通过自动筛选，请先完成筛选或在确认框中勾选人工破格入库")
+        spec = dict(cand["spec"])
+        if title is not None:
+            spec["title"] = title
+        if description is not None:
+            spec["description"] = description
+        new_note = cand["note"] if note is None else note
+        saved = lab.create_factor(spec)
+        try:
+            now = _now()
+            with database() as db:
+                db.execute("BEGIN IMMEDIATE")
+                _fetch_row(db, candidate_id)
+                update_row(db, "candidates", {
+                    "title": spec["title"],
+                    "description": spec["description"],
+                    "spec": _json(spec),
+                    "note": new_note,
+                    "factor_id": saved["id"],
+                    "factor_key": saved["key"],
+                    "admitted_at": now,
+                    "updated": now,
+                }, "id=?", (candidate_id,))
+        except BaseException:
+            lab.delete_factor(saved["id"])
+            raise
+        return detail(candidate_id)

@@ -100,14 +100,18 @@ function candidateCard(c, focusId) {
 }
 
 export async function renderCandidates(current, container, focusId = null) {
+  let stopped = false;
+  const prevDispose = dispose;
+  dispose = () => { stopped = true; prevDispose?.(); };
+  const active = () => !stopped && current === version && container.isConnected && factorFilter.tab === 'candidates';
   let items;
   try {
     items = await api('factor/candidates');
   } catch (err) {
-    if (current === version) container.innerHTML = `<section class="error" role="alert">${esc(err.message)}</section>`;
+    if (active()) container.innerHTML = `<section class="error" role="alert">${esc(err.message)}</section>`;
     return;
   }
-  if (current !== version || !container.isConnected) return;
+  if (!active()) return;
   if ($('candidateCount')) $('candidateCount').textContent = String(items.length);
 
   const byKey = new Map(items.map(c => [c.key, c]));
@@ -260,22 +264,23 @@ function openEditDialog(cand, onDone) {
       <button type="submit" class="primary" id="candEditSave">保存</button></div>
   </form>`;
   document.body.append(dialog);
+  const q = sel => dialog.querySelector(sel);
   dialog.onclose = () => dialog.remove();
-  $('candEditCancel').onclick = () => dialog.close();
-  dialog.querySelector('form').onsubmit = async e => {
+  q('#candEditCancel').onclick = () => dialog.close();
+  q('form').onsubmit = async e => {
     e.preventDefault();
-    const saveBtn = $('candEditSave');
+    const saveBtn = q('#candEditSave');
     saveBtn.disabled = true;
-    $('candEditError').textContent = '';
+    q('#candEditError').textContent = '';
     try {
       const updated = await factorApi('factor/candidates/' + cand.id, 'PATCH', {
-        title: $('candEditName').value.trim(),
-        note: $('candEditNote').value.trim(),
+        title: q('#candEditName').value.trim(),
+        note: q('#candEditNote').value.trim(),
       });
       dialog.close();
       onDone?.(updated);
     } catch (err) {
-      $('candEditError').textContent = err.message;
+      q('#candEditError').textContent = err.message;
       saveBtn.disabled = false;
     }
   };
@@ -293,19 +298,20 @@ function openDeleteDialog(cand, onDone) {
     <div class="row list"><button type="button" id="candDelCancel" autofocus>取消</button>
       <button type="button" class="confirmDelete" id="candDelConfirm">确认删除</button></div>`;
   document.body.append(dialog);
+  const q = sel => dialog.querySelector(sel);
   dialog.onclose = () => dialog.remove();
-  $('candDelCancel').onclick = () => dialog.close();
-  $('candDelConfirm').onclick = async () => {
-    const btn = $('candDelConfirm');
+  q('#candDelCancel').onclick = () => dialog.close();
+  q('#candDelConfirm').onclick = async () => {
+    const btn = q('#candDelConfirm');
     btn.disabled = true;
-    $('candDelError').textContent = '';
+    q('#candDelError').textContent = '';
     try {
       await factorApi('factor/candidates/' + cand.id, 'DELETE');
       picked.delete(cand.key);
       dialog.close();
       onDone?.();
     } catch (err) {
-      $('candDelError').textContent = err.message;
+      q('#candDelError').textContent = err.message;
       btn.disabled = false;
     }
   };
@@ -318,6 +324,7 @@ export async function openAdmitDialog(candOrState, onAdmitted) {
   dialog.setAttribute('aria-labelledby', 'admitTitle');
   dialog.innerHTML = '<h2 id="admitTitle">确认入库到因子实验</h2><p>正在读取候选详情…</p>';
   document.body.append(dialog);
+  const q = sel => dialog.querySelector(sel);
   dialog.onclose = () => dialog.remove();
   dialog.showModal();
   let cand = candOrState;
@@ -328,7 +335,7 @@ export async function openAdmitDialog(candOrState, onAdmitted) {
       dialog.innerHTML = `<h2 id="admitTitle">确认入库到因子实验</h2>
         <p class="error" role="alert">${esc(err.message)}</p>
         <div class="row list"><button type="button" id="admitCancel">关闭</button></div>`;
-      $('admitCancel').onclick = () => dialog.close();
+      q('#admitCancel').onclick = () => dialog.close();
       return;
     }
   }
@@ -346,19 +353,19 @@ export async function openAdmitDialog(candOrState, onAdmitted) {
     <div class="row list"><button type="button" id="admitCancel">取消</button>
       <button type="submit" class="primary" id="admitSubmit" ${passed ? '' : 'disabled'}>确认入库</button></div>
   </form>`;
-  $('admitCancel').onclick = () => dialog.close();
-  const forceBox = $('admitForce'), submitBtn = $('admitSubmit');
+  q('#admitCancel').onclick = () => dialog.close();
+  const forceBox = q('#admitForce'), submitBtn = q('#admitSubmit');
   if (forceBox) forceBox.onchange = () => { submitBtn.disabled = !forceBox.checked; };
-  dialog.querySelector('form').onsubmit = async e => {
+  q('form').onsubmit = async e => {
     e.preventDefault();
     if (!passed && !forceBox?.checked) return;
     submitBtn.disabled = true;
-    $('admitError').textContent = '';
+    q('#admitError').textContent = '';
     try {
       const updated = await factorApi('factor/candidates/' + cand.id + '/admit', 'POST', {
-        title: $('admitName').value.trim(),
-        description: $('admitDesc').value.trim(),
-        note: $('admitNote').value.trim(),
+        title: q('#admitName').value.trim(),
+        description: q('#admitDesc').value.trim(),
+        note: q('#admitNote').value.trim(),
         force: !passed && Boolean(forceBox?.checked),
       });
       opts = await api('options');
@@ -370,7 +377,7 @@ export async function openAdmitDialog(candOrState, onAdmitted) {
       notice(`已确认入库为正式自定义因子：${updated.title}（${updated.factor_key}）`);
       onAdmitted?.(updated);
     } catch (err) {
-      $('admitError').textContent = err.message;
+      q('#admitError').textContent = err.message;
       submitBtn.disabled = !passed && !forceBox?.checked;
     }
   };

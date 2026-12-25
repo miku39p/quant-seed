@@ -268,3 +268,129 @@ class CandidateTests(unittest.TestCase):
         # Delete confirmation of c2 works too, verifying list shrinks to 0.
         self.req("DELETE", f"factor/candidates/{c2['id']}")
         self.assertEqual(self.req("GET", "factor/candidates"), [])
+
+    def test_signal_tracks_isolation_and_cancelled_and_repeat_lifecycle(self):
+        c1 = self.req("POST", "factor/candidates", {"spec": MEAN_SPEC, "idea": MEAN_IDEA}, 201)
+        c2 = self.req("POST", "factor/candidates", {"spec": MOMENTUM_SPEC, "idea": MEAN_IDEA}, 201)
+        screen_body = {
+            "name": "隔离与取消",
+            "source": self.source,
+            "items": [{"key": c1["key"]}, {"key": c2["key"]}],
+            "periods": [{"start": self.days[8], "end": self.days[24]}, {"start": self.days[25], "end": self.days[42]}],
+            "rules": {"horizon": 2, "holdout": True, "neighbors": True},
+        }
+
+        # Cancelling a queued job on a brand-new candidate keeps lifecycle=pending and repeat_count=0.
+        queued_job = self.req("POST", "factor/screens", screen_body, 202)["id"]
+        jobs.cancel(queued_job)
+        after_cancel = self.req("GET", f"factor/candidates/{c1['id']}")
+        self.assertEqual(after_cancel["lifecycle"], "pending")
+        self.assertEqual(after_cancel["repeat_count"], 0)
+        self.assertEqual(after_cancel["runs"][0]["status"], "interrupted")
+
+        # Run to completion: un-admitted candidate batch runs must never leak into 每日选股.
+        job1 = self.req("POST", "factor/screens", screen_body, 202)["id"]
+        detail1 = self.run_job(job1)
+        by_key = {i["key"]: i for i in detail1["items"]}
+        self.assertEqual(by_key[c1["key"]]["status"], "passed")
+        self.assertEqual(by_key[c2["key"]]["status"], "rejected")
+
+        sources = self.req("GET", "signals/records")["sources"]
+        for src in sources:
+            for s in src["spec"]["strategies"]:
+                self.assertFalse(s["name"].startswith("candidate_"), f"leaked {s['name']} in {sources}")
+        self.req("POST", "signals/records", {
+            "action": "create", "run_id": by_key[c1["key"]]["run"], "case_key": "g1", "start": self.days[25],
+        }, 400)
+
+        # Unrevealed holdout validation row in trials.db must not count in trial_overlaps.
+        holdout_only = {
+            "name": "仅验证段",
+            "source": self.source,
+            "items": [{"key": c2["key"]}],
+            "periods": [{"start": self.days[25], "end": self.days[42]}],
+            "rules": {"horizon": 2, "holdout": False, "neighbors": False},
+        }
+        check_holdout = self.req("POST", "factor/screens/check", holdout_only)
+        self.assertEqual(check_holdout["items"][0]["trial_overlaps"], 0)
+
+        # Cancelling a queued job on a rejected candidate keeps lifecycle=rejected (not failed).
+        rej_cancel_job = self.req("POST", "factor/screens", holdout_only, 202)["id"]
+        jobs.cancel(rej_cancel_job)
+        c2_after = self.req("GET", f"factor/candidates/{c2['id']}")
+        self.assertEqual(c2_after["lifecycle"], "rejected")
+        self.assertEqual(c2_after["repeat_count"], 0)
+
+        # Running the exact same screening plan again increments repeat_count to 1.
+        job_repeat = self.req("POST", "factor/screens", screen_body, 202)["id"]
+        self.run_job(job_repeat)
+        c1_repeat = self.req("GET", f"factor/candidates/{c1['id']}")
+        self.assertEqual(c1_repeat["screen_count"], 3)
+        self.assertEqual(c1_repeat["repeat_count"], 1)
+
+    def test_failed_item_not_duplicate_atomic_batch_and_admitted_factor_mutation(self):
+        # Atomic batch creation: valid item must not commit when a later item fails validation.
+        self.req("POST", "factor/candidates", {
+            "items": [
+                {"spec": MEAN_SPEC, "idea": MEAN_IDEA},
+                {"spec": dict(MOMENTUM_SPEC, title=""), "idea": MEAN_IDEA},
+            ]
+        }, 400)
+        self.assertEqual(self.req("GET", "factor/candidates"), [])
+
+        # Multi-item screen where momentum(lookback=30) fails while MEAN candidate passes -> job succeeds,
+        # but failed momentum must NOT be flagged as an exact duplicate and skip_duplicates keeps it.
+        c1 = self.req("POST", "factor/candidates", {"spec": MEAN_SPEC, "idea": MEAN_IDEA}, 201)
+        mixed_body = {
+            "name": "部分失败",
+            "source": self.source,
+            "items": [{"key": c1["key"]}, {"key": "momentum", "params": {"lookback": 30}}],
+            "periods": [{"start": self.days[8], "end": self.days[24]}],
+            "rules": {"horizon": 2, "holdout": False, "neighbors": False},
+        }
+        job_mixed = self.req("POST", "factor/screens", mixed_body, 202)["id"]
+        detail_mixed = self.run_job(job_mixed)
+        self.assertEqual(detail_mixed["status"], "success")
+        self.assertEqual(detail_mixed["failed"], 1)
+        recheck = self.req("POST", "factor/screens/check", mixed_body)
+        by_k = {i["key"]: i for i in recheck["items"]}
+        self.assertEqual(by_k[c1["key"]]["duplicate"]["kind"], "exact")
+        self.assertIsNone(by_k["momentum"]["duplicate"])
+        job_retry = self.req("POST", "factor/screens", dict(mixed_body, skip_duplicates=True), 202)["id"]
+        detail_retry = self.req("GET", "factor/screens/" + job_retry)
+        self.assertEqual([i["key"] for i in detail_retry["plan"]["items"]], ["momentum"])
+        jobs.cancel(job_retry)
+
+        # Editing an admitted custom factor's formula reverts candidate from admitted to passed
+        # and isolates subsequent screens of the mutated formula.
+        admitted = self.req("POST", f"factor/candidates/{c1['id']}/admit", {}, 200)
+        fid = admitted["factor_id"]
+        fkey = admitted["factor_key"]
+        mutated_spec = dict(MEAN_SPEC, title="已修改均线", tree={
+            "kind": "call", "op": "Mean", "args": [{"kind": "field", "name": "$close"}, {"kind": "number", "value": 5}]
+        })
+        self.req("PUT", f"factor/lab/{fid}", mutated_spec, 200)
+        after_edit = self.req("GET", f"factor/candidates/{c1['id']}")
+        self.assertEqual(after_edit["lifecycle"], "passed")
+        self.assertFalse(after_edit["factor_exists"])
+        self.assertIsNone(after_edit["factor_key"])
+        job_mut = self.req("POST", "factor/screens", {
+            "name": "修改后筛选",
+            "source": self.source,
+            "items": [{"key": fkey}],
+            "periods": [{"start": self.days[8], "end": self.days[24]}],
+            "rules": {"horizon": 2, "holdout": False, "neighbors": False},
+        }, 202)["id"]
+        detail_mut = self.run_job(job_mut)
+        self.assertNotIn("candidate_id", detail_mut["items"][0])
+        self.assertEqual(self.req("GET", f"factor/candidates/{c1['id']}")["screen_count"], 1)
+
+        # Re-admit then delete from factor/lab -> candidate reverts to passed again.
+        readmitted = self.req("POST", f"factor/candidates/{c1['id']}/admit", {}, 200)
+        self.assertEqual(readmitted["lifecycle"], "admitted")
+        self.assertNotEqual(readmitted["factor_id"], fid)
+        self.req("DELETE", f"factor/lab/{readmitted['factor_id']}", expected=200)
+        after_del = self.req("GET", f"factor/candidates/{c1['id']}")
+        self.assertEqual(after_del["lifecycle"], "passed")
+        self.assertFalse(after_del["factor_exists"])
+

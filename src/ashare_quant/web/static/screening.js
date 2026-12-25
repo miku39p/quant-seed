@@ -114,9 +114,23 @@ function formPage(history,previous,ideas=[],candidates=[]){
       if(c.factor_key)proposed.set(c.factor_key,c.idea);
     }
   }
-  const preselected=plan?.items??ideas;
-  for(const item of preselected)if(item.idea)proposed.set(item.key,item.idea);
-  const skippedPre=ideas.filter(t=>!screenModels[t.key]).length;
+  const admittedByKey=new Map(), admittedById=new Map();
+  for(const c of candidates){
+    if(c.lifecycle==='admitted'&&c.factor_key&&screenModels[c.factor_key]){
+      admittedByKey.set(c.key,c.factor_key);
+      admittedById.set(c.id,c.factor_key);
+    }
+  }
+  const preselected=[];
+  const seenPre=new Set();
+  for(const item of plan?.items??ideas){
+    const mappedKey=admittedByKey.get(item.key)||admittedById.get(item.candidate_id)||item.key;
+    if(seenPre.has(mappedKey))continue;
+    seenPre.add(mappedKey);
+    preselected.push({...item,key:mappedKey});
+    if(item.idea)proposed.set(mappedKey,item.idea);
+  }
+  const skippedPre=ideas.length?preselected.filter(t=>!screenModels[t.key]).length:0;
   page.innerHTML=`${back}<h1>新建自动筛选</h1>
     <form id="form" novalidate>
       <section class="runSettings"><h2>研究设置</h2>
@@ -171,6 +185,7 @@ function formPage(history,previous,ideas=[],candidates=[]){
     return {name:$('screenName').value.trim(),source:source().value,periods:readPeriods(),items,rules,snapshot:opts.snapshot};
   }
   function clearDupUI(){
+    ++checkSeq;
     exactKeys=new Set();
     $('dupSummary').hidden=true;
     $('dupSummary').innerHTML='';
@@ -325,7 +340,7 @@ function candidate(item,plan,task){
   </details>`;
 }
 
-function detail(task){
+function detail(task,current){
   const p=task.plan;
   const opened=new Set([...page.querySelectorAll('details[open]')].map(el=>el.dataset.key));
   const ordered=['passed','running','waiting','pending','rejected','failed','interrupted'];
@@ -353,12 +368,20 @@ function detail(task){
   for(const el of page.querySelectorAll('details'))el.open=opened.has(el.dataset.key);
   page.querySelector('.batchBody').onclick=async e=>{
     const btn=e.target.closest('[data-admit-candidate]');
-    if(!btn)return;
+    if(!btn||btn.disabled)return;
     const cid=Number(btn.dataset.admitCandidate);
     const state=items.find(t=>t.candidate_state?.id===cid)?.candidate_state;
     if(!state)return;
-    const {openAdmitDialog}=await import('./candidates.js');
-    openAdmitDialog(state,()=>api(endpoint+'/'+encodeURIComponent(task.id)).then(detail));
+    btn.disabled=true;
+    try{
+      const {openAdmitDialog}=await import('./candidates.js');
+      if(current!==version||!btn.isConnected)return;
+      openAdmitDialog(state,()=>api(endpoint+'/'+encodeURIComponent(task.id)).then(updated=>{
+        if(current===version)detail(updated,current);
+      }));
+    }finally{
+      if(btn.isConnected)btn.disabled=false;
+    }
   };
 }
 
@@ -391,6 +414,6 @@ export async function screenPage(current,id,reuse){
     if(current===version)formPage(history,previous,[],candidates);
   }else{
     page.innerHTML=back+'<p>正在加载筛选详情…</p>';
-    watch(current,endpoint+'/'+encodeURIComponent(id),detail);
+    watch(current,endpoint+'/'+encodeURIComponent(id),task=>detail(task,current));
   }
 }

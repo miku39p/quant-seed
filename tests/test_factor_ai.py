@@ -259,4 +259,20 @@ class FactorAITests(unittest.TestCase):
             factor_ai._request((other_url, "my-secret", "models/custom"), [])
             self.assertEqual(provider.call_args.args[2]["model"], "models/custom")
 
+        os.environ.update(AI_BASE_URL=gemini_url, AI_API_KEY="my-secret", AI_MODEL="models/gemini-2.5-flash")
+        self.assertEqual(ai_config.status()["model"], "gemini-2.5-flash")
+        self.assertEqual(ai_config.configuration()["model"], "gemini-2.5-flash")
+
+    def test_multi_fence_json_and_text_validation(self):
+        first = json.dumps({"items": [{"key": "momentum", "reason": "趋势延续", "failure": "震荡"}]})
+        reply = f"```json\n{first}\n```\n说明：\n```text\n补充示例\n```"
+        self.assertEqual(factor_ai._parse_content(reply, "secret")["items"][0]["key"], "momentum")
+
+        os.environ.update(AI_BASE_URL="http://127.0.0.1:9999", AI_API_KEY="secret", AI_MODEL="test")
+        self.request(dict(self.body, prompt="坏\x00输入"), expected=400)
+        bad_title = dict(reason="趋势", failure="反转", direction="high", title="第一行\n第二行", formula=["Mean", "$close", 3])
+        with patch.object(factor_ai, "_request", return_value={"items": [bad_title]}):
+            self.request(dict(self.body, mode="generate", count=1), expected=400)
+
+
 

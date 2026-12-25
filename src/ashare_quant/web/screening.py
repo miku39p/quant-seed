@@ -113,7 +113,7 @@ def _prior_experiments(candidates, spec, windows):
                 SELECT id, created, label, status,
                        json_extract(payload, '$.screen') AS plan, result
                 FROM jobs JOIN screens ON job = id
-                WHERE status IN ('queued', 'running', 'cancelling', 'success')
+                WHERE status IN ('queued', 'running', 'success')
                 ORDER BY jobs.rowid DESC
             """).fetchall() if has_screens else []
         for row in rows:
@@ -135,7 +135,7 @@ def _prior_experiments(candidates, spec, windows):
                 if not isinstance(p_item, dict):
                     continue
                 res = by_key.get(p_item.get("key"), {})
-                if res.get("status") == "interrupted":
+                if res.get("status") in ("interrupted", "failed"):
                     continue
                 p_expr = p_item.get("expression", "")
                 p_identity = _signal_identity(p_item.get("key"), p_item.get("params", {}), p_expr)
@@ -148,7 +148,7 @@ def _prior_experiments(candidates, spec, windows):
                     "job": row["id"],
                     "label": row["label"],
                     "created": row["created"],
-                    "status": res.get("status") or ("pending" if row["status"] in ("queued", "running", "cancelling") else row["status"]),
+                    "status": res.get("status") or ("pending" if row["status"] in ("queued", "running") else row["status"]),
                     "reason": res.get("reason", ""),
                 }
                 for cand in candidates:
@@ -159,12 +159,16 @@ def _prior_experiments(candidates, spec, windows):
     trial_hits = {c["key"]: set() for c in candidates}
     if trials.DATABASE.is_file():
         with trials.database() as db:
-            has_trials = db.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='trials'"
-            ).fetchone()
-            t_rows = db.execute(
-                "SELECT DISTINCT run, start, end, context, parameters FROM trials WHERE status='success'"
-            ).fetchall() if has_trials else []
+            tables = {
+                r[0] for r in db.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('trials', 'validation')"
+                ).fetchall()
+            }
+            t_rows = db.execute("""
+                SELECT DISTINCT t.run, t.start, t.end, t.context, t.parameters
+                FROM trials t LEFT JOIN validation v ON t.run = v.run AND t.variant = v.variant
+                WHERE t.status = 'success' AND (t.role != 'validation' OR v.run IS NOT NULL)
+            """).fetchall() if tables == {"trials", "validation"} else []
         for t_row in t_rows:
             try:
                 t_params = json.loads(t_row["parameters"])

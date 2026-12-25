@@ -123,7 +123,8 @@ export function renderAI(container,config){
       try{
         const result=await api('factor/candidates',{items:needSave.map(item=>({spec:item.spec,idea:candidateIdea(item)}))});
         result.items.forEach((saved,idx)=>{
-          needSave[idx].key=saved.key;
+          const resolvedKey=saved.lifecycle==='admitted'&&saved.factor_key?saved.factor_key:saved.key;
+          needSave[idx].key=resolvedKey;
           needSave[idx].candidate_id=saved.id;
           needSave[idx].existing_candidate={id:saved.id,key:saved.key,lifecycle:saved.lifecycle,screen_count:saved.screen_count,factor_key:saved.factor_key};
         });
@@ -156,7 +157,8 @@ export function renderAI(container,config){
     $('aiSaveError').textContent='';
     try{
       const saved=await api('factor/candidates',{spec:item.spec,idea:candidateIdea(item)});
-      item.key=saved.key;
+      const resolvedKey=saved.lifecycle==='admitted'&&saved.factor_key?saved.factor_key:saved.key;
+      item.key=resolvedKey;
       item.candidate_id=saved.id;
       item.checked=true;
       item.existing_candidate={id:saved.id,key:saved.key,lifecycle:saved.lifecycle,screen_count:saved.screen_count,factor_key:saved.factor_key};
@@ -197,7 +199,8 @@ export function renderAI(container,config){
     pending={goal,kind,count,promise:api('factor/ai',{mode:kind,prompt:goal,count,provider:config.url||''}).then(result=>{
       last={...result,goal,kind,count,items:result.items.map(t=>{
         const existing=t.existing_candidate;
-        return {...t,key:t.key||existing?.key,candidate_id:existing?.id,checked:true};
+        const existingKey=existing?.lifecycle==='admitted'&&existing?.factor_key?existing.factor_key:existing?.key;
+        return {...t,key:t.key||existingKey,candidate_id:existing?.id,checked:true};
       })};
     })};
     state();

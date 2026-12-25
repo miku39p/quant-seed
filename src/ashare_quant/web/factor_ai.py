@@ -10,7 +10,7 @@ from . import ai_config, candidates, jobs
 from .models import catalog
 
 _BUSY = threading.Lock()
-_FENCED_JSON = re.compile(r"```(?:json)?\s*(\{.*\})\s*```", re.IGNORECASE | re.DOTALL)
+_FENCED_JSON = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.IGNORECASE | re.DOTALL)
 
 
 def _parse_content(content, key):
@@ -104,22 +104,30 @@ def _tree(value, depth=1):
     raise ValueError
 
 
-def _text(value, limit):
-    if (not isinstance(value, str) or not 0 < len(value.strip()) <= limit
-            or any(not ch.isprintable() and ch not in "\n\r\t" for ch in value)):
+def _text(value, limit, *, multiline=False):
+    if not isinstance(value, str):
         raise ValueError
-    return value.strip()
+    if multiline:
+        clean = value.replace("\r\n", "\n").replace("\r", "\n").replace("\t", " ").strip()
+        if not 0 < len(clean) <= limit or any(not ch.isprintable() and ch != "\n" for ch in clean):
+            raise ValueError
+        return clean
+    clean = value.strip()
+    if not 0 < len(clean) <= limit or any(ord(ch) < 32 or not ch.isprintable() for ch in clean):
+        raise ValueError
+    return clean
 
 
 def _candidate(mode, row, models):
     if not isinstance(row, dict):
         raise ValueError
-    reason, failure = _text(row["reason"], 140), _text(row["failure"], 140)
+    reason = _text(row["reason"], 140, multiline=True)
+    failure = _text(row["failure"], 140, multiline=True)
     if mode == "select":
         key = row["key"]
         item = models[key]
         return dict(key=key, title=item["title"], formula=item.get("formula", ""), reason=reason, failure=failure)
-    title = _text(row["title"], 64)
+    title = _text(row["title"], 64, multiline=False)
     spec = dict(title=title, direction=row["direction"], tree=_tree(row["formula"]),
                 description=f"{reason} 失效条件为{failure}", parameters={})
     compiled = lab.compile_factor(spec)
@@ -134,8 +142,10 @@ def propose(body):
     mode, prompt, count = body["mode"], body["prompt"], body["count"]
     if mode not in ("select", "generate") or type(count) is not int or not 1 <= count <= 5:
         raise ValueError("请选择有效模式和 1 至 5 个候选")
-    if not isinstance(prompt, str) or not 1 <= len(prompt.strip()) <= 500:
-        raise ValueError("请填写 1 至 500 字的研究方向")
+    try:
+        prompt = _text(prompt, 500, multiline=True)
+    except ValueError:
+        raise ValueError("请填写 1 至 500 字的研究方向，不能包含控制字符") from None
     settings = ai_config.settings()
     info = ai_config.status(settings)
     if "provider" in body and body["provider"] != info.get("url", ""):

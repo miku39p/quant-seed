@@ -54,7 +54,8 @@ def status(values=None):
         _endpoint(url)
     except ValueError:
         return dict(mode="unconfigured")
-    if (any(not value or value == fake for value, fake in zip(values, _DEMO))
+    model = _normalize_model(url, model)
+    if (any(not value or value == fake for value, fake in zip((url, key, model), _DEMO))
             or not key.isascii() or not key.isprintable() or len(model) > 100 or key in model or key in url):
         return dict(mode="unconfigured")
     return dict(mode="live", model=model, url=url)
@@ -122,6 +123,8 @@ def configuration():
         url = ""
     if url == _DEMO[0] or (key and key in url):
         url = ""
+    if url:
+        model = _normalize_model(url, model)
     if model == _DEMO[2] or (key and key in model):
         model = ""
     return dict(url=url, model=model, has_key=bool(url and key and key != _DEMO[1]),
