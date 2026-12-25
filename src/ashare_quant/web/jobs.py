@@ -12,6 +12,7 @@ import threading
 import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from hashlib import sha256
 from pathlib import Path
 from uuid import uuid4
 
@@ -55,7 +56,9 @@ def initialize():
             status TEXT, stage TEXT, progress INTEGER DEFAULT 0, run_id TEXT, error TEXT,
             started REAL, seconds REAL, peak_mb INTEGER, last_stage TEXT)""")
         db.execute("CREATE INDEX IF NOT EXISTS job_status ON jobs(status)")
-        db.execute("CREATE TABLE IF NOT EXISTS requests (token TEXT PRIMARY KEY, job TEXT NOT NULL)")
+        db.execute("CREATE TABLE IF NOT EXISTS requests (token TEXT PRIMARY KEY, job TEXT NOT NULL, screen_hash TEXT)")
+        if "screen_hash" not in {r["name"] for r in db.execute("PRAGMA table_info(requests)")}:
+            db.execute("ALTER TABLE requests ADD COLUMN screen_hash TEXT")
         db.execute("""CREATE TABLE IF NOT EXISTS screens (
             job TEXT PRIMARY KEY REFERENCES jobs(id), result TEXT, active_run TEXT, done INTEGER DEFAULT 0)""")
         db.execute("CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, stamp TEXT, summary TEXT)")
@@ -72,7 +75,24 @@ def _job_key(payload):
     return dict(payload, screen=screen)
 
 
-def submit(payload, limit=10, token=None):
+def screen_request_hash(body):
+    # Bind the token to the original request, before snapshot resolution and duplicate filtering.
+    return sha256(json.dumps(body, sort_keys=True, allow_nan=False, separators=(",", ":")).encode()).hexdigest()
+
+
+def screen_replay(token, request_hash):
+    if not token:
+        return None
+    with database() as db:
+        prior = db.execute("SELECT job,screen_hash FROM requests WHERE token=?", (token,)).fetchone()
+    if prior is None or prior["screen_hash"] is None:
+        return None  # Older requests are compared using their prepared payload in submit().
+    if prior["screen_hash"] != request_hash:
+        raise Busy("提交编号已用于其他参数，请重新提交")
+    return prior["job"]
+
+
+def submit(payload, limit=10, token=None, *, screen_hash=None):
     if token is not None and not re.fullmatch(r"[a-zA-Z0-9_-]{8,80}", token):
         raise ValueError("提交编号无效")
     raw = json.dumps(payload, allow_nan=False)
@@ -80,8 +100,12 @@ def submit(payload, limit=10, token=None):
     with database() as db:
         db.execute("BEGIN IMMEDIATE")
         if token:
-            prior = db.execute("SELECT id,payload FROM jobs JOIN requests ON job=id WHERE token=?", (token,)).fetchone()
+            prior = db.execute("SELECT id,payload,screen_hash FROM jobs JOIN requests ON job=id WHERE token=?", (token,)).fetchone()
             if prior:
+                if prior["screen_hash"] is not None:
+                    if prior["screen_hash"] != screen_hash:
+                        raise Busy("提交编号已用于其他参数，请重新提交")
+                    return prior["id"]
                 if _job_key(json.loads(prior["payload"])) != key_payload:
                     raise Busy("提交编号已用于其他参数，请重新提交")
                 return prior["id"]
@@ -97,7 +121,7 @@ def submit(payload, limit=10, token=None):
             if "screen" in payload:
                 db.execute("INSERT INTO screens(job) VALUES(?)", (key,))
         if token:
-            db.execute("INSERT INTO requests VALUES(?,?)", (token, key))
+            db.execute("INSERT INTO requests(token,job,screen_hash) VALUES(?,?,?)", (token, key, screen_hash))
     return key
 
 

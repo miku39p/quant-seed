@@ -110,19 +110,55 @@ def _clean_idea(raw):
     return dict(source=source, model=model, goal=goal, reason=reason, failure=failure)
 
 
-def _clean_spec(raw):
+def validate_formula(tree, params):
+    """Check Qlib input types after lab validation, before loading any price data."""
+    comparisons = {"Gt", "Ge", "Lt", "Le", "Eq", "Ne"}
+    minimum = {"Std": 2, "Var": 2, "Corr": 2, "Cov": 2, "Skew": 3, "Kurt": 4,
+               "Slope": 2, "Rsquare": 2, "Resi": 2}
+
+    def scalar(node):
+        if node["kind"] == "param":
+            return params[node["name"]]
+        return node.get("value")
+
+    def visit(node):
+        if node["kind"] == "field":
+            return "series"
+        if node["kind"] != "call":
+            return "scalar"
+        op, args = node["op"], node["args"]
+        kinds = [visit(arg) for arg in args]
+        if all(k == "scalar" for k in kinds):
+            raise ValueError(f"{op} 不能仅对常数运算，请直接填写计算后的数值")
+        if op in ("Not", "And", "Or"):
+            if any(k != "bool" for k in kinds):
+                raise ValueError(f"{op} 的输入须为比较或逻辑条件")
+            return "bool"
+        if op == "If":
+            if kinds[0] != "bool":
+                raise ValueError("If 的首个输入须为比较或逻辑条件")
+            return "bool" if kinds[1:] == ["bool", "bool"] else "series"
+        if op in ("Corr", "Cov") and "scalar" in kinds[:2]:
+            raise ValueError(f"{op} 需要两条行情序列")
+        if op in minimum and scalar(args[-1]) < minimum[op]:
+            raise ValueError(f"{op} 窗口至少为 {minimum[op]} 日")
+        if op == "Div":
+            divisor = args[1]
+            if scalar(divisor) == 0 or (divisor.get("op") == "Sub" and divisor["args"][0] == divisor["args"][1]):
+                raise ValueError("候选公式的除数不能恒为零")
+        return "bool" if op in comparisons else "series"
+
+    visit(tree)
+
+
+def clean_spec(raw):
     spec = lab._clean_spec(raw, require_text=True)
+    preview = lab.compile_factor(spec, calculate_warmup=False)
+    validate_formula(spec["tree"], preview["params"])
     compiled = lab.compile_factor(spec)
     if "$" not in compiled["expression"] or compiled["warmup"] > 2500:
         raise ValueError("候选公式必须引用行情字段且预热窗口不超过 2500 日")
-    stored = {
-        "title": spec["title"],
-        "description": spec["description"],
-        "direction": spec["direction"],
-        "tree": spec["tree"],
-        "parameters": spec["parameters"],
-    }
-    return stored, compiled
+    return spec, compiled
 
 
 def _idea_dict(row):
@@ -142,6 +178,8 @@ def _live_factors():
 
 
 def _screen_rows():
+    from .screening import _set_peer_fingerprints
+
     if not (jobs.STATE / "jobs.db").is_file():
         return []
     with jobs.database() as db:
@@ -166,6 +204,9 @@ def _screen_rows():
         if not isinstance(plan, dict):
             continue
         plan_items = plan.get("items") or []
+        if plan_items and all(isinstance(p, dict) and p.get("signal_key") and p.get("fingerprint")
+                              for p in plan_items):
+            _set_peer_fingerprints(plan_items)
         by_key = {p.get("key"): p for p in plan_items if isinstance(p, dict)}
         if not items:
             if row["status"] in ("failed", "cancelled"):
@@ -181,7 +222,9 @@ def _screen_rows():
                     continue
                 base = by_key.get(item.get("key"), {})
                 entry = dict(item)
-                for field in ("candidate_id", "expression", "fingerprint", "signal_key", "duplicate", "labels", "formula", "params"):
+                if base.get("fingerprint"):
+                    entry["fingerprint"] = base["fingerprint"]
+                for field in ("candidate_id", "expression", "signal_key", "duplicate", "labels", "formula", "params"):
                     if field not in entry and field in base:
                         entry[field] = base[field]
                 if row["status"] in ("failed", "cancelled") and entry.get("status") in ("running", "pending", "waiting"):
@@ -212,6 +255,7 @@ def _run_entry(screen, item):
         holdout=bool(plan.get("rules", {}).get("holdout")),
         windows=plan.get("windows", []),
         rules=plan.get("rules", {}),
+        expression=item.get("expression"),
         params=item.get("params", {}),
         labels=item.get("labels", {}),
         status=item.get("status", "pending"),
@@ -267,6 +311,27 @@ def _match_runs(row, screens, *, factor_exists):
     return matched
 
 
+def _passed_variants(spec, default_expression, runs):
+    """Only offer parameters that reproduce the actual scored expression of a successful run."""
+    defaults = {k: v["default"] for k, v in spec["parameters"].items()}
+    variants = []
+    for run in runs:
+        if run["job_status"] != "success" or run["status"] != "passed" or not run["expression"]:
+            continue
+        # Equivalent expressions can come from a different parameter schema.
+        params = defaults
+        if run["expression"] != default_expression:
+            try:
+                compiled = lab.compile_factor(spec, params=run["params"], calculate_warmup=False)
+            except ValueError:
+                continue
+            if compiled["expression"] != run["expression"]:
+                continue
+            params = compiled["params"]
+        variants.append(dict(job=run["job"], label=run["label"], params=params, expression=run["expression"]))
+    return variants
+
+
 def _hydrate(row, screens, live_factors, *, include_runs=False):
     fkey = row["factor_key"]
     live = live_factors.get(fkey) if fkey else None
@@ -275,11 +340,13 @@ def _hydrate(row, screens, live_factors, *, include_runs=False):
     active_job = any(r["job_status"] in ("queued", "running", "cancelling") for r in runs)
     finished = [r for r in runs if r["job_status"] not in ("queued", "running", "cancelling")]
     completed = [r for r in finished if r["status"] != "interrupted"]
+    spec = json.loads(row["spec"])
+    variants = _passed_variants(spec, row["expression"], completed)
     if factor_exists:
         lifecycle = "admitted"
     elif active_job:
         lifecycle = "running"
-    elif any(r["status"] == "passed" for r in completed):
+    elif variants:
         lifecycle = "passed"
     elif completed and completed[0]["status"] == "rejected":
         lifecycle = "rejected"
@@ -294,7 +361,6 @@ def _hydrate(row, screens, live_factors, *, include_runs=False):
     if runs:
         head = runs[0]
         latest = {k: head[k] for k in ("job", "label", "created", "job_status", "status", "stage", "reason", "score", "run", "removed")}
-    spec = json.loads(row["spec"])
     data = {
         "id": row["id"],
         "key": row["key"],
@@ -317,6 +383,7 @@ def _hydrate(row, screens, live_factors, *, include_runs=False):
         "factor_exists": factor_exists,
         "admitted_at": row["admitted_at"] if factor_exists else None,
         "lifecycle": lifecycle,
+        "active_job": active_job,
         "screen_count": screen_count,
         "repeat_count": max(0, len(non_interrupted) - len(distinct)),
         "latest_screen": latest,
@@ -324,6 +391,7 @@ def _hydrate(row, screens, live_factors, *, include_runs=False):
         "updated": row["updated"],
     }
     if include_runs:
+        data["passed_variants"] = variants
         for r in runs:
             r.pop("fingerprint", None)
         data["runs"] = runs
@@ -342,7 +410,7 @@ def _fetch_row(db, candidate_id):
 def _validate_item(item):
     if not isinstance(item, dict) or set(item) != {"spec", "idea"}:
         raise ValueError("请提供候选公式和研究假设")
-    spec, compiled = _clean_spec(item["spec"])
+    spec, compiled = clean_spec(item["spec"])
     idea = _clean_idea(item["idea"])
     return spec, compiled, idea
 
@@ -504,6 +572,7 @@ def states_for_ids(ids):
             "id": item["id"],
             "key": item["key"],
             "lifecycle": item["lifecycle"],
+            "active_job": item["active_job"],
             "admitted": admitted,
             "factor_id": item["factor_id"] if admitted else None,
             "factor_key": item["factor_key"] if admitted else None,
@@ -551,7 +620,7 @@ def delete(candidate_id):
         if not DATABASE.is_file():
             raise FileNotFoundError("候选因子不存在或已删除")
         cand = detail(candidate_id)
-        if cand["lifecycle"] == "running":
+        if cand["active_job"]:
             raise jobs.Busy("该候选正在排队或筛选中，请等待任务结束后再删除")
         with database() as db:
             db.execute("BEGIN IMMEDIATE")
@@ -561,8 +630,11 @@ def delete(candidate_id):
 
 
 def admit(candidate_id, body):
-    if not isinstance(body, dict) or set(body) - {"title", "description", "note", "force"}:
+    if not isinstance(body, dict) or set(body) - {"title", "description", "note", "force", "screen_job"}:
         raise ValueError("入库参数无效")
+    job = body.get("screen_job")
+    if "screen_job" in body and (not isinstance(job, str) or not job):
+        raise ValueError("请选择有效的筛选记录")
     force = body.get("force", False)
     if type(force) is not bool:
         raise ValueError("force 必须为布尔值")
@@ -573,17 +645,33 @@ def admit(candidate_id, body):
         cand = detail(candidate_id)
         if cand["lifecycle"] == "admitted":
             raise jobs.Busy(f"该候选已入库为 {cand['factor_key']}")
-        live_factors = _live_factors()
-        for factor in live_factors.values():
-            if factor["expression"] == cand["expression"]:
-                raise ValueError(f"因子实验中已有相同公式：{factor['title']}（{factor['key']}）")
-        if cand["lifecycle"] != "passed" and not force:
+        if cand["active_job"]:
+            raise jobs.Busy("该候选正在排队或筛选中，请等待任务结束后再入库")
+        variant = next((v for v in cand["passed_variants"] if job is None or v["job"] == job), None)
+        if job is not None and not variant:
+            raise ValueError("该筛选记录未通过或与当前候选不匹配，请重新选择")
+        if not variant and not force:
             raise ValueError("该候选尚未通过自动筛选，请先完成筛选或在确认框中勾选人工破格入库")
         spec = dict(cand["spec"])
+        if variant:
+            spec["parameters"] = {k: dict(field, default=variant["params"][k])
+                                  for k, field in spec["parameters"].items()}
         if title is not None:
             spec["title"] = title
         if description is not None:
             spec["description"] = description
+        spec, compiled = clean_spec(spec)
+        expr = compiled["expression"]
+        if variant and expr != variant["expression"]:
+            raise ValueError("入库公式与筛选通过的公式不一致")
+        for factor in _live_factors().values():
+            if factor["expression"] == expr:
+                raise ValueError(f"因子实验中已有相同公式：{factor['title']}（{factor['key']}）")
+        with database() as db:
+            conflict = db.execute("SELECT key FROM candidates WHERE expression=? AND id<>?",
+                                  (expr, candidate_id)).fetchone()
+        if conflict:
+            raise ValueError(f"所选参数对应的公式已有候选 {conflict['key']}，请从该候选入库")
         new_note = cand["note"] if note is None else note
         saved = lab.create_factor(spec)
         try:
@@ -595,6 +683,9 @@ def admit(candidate_id, body):
                     "title": spec["title"],
                     "description": spec["description"],
                     "spec": _json(spec),
+                    "expression": expr,
+                    "formula": compiled["formula"],
+                    "warmup": compiled["warmup"],
                     "note": new_note,
                     "factor_id": saved["id"],
                     "factor_key": saved["key"],

@@ -14,7 +14,8 @@ from ashare_quant.cli import parse_args
 from ashare_quant.research import lab
 from ashare_quant.web import candidates, jobs, screening
 from ashare_quant.web.app import create_app
-from test_factor_lab import call
+from test_factor_lab import LOOKBACK, MEAN_CLOSE, call
+from test_web import http
 from test_screening import fixture
 
 
@@ -85,6 +86,123 @@ class CandidateTests(unittest.TestCase):
         jobs.worker(job_id)
         jobs.finish(job_id, "退出")
         return self.req("GET", "factor/screens/" + job_id)
+
+    def screen_body(self, *items):
+        return dict(name="复测", source=self.source, items=list(items),
+                    periods=[dict(start=self.days[8], end=self.days[24])], rules=dict(horizon=2))
+
+    def test_admit_uses_confirmed_passing_parameters(self):
+        spec = dict(MEAN_CLOSE, parameters={"lookback": dict(LOOKBACK, default=60)})
+        cand = candidates.create(dict(spec=spec, idea=MEAN_IDEA))
+        jobs_by_window = {}
+        for window in (4, 5):
+            body = self.screen_body(dict(key=cand["key"], params={"lookback": window}))
+            job = self.req("POST", "factor/screens", body, 202)["id"]
+            self.assertEqual(self.run_job(job)["passed"], 1)
+            jobs_by_window[window] = job
+        path = f"factor/candidates/{cand['id']}"
+        detail = self.req("GET", path)
+        self.assertEqual([v["params"]["lookback"] for v in detail["passed_variants"]], [5, 4])
+        self.req("POST", path + "/admit", {"screen_job": "missing"}, 400)
+        self.assertEqual(lab.list_factors(), [])
+        admitted = self.req("POST", path + "/admit", {"screen_job": jobs_by_window[4]})
+        self.assertEqual(admitted["lifecycle"], "admitted")
+        self.assertEqual(admitted["screen_count"], 2)
+        self.assertEqual(admitted["expression"], "Mean($close, 4)")
+        factor = lab.find_factor(admitted["factor_key"])
+        self.assertEqual(factor["parameters"]["lookback"]["default"], 4)
+        self.assertEqual(factor["expression"], admitted["expression"])
+        self.assertEqual(factor["warmup"], admitted["warmup"])
+        again = self.screen_body(dict(key=admitted["factor_key"]))
+        self.assertEqual(self.req("POST", "factor/screens/check", again)["exact_count"], 1)
+        aliases = self.screen_body(dict(key=admitted["factor_key"]), dict(key=cand["key"], params={"lookback": 5}))
+        self.req("POST", "factor/screens/check", aliases, 400)
+        lab.delete_factor(admitted["factor_id"])
+        latest = self.req("POST", path + "/admit", {})
+        self.assertEqual(latest["expression"], "Mean($close, 5)")
+
+    def test_legacy_screen_preserves_peers_and_parameters(self):
+        cand = candidates.create(dict(spec=MEAN_CLOSE, idea=MEAN_IDEA))
+        body = self.screen_body(dict(key=cand["key"], params={"lookback": 4}), dict(key="momentum", params={"lookback": 3}))
+        job = self.req("POST", "factor/screens", body, 202)["id"]
+        result = self.run_job(job)
+        self.assertEqual(result["items"][0]["status"], "passed")
+        with jobs.database() as db:
+            payload = json.loads(db.execute("SELECT payload FROM jobs WHERE id=?", (job,)).fetchone()[0])
+            for item in payload["screen"]["items"]:
+                item["fingerprint"] = item.pop("solo_fingerprint")
+                item.pop("rank_key", None)
+            db.execute("UPDATE jobs SET payload=? WHERE id=?", (json.dumps(payload), job))
+            # Older results may only have the scored expression and parameters in the plan.
+            minimal = [dict(key=i["key"], status=i["status"]) for i in result["items"]]
+            db.execute("UPDATE screens SET result=? WHERE job=?", (json.dumps(minimal), job))
+        self.assertEqual(self.req("POST", "factor/screens/check", body)["exact_count"], 2)
+        alone = self.screen_body(body["items"][0])
+        self.assertEqual(self.req("POST", "factor/screens/check", alone)["exact_count"], 0)
+        self.assertEqual(candidates.admit(cand["id"], {"screen_job": job})["expression"], "Mean($close, 4)")
+
+    def test_candidate_window_checked_again_when_screening(self):
+        spec = dict(MEAN_CLOSE, tree=dict(MEAN_CLOSE["tree"], op="Std"))
+        cand = candidates.create(dict(spec=spec, idea=MEAN_IDEA))
+        body = self.screen_body(dict(key=cand["key"], params={"lookback": 1}))
+        self.req("POST", "factor/screens", body, 400)
+
+    def test_correlation_rejection_is_specific_to_peer_set(self):
+        a = candidates.create(dict(spec=MEAN_SPEC, idea=MEAN_IDEA))
+        b = candidates.create(dict(spec=dict(MEAN_SPEC, tree=dict(kind="field", name="$close")), idea=MEAN_IDEA))
+        both = self.screen_body(dict(key=a["key"]), dict(key=b["key"]))
+        job = self.req("POST", "factor/screens", both, 202)["id"]
+        result = self.run_job(job)
+        self.assertIn("相关性", result["items"][1]["reason"])
+        reversed_body = dict(both, items=both["items"][::-1])
+        self.assertEqual(self.req("POST", "factor/screens/check", reversed_body)["exact_count"], 2)
+        alone = self.screen_body(dict(key=b["key"]))
+        check = self.req("POST", "factor/screens/check", alone)
+        self.assertEqual((check["exact_count"], check["overlap_count"]), (0, 1))
+        retry = self.req("POST", "factor/screens", dict(alone, skip_duplicates=True), 202)["id"]
+        self.assertEqual(self.run_job(retry)["passed"], 1)
+        self.assertEqual(candidates.detail(b["id"])["repeat_count"], 0)
+
+    def test_admitted_candidate_cannot_be_deleted_during_rescreen(self):
+        cand = candidates.create(dict(spec=MEAN_SPEC, idea=MEAN_IDEA))
+        admitted = candidates.admit(cand["id"], {"force": True})
+        body = self.screen_body(dict(key=admitted["factor_key"]))
+        job = self.req("POST", "factor/screens", body, 202)["id"]
+        path = f"factor/candidates/{cand['id']}"
+        for status in ("queued", "running", "cancelling"):
+            with jobs.database() as db:
+                db.execute("UPDATE jobs SET status=? WHERE id=?", (status, job))
+            self.req("DELETE", path, expected=409)
+            self.assertTrue(self.req("GET", path)["active_job"])
+        jobs.finish(job, "退出")
+        self.req("DELETE", path)
+        self.assertIsNotNone(lab.find_factor(admitted["factor_key"]))
+
+    def test_skip_duplicates_replay_precedes_history_lookup(self):
+        def submit(body, token, expected):
+            status, raw = asyncio.run(http(self.app, "/api/factor/screens", body,
+                                           extra={"idempotency-key": token}))
+            self.assertEqual(status, expected, raw)
+            return json.loads(raw).get("id")
+
+        body = dict(self.screen_body({"key": "momentum", "params": {"lookback": 3}}), skip_duplicates=True)
+        job = submit(body, "same_token", 202)
+        self.assertEqual(submit(body, "same_token", 202), job)
+        self.run_job(job)
+        self.assertEqual(submit(body, "same_token", 202), job)
+        submit(dict(body, name="不同研究"), "same_token", 409)
+        submit(dict(body, skip_duplicates=False), "same_token", 409)
+        submit(body, "fresh_token", 400)
+
+    def test_legacy_request_migration_keeps_existing_tokens(self):
+        with jobs.database() as db:
+            db.execute("ALTER TABLE requests RENAME TO new_requests")
+            db.execute("CREATE TABLE requests (token TEXT PRIMARY KEY, job TEXT NOT NULL)")
+            db.execute("INSERT INTO requests VALUES('legacy_token', 'old_job')")
+        jobs.initialize()
+        jobs.initialize()
+        with jobs.database() as db:
+            self.assertEqual(tuple(db.execute("SELECT job,screen_hash FROM requests").fetchone()), ("old_job", None))
 
     def test_crud_dedup_isolation_and_batch_create(self):
         self.assertTrue(self.req("GET", "options")["candidates"])
@@ -236,12 +354,12 @@ class CandidateTests(unittest.TestCase):
         # Re-screening via admitted custom_X still recognizes exact duplicate from candidate_1 and traces back.
         admitted_check = self.req("POST", "factor/screens/check", dict(
             screen_body,
-            items=[{"key": admitted["factor_key"]}],
+            items=[{"key": admitted["factor_key"]}, {"key": forced["factor_key"]}],
         ))
-        self.assertEqual(admitted_check["exact_count"], 1)
+        self.assertEqual(admitted_check["exact_count"], 2)
         self.assertEqual(admitted_check["items"][0]["duplicate"]["job"], job1)
 
-        # Skipping exact duplicate keeps only the non-duplicate built-in item.
+        # A different peer changes correlation screening, so keep both items.
         mixed = dict(
             screen_body,
             name="跳过重复",
@@ -250,7 +368,7 @@ class CandidateTests(unittest.TestCase):
         )
         job2 = self.req("POST", "factor/screens", mixed, 202)["id"]
         detail2 = self.run_job(job2)
-        self.assertEqual([i["key"] for i in detail2["plan"]["items"]], ["momentum"])
+        self.assertEqual([i["key"] for i in detail2["plan"]["items"]], [admitted["factor_key"], "momentum"])
 
         # Re-running the admitted custom factor directly with overlap links back to candidate_1.
         job3 = self.req("POST", "factor/screens", dict(
@@ -261,7 +379,7 @@ class CandidateTests(unittest.TestCase):
         self.assertEqual(detail3["items"][0]["candidate_id"], c1["id"])
         self.assertEqual(detail3["items"][0]["duplicate"]["kind"], "overlap")
         trace_after = self.req("GET", f"factor/candidates/{c1['id']}")
-        self.assertEqual(trace_after["screen_count"], 2)
+        self.assertEqual(trace_after["screen_count"], 3)
         self.assertEqual(trace_after["repeat_count"], 0)
 
         # Deleting the candidate record keeps the admitted formal factor intact.
@@ -342,7 +460,7 @@ class CandidateTests(unittest.TestCase):
         self.assertEqual(self.req("GET", "factor/candidates"), [])
 
         # Multi-item screen where momentum(lookback=30) fails while MEAN candidate passes -> job succeeds,
-        # but failed momentum must NOT be flagged as an exact duplicate and skip_duplicates keeps it.
+        # a retry must keep the successful peer for correlation if momentum becomes usable.
         c1 = self.req("POST", "factor/candidates", {"spec": MEAN_SPEC, "idea": MEAN_IDEA}, 201)
         mixed_body = {
             "name": "部分失败",
@@ -357,11 +475,11 @@ class CandidateTests(unittest.TestCase):
         self.assertEqual(detail_mixed["failed"], 1)
         recheck = self.req("POST", "factor/screens/check", mixed_body)
         by_k = {i["key"]: i for i in recheck["items"]}
-        self.assertEqual(by_k[c1["key"]]["duplicate"]["kind"], "exact")
+        self.assertEqual(by_k[c1["key"]]["duplicate"]["kind"], "overlap")
         self.assertIsNone(by_k["momentum"]["duplicate"])
         job_retry = self.req("POST", "factor/screens", dict(mixed_body, skip_duplicates=True), 202)["id"]
         detail_retry = self.req("GET", "factor/screens/" + job_retry)
-        self.assertEqual([i["key"] for i in detail_retry["plan"]["items"]], ["momentum"])
+        self.assertEqual([i["key"] for i in detail_retry["plan"]["items"]], [c1["key"], "momentum"])
         jobs.cancel(job_retry)
 
         # Editing an admitted custom factor's formula reverts candidate from admitted to passed
@@ -386,7 +504,8 @@ class CandidateTests(unittest.TestCase):
         }, 202)["id"]
         detail_mut = self.run_job(job_mut)
         self.assertNotIn("candidate_id", detail_mut["items"][0])
-        self.assertEqual(self.req("GET", f"factor/candidates/{c1['id']}")["screen_count"], 1)
+        trace = self.req("GET", f"factor/candidates/{c1['id']}")
+        self.assertEqual([r["job"] for r in trace["runs"]], [job_retry, job_mixed])
 
         # Reverting the custom factor back to its original expression restores admitted state
         # without attaching the mutated formula's screen run to the candidate's trace.
@@ -394,7 +513,7 @@ class CandidateTests(unittest.TestCase):
         reverted = self.req("GET", f"factor/candidates/{c1['id']}")
         self.assertEqual(reverted["lifecycle"], "admitted")
         self.assertTrue(reverted["factor_exists"])
-        self.assertEqual(reverted["screen_count"], 1)
+        self.assertEqual(reverted["screen_count"], 2)
         self.assertNotIn(job_mut, [r["job"] for r in reverted["runs"]])
         self.req("PUT", f"factor/lab/{fid}", mutated_spec, 200)
 

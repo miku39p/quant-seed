@@ -91,10 +91,10 @@ function candidateCard(c, focusId) {
     <div class="tools list">
       ${admitted
         ? `<a class="btn subtle" href="#factor/lab/${c.factor_id}">查看因子实验 →</a>`
-        : `<button type="button" class="primary" data-admit="${c.id}">确认入库</button>`}
+        : `<button type="button" class="primary" data-admit="${c.id}" ${c.active_job ? 'disabled' : ''}>确认入库</button>`}
       <button type="button" class="subtle" data-screen-one="${esc(c.key)}">带入筛选</button>
       <button type="button" class="subtle" data-edit-candidate="${c.id}">改名 / 备注</button>
-      <button type="button" class="danger subtle" data-delete-candidate="${c.id}" ${c.lifecycle === 'running' ? 'disabled' : ''}>删除</button>
+      <button type="button" class="danger subtle" data-delete-candidate="${c.id}" ${c.active_job ? 'disabled' : ''}>删除</button>
     </div>
   </article>`;
 }
@@ -327,7 +327,7 @@ function openDeleteDialog(cand, onDone) {
   dialog.showModal();
 }
 
-export async function openAdmitDialog(candOrState, onAdmitted) {
+export async function openAdmitDialog(candOrState, onAdmitted, preferredJob = null) {
   const dialog = document.createElement('dialog');
   dialog.id = 'admitDialog';
   dialog.setAttribute('aria-labelledby', 'admitTitle');
@@ -336,24 +336,30 @@ export async function openAdmitDialog(candOrState, onAdmitted) {
   const q = sel => dialog.querySelector(sel);
   dialog.onclose = () => dialog.remove();
   dialog.showModal();
-  let cand = candOrState;
-  if (!cand.spec || cand.description === undefined) {
-    try {
-      cand = await api('factor/candidates/' + candOrState.id);
-    } catch (err) {
-      dialog.innerHTML = `<h2 id="admitTitle">确认入库到因子实验</h2>
-        <p class="error" role="alert">${esc(err.message)}</p>
-        <div class="row list"><button type="button" id="admitCancel">关闭</button></div>`;
-      q('#admitCancel').onclick = () => dialog.close();
-      return;
-    }
+  let cand;
+  try {
+    cand = await api('factor/candidates/' + candOrState.id);
+    if (cand.active_job) throw Error('该候选正在排队或筛选中，请等待任务结束后再入库');
+    if (cand.factor_exists) throw Error('该候选已入库，请刷新页面');
+  } catch (err) {
+    dialog.innerHTML = `<h2 id="admitTitle">确认入库到因子实验</h2>
+      <p class="error" role="alert">${esc(err.message)}</p>
+      <div class="row list"><button type="button" id="admitCancel">关闭</button></div>`;
+    q('#admitCancel').onclick = () => dialog.close();
+    return;
   }
   if (!dialog.open) return;
-  const passed = cand.lifecycle === 'passed';
+  const variants = cand.passed_variants;
+  const passed = variants.length > 0;
+  const selected = variants.find(v => v.job === preferredJob) || variants[0];
   dialog.innerHTML = `<form>
     <h2 id="admitTitle">确认入库到因子实验</h2>
-    <p><small>当前状态：${esc(LIFECYCLE_LABELS[cand.lifecycle] || cand.lifecycle)} · 公式 <code>${esc(cand.formula)}</code></small></p>
-    ${passed ? '' : '<p class="hint">该候选尚未通过自动筛选。如需强行入库供人工研究，请先勾选下方确认项。</p>'}
+    ${passed ? `<label>采用已通过的筛选记录<select id="admitJob">
+      ${variants.map(v => option(v.job, v.label + ' · ' + v.expression, selected.job)).join('')}
+    </select></label><p>该次筛选的参数将成为入库后的默认值。</p>`
+      : '<p class="hint">该候选尚未通过自动筛选。如需强行入库供人工研究，请先勾选下方确认项。</p>'}
+    <p>入库评分公式 <code id="admitExpression"></code></p>
+    <p id="admitParams"></p>
     <label>因子名称<input id="admitName" maxlength="64" required value="${esc(cand.title)}"></label>
     <label>因子说明<textarea id="admitDesc" maxlength="300" rows="3">${esc(cand.description || '')}</textarea></label>
     <label>入库备注<textarea id="admitNote" maxlength="1000" rows="3" placeholder="记录确认入库的原因与适用范围">${esc(cand.note || '')}</textarea></label>
@@ -363,12 +369,22 @@ export async function openAdmitDialog(candOrState, onAdmitted) {
       <button type="submit" class="primary" id="admitSubmit" ${passed ? '' : 'disabled'}>确认入库</button></div>
   </form>`;
   q('#admitCancel').onclick = () => dialog.close();
+  const source = q('#admitJob');
+  function showParams() {
+    const variant = variants.find(v => v.job === source?.value);
+    q('#admitExpression').textContent = variant?.expression ?? cand.expression;
+    q('#admitParams').textContent = Object.entries(cand.spec.parameters)
+      .map(([k, field]) => `${field.title || k} = ${variant?.params[k] ?? field.default}`).join(' · ');
+  }
+  if (source) source.onchange = showParams;
+  showParams();
   const forceBox = q('#admitForce'), submitBtn = q('#admitSubmit');
   if (forceBox) forceBox.onchange = () => { submitBtn.disabled = !forceBox.checked; };
   q('form').onsubmit = async e => {
     e.preventDefault();
     if (!passed && !forceBox?.checked) return;
     submitBtn.disabled = true;
+    if (source) source.disabled = true;
     q('#admitError').textContent = '';
     let updated;
     try {
@@ -376,10 +392,12 @@ export async function openAdmitDialog(candOrState, onAdmitted) {
         title: q('#admitName').value.trim(),
         description: q('#admitDesc').value.trim(),
         note: q('#admitNote').value.trim(),
+        ...(source ? {screen_job: source.value} : {}),
         force: !passed && Boolean(forceBox?.checked),
       });
     } catch (err) {
       q('#admitError').textContent = err.message;
+      if (source) source.disabled = false;
       submitBtn.disabled = !passed && !forceBox?.checked;
       return;
     }

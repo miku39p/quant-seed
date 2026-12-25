@@ -94,6 +94,20 @@ def _experiment_fingerprint(signal_identity, snapshot_name, spec, count, counts,
     return sha256(_canonical(payload)).hexdigest()
 
 
+def _rank_key(item):
+    # Keep the original candidate's tie-break priority after admission.
+    return item.get("rank_key", item["key"])
+
+
+def _set_peer_fingerprints(items):
+    # The correlation pass breaks Rank IC ties by key, regardless of checkbox order.
+    # Pre-upgrade plans stored the single-signal fingerprint in "fingerprint".
+    peers = [item["signal_key"] for item in sorted(items, key=_rank_key)]
+    for item in items:
+        base = item.setdefault("solo_fingerprint", item["fingerprint"])
+        item["fingerprint"] = sha256(_canonical([base, peers])).hexdigest()
+
+
 def _windows_overlap(left, right):
     return any(a["actual_start"] <= b["actual_end"] and a["actual_end"] >= b["actual_start"]
                for a in left for b in right)
@@ -131,19 +145,25 @@ def _prior_experiments(candidates, spec, windows):
             p_counts = prior_plan.get("counts") or [None]
             p_rules = prior_plan.get("rules") or {}
             p_template = {k: prior_plan.get(k) for k in ("cash", "benchmark", "trading")}
-            for p_item in prior_plan.get("items") or []:
-                if not isinstance(p_item, dict):
-                    continue
+            prior_signals = [i for i in prior_plan.get("items") or [] if isinstance(i, dict)]
+            for p_item in prior_signals:
+                identity = _signal_identity(p_item["key"], p_item.get("params", {}), p_item.get("expression"))
+                if not p_item.get("signal_key"):
+                    p_item["signal_key"] = sha256(_canonical(identity)).hexdigest()
+                if not p_item.get("fingerprint"):
+                    p_item["fingerprint"] = _experiment_fingerprint(
+                        identity, prior_plan.get("snapshot"), p_case, p_counts[0], p_counts,
+                        p_template, p_windows, DEFAULTS | p_rules,
+                    )
+            _set_peer_fingerprints(prior_signals)
+            partial = any(i.get("status") in ("failed", "interrupted") for i in by_key.values())
+            for p_item in prior_signals:
                 res = by_key.get(p_item.get("key"), {})
                 if res.get("status") in ("interrupted", "failed"):
                     continue
-                p_expr = p_item.get("expression", "")
-                p_identity = _signal_identity(p_item.get("key"), p_item.get("params", {}), p_expr)
-                p_sig = p_item.get("signal_key") or sha256(_canonical(p_identity)).hexdigest()
-                p_fp = p_item.get("fingerprint") or _experiment_fingerprint(
-                    p_identity, prior_plan.get("snapshot"), p_case, p_counts[0], p_counts,
-                    p_template, p_windows, DEFAULTS | p_rules,
-                )
+                # A failed peer may enter the correlation ranking on retry. Only
+                # independent first-stage rejections can be skipped in that case.
+                independent = res.get("status") == "rejected" and "score" not in res
                 entry = {
                     "job": row["id"],
                     "label": row["label"],
@@ -152,9 +172,9 @@ def _prior_experiments(candidates, spec, windows):
                     "reason": res.get("reason", ""),
                 }
                 for cand in candidates:
-                    if p_fp == cand["fingerprint"]:
+                    if p_item["fingerprint"] == cand["fingerprint"] and (not partial or independent):
                         exact[cand["key"]].append(entry)
-                    elif p_sig == cand["signal_key"] and p_universe == universe and _windows_overlap(p_windows, windows):
+                    elif p_item["signal_key"] == cand["signal_key"] and p_universe == universe and _windows_overlap(p_windows, windows):
                         overlaps[cand["key"]].append(entry)
     trial_hits = {c["key"]: set() for c in candidates}
     if trials.DATABASE.is_file():
@@ -269,7 +289,10 @@ def _resolve_plan(body, data):
         elif record and "idea" in record:
             candidate["idea"] = _idea(record["idea"])
         if cand_bridge:
+            if any(c.get("candidate_id") == cand_bridge["candidate_id"] for c in candidates):
+                raise ValueError("请勿同时选择候选和对应的已入库因子")
             candidate["candidate_id"] = cand_bridge["candidate_id"]
+            candidate["rank_key"] = cand_bridge["key"]
         if code in records_by_key:
             rec = records_by_key[code]
             expr = compile_factor({
@@ -279,6 +302,8 @@ def _resolve_plan(body, data):
                 "tree": rec["tree"],
                 "parameters": rec["parameters"],
             }, params=params, calculate_warmup=False)["expression"]
+            if cand_bridge:
+                candidate_store.validate_formula(rec["tree"], params)
         else:
             expr = ""
         signal_identity = _signal_identity(code, params, expr)
@@ -295,6 +320,7 @@ def _resolve_plan(body, data):
         cases[f"c{len(candidates)}"] = dict(spec, strategies=[_signal(candidate, count)])
     with pinned_factors(records_by_key):
         parse_config(json.dumps(dict(version=1, cases=cases), allow_nan=False))
+    _set_peer_fingerprints(candidates)
     _prior_experiments(candidates, spec, windows)
     return dict(
         name=name.strip(), source=source, source_name=signal_tracks.case_name(root, config, manifest, key),
@@ -330,7 +356,6 @@ def prepare(body, data):
     candidates = resolved["candidates"]
     records_by_key = resolved["records_by_key"]
     spec = resolved["spec"]
-    count = resolved["count"]
     counts = resolved["counts"]
     windows = resolved["windows"]
     ranking = resolved["ranking"]
@@ -339,6 +364,7 @@ def prepare(body, data):
         candidates = [c for c in candidates if (c.get("duplicate") or {}).get("kind") != "exact"]
         if not candidates:
             raise ValueError("所选候选均为已执行过的完全重复实验")
+        _set_peer_fingerprints(candidates)
         kept_keys = {c["key"] for c in candidates}
         records_by_key = {k: v for k, v in records_by_key.items() if k in kept_keys}
         accounts = len(candidates) * (len(counts) * len(windows) + 2 * len(ranking))
@@ -410,7 +436,7 @@ def _test_factor(data, item, plan, windows):
 
 def _deduplicate(data, items, plan, windows):
     """Prefer higher mean Rank IC. A discarded item cannot block later items."""
-    ordered = sorted(items, key=lambda x: (-x["score"], x["key"]))
+    ordered = sorted(items, key=lambda x: (-x["score"], _rank_key(x)))
     if len(items) < 2:
         return ordered
     signals = [dict(key=t["key"], params=t["params"]) for t in ordered]

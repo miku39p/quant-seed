@@ -295,16 +295,18 @@ def create_app(args):
 
     def enqueue(body, token, screening=False):
         with manager.backtest_submission():
-            data = active(body)
             if screening:
                 from . import candidates
                 from .screening import prepare
                 # Candidate delete/admit must not interleave between resolving candidates and queueing the job.
                 with candidates.guard():
-                    payload = prepare(body, data)
-                    return jobs.submit(payload, policy.max_queued_jobs, token)
-            else:
-                payload = validate(body, data)
+                    request_hash = jobs.screen_request_hash(body) if token else None
+                    prior = jobs.screen_replay(token, request_hash)
+                    if prior:
+                        return prior
+                    payload = prepare(body, active(body))
+                    return jobs.submit(payload, policy.max_queued_jobs, token, screen_hash=request_hash)
+            payload = validate(body, active(body))
             return jobs.submit(payload, policy.max_queued_jobs, token)
 
     async def submit(request):

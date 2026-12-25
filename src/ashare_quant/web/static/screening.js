@@ -198,7 +198,8 @@ function formPage(history,previous,ideas=[],candidates=[]){
   }
   function scheduleCheck(){
     clearTimeout(checkTimer);
-    if(!settings.size||!source()||!periodsValidSilent()||!form.checkValidity()){clearDupUI();return;}
+    clearDupUI();
+    if(!settings.size||!source()||!periodsValidSilent()||!form.checkValidity())return;
     checkTimer=setTimeout(async()=>{
       const seq=++checkSeq;
       try{
@@ -284,7 +285,7 @@ function formPage(history,previous,ideas=[],candidates=[]){
     e.target.parentElement.querySelector('.fieldError')?.remove();
     if(e.target.type==='date')checkPeriod(e.target.closest('.periodRow'),form.dataset.checked==='1');
     preview();
-    if(e.target.id!=='skipDuplicates')scheduleCheck();
+    if(!['skipDuplicates','corrSearch'].includes(e.target.id))scheduleCheck();
   };
   form.onsubmit=async e=>{
     e.preventDefault();
@@ -323,7 +324,7 @@ function candidate(item,plan,task){
     ${st?`<div class="tools list">
       <a href="#factor/candidates/${st.id}">候选追溯 →</a>
       ${st.admitted?`<span>已入库：<a href="#factor/lab/${st.factor_id}">${esc(st.factor_key)}</a></span>`:
-        !pending(task)?`<button type="button" class="subtle" data-admit-candidate="${st.id}">确认入库</button>`:''}
+        !pending(task)?`<button type="button" class="subtle" data-admit-candidate="${st.id}" ${st.active_job?'disabled':''}>确认入库</button>`:''}
     </div>`:''}
     ${item.tests?.length?table(['单因子检验','有效日','样本覆盖率','Rank IC','Rank IC 胜率'],item.tests.map((t,i)=>
       [periodLabel(windows[i],i),t.days,shareText(t.coverage),factorFmt(t.rank_ic),shareText(t.win_rate)])):''}
@@ -378,7 +379,7 @@ function detail(task,current){
       if(current!==version||!btn.isConnected)return;
       openAdmitDialog(state,()=>api(endpoint+'/'+encodeURIComponent(task.id)).then(updated=>{
         if(current===version)detail(updated,current);
-      }));
+      }),task.id);
     }finally{
       if(btn.isConnected)btn.disabled=false;
     }

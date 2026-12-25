@@ -234,6 +234,28 @@ class FactorAITests(unittest.TestCase):
         self.assertEqual(result["items"][0]["existing_candidate"]["key"], saved["key"])
         self.assertNotIn("existing_candidate", result["items"][1])
 
+    def test_rejects_unexecutable_generated_formulas_before_saving(self):
+        from ashare_quant.web import candidates
+
+        os.environ.update(AI_BASE_URL="http://127.0.0.1:9999", AI_API_KEY="secret", AI_MODEL="test")
+        bad = [
+            ["If", 1, "$close", "$open"], ["Not", "$close"], ["Div", "$close", ["Sub", 1, 1]],
+            ["Std", "$close", 1], ["Corr", "$close", 1, 5], ["And", ["Gt", "$close", 1], "$open"],
+            ["Div", "$close", ["Sub", "$open", "$open"]], ["Cov", "$high", "$low", 1],
+        ]
+        good = [["If", ["Not", ["Gt", "$close", "$open"]], 1, 0], ["Div", "$close", 2]]
+        rows = [dict(title="候选", formula=f, direction="high", reason="趋势", failure="反转") for f in bad + good]
+        with patch.object(factor_ai, "_request", return_value=dict(items=rows)):
+            result = self.request(dict(self.body, mode="generate", count=5))
+        self.assertEqual(result["skipped"], len(bad))
+        self.assertEqual([i["formula"] for i in result["items"]],
+                         ["If(Not(Gt($close, $open)), 1, 0)", "Div($close, 2)"])
+        spec = dict(result["items"][0]["spec"], tree=dict(kind="call", op="Not",
+                                                         args=[dict(kind="field", name="$close")]))
+        idea = dict(model="test", goal="趋势", reason="检验", failure="震荡")
+        self.request(dict(spec=spec, idea=idea), "factor/candidates", 400)
+        self.assertEqual(candidates.listing(), [])
+
     def test_gemini_model_prefix_normalized(self):
         gemini_url = "https://generativelanguage.googleapis.com/v1beta/openai"
         other_url = "https://api.example.org/v1"
@@ -273,6 +295,3 @@ class FactorAITests(unittest.TestCase):
         bad_title = dict(reason="趋势", failure="反转", direction="high", title="第一行\n第二行", formula=["Mean", "$close", 3])
         with patch.object(factor_ai, "_request", return_value={"items": [bad_title]}):
             self.request(dict(self.body, mode="generate", count=1), expected=400)
-
-
-

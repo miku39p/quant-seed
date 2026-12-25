@@ -54,6 +54,8 @@ def _messages(mode, prompt, count, models):
         system += ('设计不同的新因子。每项仅含 title（中文名称）、direction（high 表示大值优先，low 表示小值优先）、'
                    'reason、failure、formula。formula 是嵌套数组，按[运算名, 输入1, 输入2, ...]排列。'
                    'expr 是行情字段、数值或嵌套数组。window 和 lag 是正整数，quantile 在 0 到 1 之间。'
+                   'If 的条件和 Not、And、Or 的输入必须是比较或逻辑结果。每个运算必须包含行情序列。'
+                   'Std、Var、Corr、Cov 的窗口至少为 2，Corr、Cov 的前两项必须都是序列。'
                    '例如 ["Div","$close",["Mean","$close",20]]。避免常数结果、除零、未来信息和重复公式。')
         request.update(fields=list(lab.FIELDS), operators={
             name: [a["kind"] for a in spec["args"]] for name, spec in lab.OPERATORS.items()
@@ -98,8 +100,6 @@ def _tree(value, depth=1):
         op = value[0]
         if len(value) == lab.OPERATORS[op]["arity"] + 1:
             args = [_tree(x, depth + 1) for x in value[1:]]
-            if op == "Div" and args[1]["kind"] == "number" and args[1]["value"] == 0:
-                raise ValueError
             return dict(kind="call", op=op, args=args)
     raise ValueError
 
@@ -130,9 +130,7 @@ def _candidate(mode, row, models):
     title = _text(row["title"], 64, multiline=False)
     spec = dict(title=title, direction=row["direction"], tree=_tree(row["formula"]),
                 description=f"{reason} 失效条件为{failure}", parameters={})
-    compiled = lab.compile_factor(spec)
-    if "$" not in compiled["expression"] or compiled["warmup"] > 2500:
-        raise ValueError
+    spec, compiled = candidates.clean_spec(spec)
     return dict(title=title, spec=spec, formula=compiled["expression"], reason=reason, failure=failure)
 
 
