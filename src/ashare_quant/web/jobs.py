@@ -61,20 +61,32 @@ def initialize():
         db.execute("CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, stamp TEXT, summary TEXT)")
 
 
+def _job_key(payload):
+    if not isinstance(payload, dict) or "screen" not in payload:
+        return payload
+    screen = dict(payload["screen"])
+    screen["items"] = [
+        {k: v for k, v in item.items() if k not in ("duplicate", "trial_overlaps")}
+        for item in screen["items"]
+    ]
+    return dict(payload, screen=screen)
+
+
 def submit(payload, limit=10, token=None):
     if token is not None and not re.fullmatch(r"[a-zA-Z0-9_-]{8,80}", token):
         raise ValueError("提交编号无效")
     raw = json.dumps(payload, allow_nan=False)
+    key_payload = _job_key(payload)
     with database() as db:
         db.execute("BEGIN IMMEDIATE")
         if token:
             prior = db.execute("SELECT id,payload FROM jobs JOIN requests ON job=id WHERE token=?", (token,)).fetchone()
             if prior:
-                if json.loads(prior["payload"]) != payload:
+                if _job_key(json.loads(prior["payload"])) != key_payload:
                     raise Busy("提交编号已用于其他参数，请重新提交")
                 return prior["id"]
         waiting = db.execute("SELECT id,status,payload FROM jobs WHERE status IN ('queued','running')").fetchall()
-        key = next((r["id"] for r in waiting if json.loads(r["payload"]) == payload), None)
+        key = next((r["id"] for r in waiting if _job_key(json.loads(r["payload"])) == key_payload), None)
         if not key:
             if sum(r["status"] == "queued" for r in waiting) >= limit:
                 raise Busy(f"已有 {limit} 个排队任务，请稍后提交")

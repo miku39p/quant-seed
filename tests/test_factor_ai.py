@@ -198,3 +198,81 @@ class FactorAITests(unittest.TestCase):
             resolve.return_value = [(0, 0, 0, "", ("1.1.1.1", 443))]
             ai_config._public_connection(("api.example.org", 443), 12, None)
             connect.assert_called_once_with(("1.1.1.1", 443), 12, None)
+
+    def test_prose_and_uppercase_fenced_json_and_secret_redaction(self):
+        payload = json.dumps({"items": [{"key": "momentum", "reason": "趋势延续", "failure": "震荡"}]})
+        for reply in (f"说明文字：\n```JSON\n{payload}\n```\n结束。", f"结果如下：{payload} 以上。"):
+            parsed = factor_ai._parse_content(reply, "my-secret")
+            self.assertEqual(parsed["items"][0]["key"], "momentum")
+        with self.assertRaises(ValueError):
+            factor_ai._parse_content(f"my-secret ```json\n{payload}\n```", "my-secret")
+        with self.assertRaises(ValueError):
+            factor_ai._parse_content("[]", "my-secret")
+
+    def test_fallback_past_invalid_and_div_zero_and_existing_candidate(self):
+        from ashare_quant.web import candidates
+
+        os.environ.update(AI_BASE_URL="http://127.0.0.1:9999", AI_API_KEY="secret", AI_MODEL="test")
+        base = dict(reason="检验趋势", failure="震荡失效", direction="high")
+        rows = [
+            "not-a-dict",
+            dict(base, title="除零", formula=["Div", "$close", 0]),
+            dict(base, title="均线一", formula=["Mean", "$close", 3]),
+            dict(base, title="均线二", formula=["Mean", "$close", 5]),
+        ]
+        saved = candidates.create({
+            "spec": dict(title="均线一", direction="high", description="测试",
+                         tree={"kind": "call", "op": "Mean", "args": [{"kind": "field", "name": "$close"}, {"kind": "number", "value": 3}]},
+                         parameters={}),
+            "idea": dict(model="test", demo=False, source="ai", goal="趋势", reason="检验", failure="震荡", generated=True),
+        })
+        with patch.object(factor_ai, "_request", return_value=dict(items=rows)):
+            result = self.request(dict(self.body, mode="generate", count=2))
+        self.assertEqual(len(result["items"]), 2)
+        self.assertEqual(result["skipped"], 2)
+        self.assertEqual(result["items"][0]["existing_candidate"]["id"], saved["id"])
+        self.assertEqual(result["items"][0]["existing_candidate"]["key"], saved["key"])
+        self.assertNotIn("existing_candidate", result["items"][1])
+
+    def test_gemini_model_prefix_normalized(self):
+        gemini_url = "https://generativelanguage.googleapis.com/v1beta/openai"
+        other_url = "https://api.example.org/v1"
+        models_raw = json.dumps({"data": [{"id": "models/gemini-2.5-flash"}, {"id": "gemini-2.5-flash"},
+                                          {"id": "models/gemini-2.5-pro"}, {"id": "models/my-secret"}]}).encode()
+        with patch.object(ai_config, "provider_request", return_value=models_raw):
+            listed = self.request({"url": gemini_url, "key": "my-secret"}, "factor/ai/models")
+            self.assertEqual(listed, {"models": ["gemini-2.5-flash", "gemini-2.5-pro"]})
+            other_listed = self.request({"url": other_url, "key": "my-secret"}, "factor/ai/models")
+            self.assertIn("models/gemini-2.5-flash", other_listed["models"])
+
+        saved = self.request({"url": gemini_url, "key": "my-secret", "model": "models/gemini-2.5-flash"}, "factor/ai/config")
+        self.assertEqual(saved["model"], "gemini-2.5-flash")
+        self.assertEqual(ai_config.settings(), (gemini_url, "my-secret", "gemini-2.5-flash"))
+
+        saved_other = self.request({"url": other_url, "key": "my-secret", "model": "models/custom"}, "factor/ai/config")
+        self.assertEqual(saved_other["model"], "models/custom")
+
+        reply = json.dumps({"choices": [{"message": {"content": '{"items": []}'}}]}).encode()
+        with patch.object(ai_config, "provider_request", return_value=reply) as provider:
+            factor_ai._request((gemini_url, "my-secret", "models/gemini-2.5-flash"), [])
+            self.assertEqual(provider.call_args.args[2]["model"], "gemini-2.5-flash")
+            factor_ai._request((other_url, "my-secret", "models/custom"), [])
+            self.assertEqual(provider.call_args.args[2]["model"], "models/custom")
+
+        os.environ.update(AI_BASE_URL=gemini_url, AI_API_KEY="my-secret", AI_MODEL="models/gemini-2.5-flash")
+        self.assertEqual(ai_config.status()["model"], "gemini-2.5-flash")
+        self.assertEqual(ai_config.configuration()["model"], "gemini-2.5-flash")
+
+    def test_multi_fence_json_and_text_validation(self):
+        first = json.dumps({"items": [{"key": "momentum", "reason": "趋势延续", "failure": "震荡"}]})
+        reply = f"```json\n{first}\n```\n说明：\n```text\n补充示例\n```"
+        self.assertEqual(factor_ai._parse_content(reply, "secret")["items"][0]["key"], "momentum")
+
+        os.environ.update(AI_BASE_URL="http://127.0.0.1:9999", AI_API_KEY="secret", AI_MODEL="test")
+        self.request(dict(self.body, prompt="坏\x00输入"), expected=400)
+        bad_title = dict(reason="趋势", failure="反转", direction="high", title="第一行\n第二行", formula=["Mean", "$close", 3])
+        with patch.object(factor_ai, "_request", return_value={"items": [bad_title]}):
+            self.request(dict(self.body, mode="generate", count=1), expected=400)
+
+
+

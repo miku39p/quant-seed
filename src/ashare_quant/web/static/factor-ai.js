@@ -5,19 +5,26 @@ let pending=null;
 export function selectedIdeas(){
   if(!last)return [];
   return last.items.filter(item=>item.checked&&item.key).map(item=>({
-    key:item.key, idea:{model:last.model,demo:last.mode==='demo',goal:last.goal,
-      reason:item.reason,failure:item.failure,generated:!!item.spec}
+    key:item.key, idea:{model:last.model,demo:last.mode==='demo',source:last.mode==='demo'?'demo':'ai',
+      goal:last.goal,reason:item.reason,failure:item.failure,generated:!!item.spec}
   }));
+}
+
+function candidateIdea(item){
+  return {model:last.model,demo:last.mode==='demo',source:last.mode==='demo'?'demo':'ai',
+    goal:last.goal,reason:item.reason,failure:item.failure,generated:true};
 }
 
 function suggestion(item,i){
   const id=`aiPick${i}`;
+  const candId=item.candidate_id||item.existing_candidate?.id;
+  const selectable=!!(item.key||item.spec);
   return `<article class="list aiSuggestion">
     <div class="row">
-      ${item.key?`<label class="check"><input type="checkbox" id="${id}" data-pick="${i}" ${item.checked?'checked':''}>
+      ${selectable?`<label class="check"><input type="checkbox" id="${id}" data-ai-pick="${i}" ${item.checked?'checked':''}>
         <b>${esc(item.title)}</b></label>`:`<b>${esc(item.title)}</b>`}
-      ${item.spec&&!item.key?`<button type="button" class="subtle" data-save-idea="${i}">保存到因子实验</button>`:
-        item.spec?'<small>已保存</small>':''}
+      ${item.spec&&!candId?`<button type="button" class="subtle" data-save-candidate="${i}">加入候选管理</button>`:
+        candId?`<a class="subtle" href="#factor/candidates/${candId}">已在候选管理${item.existing_candidate?.screen_count?` · 已筛 ${item.existing_candidate.screen_count} 次`:''}</a>`:''}
     </div>
     ${item.spec?`<p>原始值${item.spec.direction==='high'?'越高':'越低'}，评分越高。</p>`:''}
     <p>${esc(item.reason)}</p>
@@ -73,16 +80,25 @@ export function renderAI(container,config){
       '发送研究方向、数量和允许的行情字段及运算符。请勿填写密钥或个人信息。':
       '发送研究方向、数量和因子目录（含自定义因子名称与公式）。不发送持仓、行情或回测结果。';
     $('askAI').textContent=pending?'正在处理…':generate?'生成候选公式':'开始选因子';
-    const saving=last?.items.some(item=>item.saving);
+    const saving=Boolean(last?.saving||last?.items.some(item=>item.saving));
     $('configureAI').disabled=!!pending||saving;
     controls.forEach(el=>el.disabled=disabled||!!pending||saving);
-    output.querySelectorAll('[data-save-idea]').forEach(el=>el.disabled=!!pending||saving);
+    output.querySelectorAll('[data-save-candidate]').forEach(el=>el.disabled=!!pending||saving);
+    output.querySelectorAll('[data-ai-pick]').forEach(el=>el.disabled=!!pending||saving);
     if(output.querySelector('#aiTransfer'))selection();
   }
   function selection(){
-    const n=selectedIdeas().length;
-    $('aiTransfer').disabled=!n||!!pending||last.items.some(item=>item.saving);
+    const n=last.items.filter(item=>item.checked&&(item.key||item.spec)).length;
+    const saving=Boolean(last.saving||last.items.some(item=>item.saving));
+    $('aiTransfer').disabled=!n||!!pending||saving;
     $('aiTransfer').textContent=n?`带入自动筛选（${n}）`:'带入自动筛选';
+  }
+  async function syncCandidateCount(){
+    if(!$('candidateCount'))return;
+    try{
+      const rows=await api('factor/candidates');
+      if($('candidateCount'))$('candidateCount').textContent=String(rows.length);
+    }catch{}
   }
   function draw(){
     if(!last)return;
@@ -91,49 +107,85 @@ export function renderAI(container,config){
         <small>${last.mode==='demo'?'本地演示':esc(last.model)}</small></div>
       <p>${esc(last.goal)}</p>
       ${last.skipped?`<p>已跳过 ${last.skipped} 个无效、重复或超量的建议。</p>`:''}
-      ${last.kind==='generate'?'<p>新公式保存到因子实验后可勾选。未保存的公式不会加入因子库。</p>':''}
+      ${last.kind==='generate'?'<p>新公式可先加入候选管理或直接带入自动筛选，通过人工确认后才会进入因子实验。</p>':''}
       ${last.items.map(suggestion).join('')}
       <div class="row list"><small>下一步可调整因子参数、回测区间和筛选规则。</small>
         <button class="primary" type="button" id="aiTransfer">带入自动筛选</button></div>
       <p id="aiSaveError" class="error" role="alert"></p>
     </section>`;
     state();
-    $('aiTransfer').onclick=()=>{location.hash='factor/screen/new/ai';};
+    $('aiTransfer').onclick=async()=>{
+      const batch=last;
+      const needSave=batch.items.filter(item=>item.checked&&item.spec&&!item.key);
+      if(!needSave.length){location.hash='factor/screen/new/ai';return;}
+      batch.saving=true;
+      state();
+      $('aiSaveError').textContent='';
+      let saved=false, saveError='';
+      try{
+        const result=await api('factor/candidates',{items:needSave.map(item=>({spec:item.spec,idea:candidateIdea(item)}))});
+        result.items.forEach((row,idx)=>{
+          const resolvedKey=row.lifecycle==='admitted'&&row.factor_key?row.factor_key:row.key;
+          needSave[idx].key=resolvedKey;
+          needSave[idx].candidate_id=row.id;
+          needSave[idx].existing_candidate={id:row.id,key:row.key,lifecycle:row.lifecycle,screen_count:row.screen_count,factor_key:row.factor_key};
+        });
+        saved=true;
+        await syncCandidateCount();
+      }catch(err){
+        saveError=err.message;
+      }finally{
+        batch.saving=false;
+        if(connected()){
+          if(!saved){
+            state();
+            if(saveError)$('aiSaveError').textContent=saveError;
+          }
+        }else if($('aiForm')){
+          $('aiForm').dispatchEvent(new Event('saved'));
+          if(saveError&&$('aiSaveError'))$('aiSaveError').textContent=saveError;
+        }
+      }
+      if(saved&&connected())location.hash='factor/screen/new/ai';
+    };
   }
   form.onclick=e=>{
     if(e.target.dataset.example)$('aiGoal').value=e.target.dataset.example;
   };
   $('aiMode').onchange=state;
   output.onchange=e=>{
-    const index=e.target.dataset.pick;
+    const index=e.target.dataset.aiPick;
     if(index===undefined)return;
     last.items[index].checked=e.target.checked;
     selection();
   };
   output.onclick=async e=>{
-    const button=e.target.closest('[data-save-idea]');
+    const button=e.target.closest('[data-save-candidate]');
     if(!button||button.disabled)return;
-    const item=last.items[button.dataset.saveIdea];
+    const item=last.items[button.dataset.saveCandidate];
     item.saving=true;
     state();
     $('aiSaveError').textContent='';
+    let saveError='';
     try{
-      const saved=await api('factor/lab',item.spec);
-      item.key=saved.key;
+      const saved=await api('factor/candidates',{spec:item.spec,idea:candidateIdea(item)});
+      const resolvedKey=saved.lifecycle==='admitted'&&saved.factor_key?saved.factor_key:saved.key;
+      item.key=resolvedKey;
+      item.candidate_id=saved.id;
       item.checked=true;
-      if(labState.catalog&&!labState.catalog.factors.some(t=>t.key===saved.key)){
-        labState.catalog.factors.unshift(saved);
-        if($('labCount'))$('labCount').textContent=labState.catalog.factors.length;
-      }
+      item.existing_candidate={id:saved.id,key:saved.key,lifecycle:saved.lifecycle,screen_count:saved.screen_count,factor_key:saved.factor_key};
+      await syncCandidateCount();
     }catch(err){
-      if(connected())$('aiSaveError').textContent=err.message;
+      saveError=err.message;
     }finally{
       item.saving=false;
       if(connected()){
-        if(item.key)draw();
+        if(item.candidate_id)draw();
         else state();
+        if(saveError)$('aiSaveError').textContent=saveError;
       }else if($('aiForm')){
         $('aiForm').dispatchEvent(new Event('saved'));
+        if(saveError&&$('aiSaveError'))$('aiSaveError').textContent=saveError;
       }
     }
   };
@@ -159,7 +211,11 @@ export function renderAI(container,config){
     if(!goal){error.textContent='请填写研究方向';return;}
     error.textContent='';
     pending={goal,kind,count,promise:api('factor/ai',{mode:kind,prompt:goal,count,provider:config.url||''}).then(result=>{
-      last={...result,goal,kind,count,items:result.items.map(t=>({...t,checked:!!t.key}))};
+      last={...result,goal,kind,count,items:result.items.map(t=>{
+        const existing=t.existing_candidate;
+        const existingKey=existing?.lifecycle==='admitted'&&existing?.factor_key?existing.factor_key:existing?.key;
+        return {...t,key:t.key||existingKey,candidate_id:existing?.id,checked:true};
+      })};
     })};
     state();
     finish(pending);

@@ -76,13 +76,25 @@ function screeningSources(history){
 
 function ideaNote(idea){
   if(!idea)return '';
+  const origin=idea.source==='rule'?'本地规则':idea.demo?'本地演示':esc(idea.model);
   return `<div class="aiNote">
-    <p><b>${idea.demo?'本地演示':esc(idea.model)} · ${idea.generated?'设计新因子':'从目录挑选'}</b>　${esc(idea.goal)}</p>
+    <p><b>${origin} · ${idea.generated?'设计新因子':'从目录挑选'}</b>　${esc(idea.goal)}</p>
     <p>${esc(idea.reason)}</p><p>可能失效的情况　${esc(idea.failure)}</p>
   </div>`;
 }
 
-function formPage(history,previous,ideas=[]){
+function duplicateText(dup,trialOverlaps){
+  const parts=[];
+  if(dup){
+    const label=dup.kind==='exact'?`重复实验（已执行 ${dup.count} 次）`:`重叠区间复测（已有 ${dup.count} 次）`;
+    const extra=dup.kind==='exact'&&(dup.reason||dup.status)?`（${esc(dup.reason||dup.status)}）`:'';
+    parts.push(`${label}：<a href="#factor/screen/${esc(dup.job)}">${esc(dup.label)}</a>${extra}`);
+  }
+  if(trialOverlaps>0)parts.push(`实验记录中已有 ${trialOverlaps} 次同股票池重叠区间回测`);
+  return parts.join(' · ');
+}
+
+function formPage(history,previous,ideas=[],candidates=[]){
   const sources=screeningSources(history);
   if(!sources.length){
     page.innerHTML=back+'<section class="empty">请先完成一条单策略回测，用它提供持股数、资金和交易设置。<p><a href="#new">＋ 新建回测</a></p></section>';
@@ -91,9 +103,34 @@ function formPage(history,previous,ideas=[]){
   const plan=previous?.plan, saved=plan?.rules;
   const periods=plan?.windows??[{start:sources[0].options.actual_start,end:sources[0].options.actual_end}];
   const missing=plan&&!sources.some(s=>s.value===plan.source);
-  const models=opts.models;
-  const preselected=plan?.items??ideas;
-  const proposed=new Map(preselected.filter(t=>t.idea).map(t=>[t.key,t.idea]));
+  const screenModels={...opts.models};
+  const proposed=new Map();
+  for(const c of candidates){
+    if(c.lifecycle!=='admitted'){
+      screenModels[c.key]={title:'【候选】'+c.title,formula:c.formula,description:c.description,parameters:c.spec.parameters};
+    }
+    if(c.idea){
+      proposed.set(c.key,c.idea);
+      if(c.factor_key)proposed.set(c.factor_key,c.idea);
+    }
+  }
+  const admittedByKey=new Map(), admittedById=new Map();
+  for(const c of candidates){
+    if(c.lifecycle==='admitted'&&c.factor_key&&screenModels[c.factor_key]){
+      admittedByKey.set(c.key,c.factor_key);
+      admittedById.set(c.id,c.factor_key);
+    }
+  }
+  const preselected=[];
+  const seenPre=new Set();
+  for(const item of plan?.items??ideas){
+    const mappedKey=admittedByKey.get(item.key)||admittedById.get(item.candidate_id)||item.key;
+    if(seenPre.has(mappedKey))continue;
+    seenPre.add(mappedKey);
+    preselected.push({...item,key:mappedKey});
+    if(item.idea)proposed.set(mappedKey,item.idea);
+  }
+  const skippedPre=ideas.length?preselected.filter(t=>!screenModels[t.key]).length:0;
   page.innerHTML=`${back}<h1>新建自动筛选</h1>
     <form id="form" novalidate>
       <section class="runSettings"><h2>研究设置</h2>
@@ -102,10 +139,10 @@ function formPage(history,previous,ideas=[]){
         <p>仅列出已完成的单策略方案。每个候选独立替换原策略，共用以下设置和当前行情 ${esc(opts.snapshot)}。</p>
         <div id="sourceInfo"></div>
       </section>
-      <section><h2>候选因子</h2><p>选择 1 至 ${CORR_MAX_SIGNALS} 个内置或自定义因子。默认使用各自的参数，可展开调整。</p>
-        ${ideas.length?`<p class="hint">已从 <a href="#factor/ai">AI 选因子</a> 带入${ideas[0].idea.demo?'本地演示':''}候选。展开可查看理由。${ideas.some(t=>!models[t.key])?'已跳过删除的因子。':''}</p>`:''}
+      <section><h2>候选因子</h2><p>选择 1 至 ${CORR_MAX_SIGNALS} 个内置、自定义或未入库候选因子。默认使用各自的参数，可展开调整。</p>
+        ${ideas.length?`<p class="hint">已带入${ideas[0].idea?.demo?'本地演示':''}候选。展开可查看理由。${skippedPre?'已跳过删除的因子。':''}</p>`:''}
         ${plan?'<p class="hint">复用时使用当前因子公式，已删除的因子将跳过。请核对参数和验证区间。</p>':''}
-        ${factorPicker(Object.entries(models))}
+        ${factorPicker(Object.entries(screenModels))}
         <div id="screenParams"></div>
       </section>
       <section>${periodFields(periods)}
@@ -121,12 +158,88 @@ function formPage(history,previous,ideas=[]){
         <label class="check list"><input id="neighbors" type="checkbox" ${saved?.neighbors?'checked':''}>加测相邻持股数</label>
         <p>持股数分别减一和加一，跳过零只。要求超过一半的相邻组合平均净收益为正。</p>
       </section>
+      <div id="dupSummary" class="dupNotice" hidden></div>
+      <label class="check" id="skipDupWrap" hidden><input type="checkbox" id="skipDuplicates">提交时自动跳过完全重复候选</label>
       <p class="error" id="submitError" role="alert"></p>
       <div class="row submit"><small id="batchPreview"></small><button class="primary" type="submit">开始筛选</button></div>
     </form>`;
   const form=$('form'), submit=form.querySelector('[type=submit]');
   const source=()=>sources.find(s=>s.value===$('screenSource').value);
   const settings=new Map();
+  let checkTimer, checkSeq=0, exactKeys=new Set();
+  function periodsValidSilent(){
+    const rows=[...$('periods').children];
+    return rows.length>0&&rows.every(row=>{
+      const a=row.querySelector('[name=start]').value, b=row.querySelector('[name=end]').value;
+      return a&&b&&a<=b&&a>=opts.first&&b<=opts.last;
+    });
+  }
+  function buildPayload(){
+    const rules=Object.fromEntries(fields.map(([key])=>[key,Number(form.elements[key].value)/scale(key)]));
+    rules.holdout=$('holdout').checked;
+    rules.neighbors=$('neighbors').checked;
+    const items=[...settings].map(([key,node])=>{
+      const idea=proposed.get(key);
+      return idea?{key,params:readParams(node,screenModels[key]),idea}:{key,params:readParams(node,screenModels[key])};
+    });
+    return {name:$('screenName').value.trim(),source:source().value,periods:readPeriods(),items,rules,snapshot:opts.snapshot};
+  }
+  function clearDupUI(){
+    ++checkSeq;
+    exactKeys=new Set();
+    $('dupSummary').hidden=true;
+    $('dupSummary').innerHTML='';
+    $('skipDupWrap').hidden=true;
+    $('skipDuplicates').checked=false;
+    for(const node of settings.values()){
+      const el=node.querySelector('[data-dup]');
+      if(el){el.hidden=true;el.innerHTML='';}
+    }
+  }
+  function scheduleCheck(){
+    clearTimeout(checkTimer);
+    if(!settings.size||!source()||!periodsValidSilent()||!form.checkValidity()){clearDupUI();return;}
+    checkTimer=setTimeout(async()=>{
+      const seq=++checkSeq;
+      try{
+        const res=await api(endpoint+'/check',buildPayload());
+        if(seq!==checkSeq||!form.isConnected)return;
+        exactKeys=new Set();
+        for(const item of res.items){
+          if(item.duplicate?.kind==='exact')exactKeys.add(item.key);
+          const el=settings.get(item.key)?.querySelector('[data-dup]');
+          if(!el)continue;
+          const text=duplicateText(item.duplicate,item.trial_overlaps);
+          el.hidden=!text;
+          el.innerHTML=text;
+        }
+        if(res.exact_count>0){
+          $('dupSummary').hidden=false;
+          $('dupSummary').innerHTML=`<span>检测到 ${res.exact_count} 个完全重复实验${res.overlap_count?`，另有 ${res.overlap_count} 个重叠区间复测`:''}。</span>
+            <button type="button" class="subtle" id="dropDuplicates">剔除重复候选</button>`;
+          $('skipDupWrap').hidden=false;
+          $('dropDuplicates').onclick=()=>{
+            for(const box of $('corrPicker').querySelectorAll('input[type=checkbox]')){
+              if(exactKeys.has(box.dataset.key))box.checked=false;
+            }
+            picker.updateSelection();
+          };
+        }else if(res.overlap_count>0){
+          $('dupSummary').hidden=false;
+          $('dupSummary').innerHTML=`<span>检测到 ${res.overlap_count} 个重叠区间复测，可展开候选查看详情。</span>`;
+          $('skipDupWrap').hidden=true;
+          $('skipDuplicates').checked=false;
+        }else{
+          $('dupSummary').hidden=true;
+          $('dupSummary').innerHTML='';
+          $('skipDupWrap').hidden=true;
+          $('skipDuplicates').checked=false;
+        }
+      }catch{
+        if(seq===checkSeq&&form.isConnected)clearDupUI();
+      }
+    },300);
+  }
   function preview(){
     const s=source(), count=s?.config.strategies[0].count;
     $('sourceInfo').innerHTML=s?`<p><b>${esc(s.title)}</b> · 创建于 ${esc(s.time)}</p>
@@ -145,21 +258,25 @@ function formPage(history,previous,ideas=[]){
     $('batchPreview').classList.toggle('error',total>opts.max_batch_accounts);
     if(total>opts.max_batch_accounts)$('batchPreview').textContent+=`，超过 ${opts.max_batch_accounts} 次上限`;
   }
-  bindFactorPicker(preselected.map(x=>x.key),keys=>{
+  const picker=bindFactorPicker(preselected.map(x=>x.key),keys=>{
     for(const [key,node] of settings)if(!keys.includes(key)){node.remove();settings.delete(key);}
     for(const key of keys){
       if(settings.has(key))continue;
-      const node=document.createElement('details'), model=models[key];
+      const node=document.createElement('details'), model=screenModels[key];
       node.className='list';
       node.innerHTML=`<summary>${esc(model.title||key)}</summary><p>${esc(model.formula||model.description)}</p>
         ${ideaNote(proposed.get(key))}
+        <div class="dupHint" data-dup="${esc(key)}" hidden></div>
         <div class="fields">${params(key,preselected.find(t=>t.key===key)?.params??{},model)}</div>`;
       settings.set(key,node);
       $('screenParams').append(node);
     }
     preview();
+    scheduleCheck();
   });
-  form.addEventListener('periodchange',preview);
+  const stopPicker=dispose;
+  dispose=()=>{stopPicker?.();clearTimeout(checkTimer);};
+  form.addEventListener('periodchange',()=>{preview();scheduleCheck();});
   periodPreview();
   form.oninput=e=>{
     $('submitError').textContent='';
@@ -167,16 +284,13 @@ function formPage(history,previous,ideas=[]){
     e.target.parentElement.querySelector('.fieldError')?.remove();
     if(e.target.type==='date')checkPeriod(e.target.closest('.periodRow'),form.dataset.checked==='1');
     preview();
+    if(e.target.id!=='skipDuplicates')scheduleCheck();
   };
   form.onsubmit=async e=>{
     e.preventDefault();
     form.dataset.checked='1';
     if(submit.disabled||!checkPeriods()||!checkFields(form))return;
-    const rules=Object.fromEntries(fields.map(([key])=>[key,Number(form.elements[key].value)/scale(key)]));
-    rules.holdout=$('holdout').checked;
-    rules.neighbors=$('neighbors').checked;
-    const items=[...settings].map(([key,node])=>({key,params:readParams(node,models[key]),idea:proposed.get(key)}));
-    const payload={name:$('screenName').value.trim(),source:source().value,periods:readPeriods(),items,rules,snapshot:opts.snapshot};
+    const payload={...buildPayload(),skip_duplicates:Boolean($('skipDuplicates').checked)};
     form.dataset.submitting='1';
     submit.disabled=true;
     try{
@@ -193,16 +307,24 @@ function formPage(history,previous,ideas=[]){
   };
 }
 
-function candidate(item,plan){
+function candidate(item,plan,task){
   const {windows}=plan;
   const title={passed:'通过',rejected:'淘汰',failed:'计算失败',interrupted:'已中断'}[item.status]||item.stage;
   const paramsText=Object.entries(item.params).map(([k,v])=>esc(item.labels[k]||k)+' '+esc(v)).join(' · ');
+  const dupHtml=duplicateText(item.duplicate,item.trial_overlaps);
+  const st=item.candidate_state;
   return `<details class="list screenResult" data-key="${esc(item.key)}">
     <summary>${esc(item.title)}　<span class="pill ${item.status==='failed'?'failed':''}">${esc(title)}</span>
       <small>${item.score!=null?'平均 Rank IC '+factorFmt(item.score)+' · ':''}${item.wins!=null?`${item.returns.length} 段中跑赢 ${item.wins} 段 · `:''}${esc(item.reason||'')}</small>
     </summary>
     <p>${esc(item.formula)}${paramsText?'　'+paramsText:''}</p>
     ${ideaNote(item.idea)}
+    ${dupHtml?`<p class="dupHint">${dupHtml}</p>`:''}
+    ${st?`<div class="tools list">
+      <a href="#factor/candidates/${st.id}">候选追溯 →</a>
+      ${st.admitted?`<span>已入库：<a href="#factor/lab/${st.factor_id}">${esc(st.factor_key)}</a></span>`:
+        !pending(task)?`<button type="button" class="subtle" data-admit-candidate="${st.id}">确认入库</button>`:''}
+    </div>`:''}
     ${item.tests?.length?table(['单因子检验','有效日','样本覆盖率','Rank IC','Rank IC 胜率'],item.tests.map((t,i)=>
       [periodLabel(windows[i],i),t.days,shareText(t.coverage),factorFmt(t.rank_ic),shareText(t.win_rate)])):''}
     ${(item.correlations??[]).map(c=>`<p>与${esc(c.peer)}的各段排名相关性　${c.values.map(v=>factorFmt(v)).join(' · ')}</p>`).join('')}
@@ -218,7 +340,7 @@ function candidate(item,plan){
   </details>`;
 }
 
-function detail(task){
+function detail(task,current){
   const p=task.plan;
   const opened=new Set([...page.querySelectorAll('details[open]')].map(el=>el.dataset.key));
   const ordered=['passed','running','waiting','pending','rejected','failed','interrupted'];
@@ -235,7 +357,7 @@ function detail(task){
       <div class="row"><h2>筛选结果</h2>${['queued','running'].includes(task.status)?`<button class="danger subtle" data-cancel="${task.id}">取消任务</button>`:
         `<a href="#factor/screen/new/${task.id}">复用设置</a>`}</div>
       ${task.status==='success'&&!task.passed?'<p>没有因子通过全部规则。展开下方各项可查看原因。</p>':''}
-      ${items.map(t=>candidate(t,p)).join('')}
+      ${items.map(t=>candidate(t,p,task)).join('')}
     </section>
     <section><details data-key="settings"><summary>研究设置与筛选规则</summary>
       <p>行情 ${esc(p.snapshot)} · ${fmt(task.created*1000)}</p>
@@ -244,10 +366,36 @@ function detail(task){
       ${fields.map(([k,label])=>`<p>${label}　${num(p.rules[k]*scale(k))}</p>`).join('')}
       <p>相邻持股数检查　${p.rules.neighbors?'开启':'关闭'}</p></details></section>`;
   for(const el of page.querySelectorAll('details'))el.open=opened.has(el.dataset.key);
+  page.querySelector('.batchBody').onclick=async e=>{
+    const btn=e.target.closest('[data-admit-candidate]');
+    if(!btn||btn.disabled)return;
+    const cid=Number(btn.dataset.admitCandidate);
+    const state=items.find(t=>t.candidate_state?.id===cid)?.candidate_state;
+    if(!state)return;
+    btn.disabled=true;
+    try{
+      const {openAdmitDialog}=await import('./candidates.js');
+      if(current!==version||!btn.isConnected)return;
+      openAdmitDialog(state,()=>api(endpoint+'/'+encodeURIComponent(task.id)).then(updated=>{
+        if(current===version)detail(updated,current);
+      }));
+    }finally{
+      if(btn.isConnected)btn.disabled=false;
+    }
+  };
+}
+
+async function loadCandidates(){
+  if(!opts.candidates)return [];
+  const rows=await api('factor/candidates');
+  // Read options after candidates: any admission visible in rows is then also present in opts.models.
+  if(rows.some(c=>c.lifecycle==='admitted'&&c.factor_key&&!opts.models[c.factor_key]))opts=await api('options');
+  return rows;
 }
 
 export async function screenPage(current,id,reuse){
   if(id==='new'){
+    const candPromise=loadCandidates();
     if(reuse==='ai'&&opts.factor_ai){
       const {selectedIdeas}=await import('./factor-ai.js');
       const ideas=selectedIdeas();
@@ -255,14 +403,25 @@ export async function screenPage(current,id,reuse){
         if(current===version)page.innerHTML=back+'<section class="empty">请回到 <a href="#factor/ai">AI 选因子</a> 重新勾选候选。</section>';
         return;
       }
-      const history=await api('runs');
-      if(current===version)formPage(history,null,ideas);
+      const [history,candidates]=await Promise.all([api('runs'),candPromise]);
+      if(current===version)formPage(history,null,ideas,candidates);
       return;
     }
-    const [history,previous]=await Promise.all([api('runs'),reuse?api(endpoint+'/'+encodeURIComponent(reuse)):null]);
-    if(current===version)formPage(history,previous);
+    if(reuse==='candidates'&&opts.candidates){
+      const {selectedCandidates}=await import('./candidates.js');
+      const ideas=selectedCandidates();
+      if(!ideas.length){
+        if(current===version)page.innerHTML=back+'<section class="empty">请回到 <a href="#factor/candidates">候选管理</a> 重新勾选候选。</section>';
+        return;
+      }
+      const [history,candidates]=await Promise.all([api('runs'),candPromise]);
+      if(current===version)formPage(history,null,ideas,candidates);
+      return;
+    }
+    const [history,previous,candidates]=await Promise.all([api('runs'),reuse?api(endpoint+'/'+encodeURIComponent(reuse)):null,candPromise]);
+    if(current===version)formPage(history,previous,[],candidates);
   }else{
     page.innerHTML=back+'<p>正在加载筛选详情…</p>';
-    watch(current,endpoint+'/'+encodeURIComponent(id),detail);
+    watch(current,endpoint+'/'+encodeURIComponent(id),task=>detail(task,current));
   }
 }

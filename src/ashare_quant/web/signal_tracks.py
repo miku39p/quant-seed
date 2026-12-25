@@ -114,11 +114,20 @@ def case_name(root, config, manifest, key):
     return f"{name} · {label}" if label else name
 
 
+def _signals_known(spec):
+    from ..research.lab import known_signal
+
+    return all(isinstance(s, dict) and known_signal(s.get("name")) for s in spec.get("strategies", ()))
+
+
 def _source(run_id, case_key):
     if not isinstance(run_id, str) or not isinstance(case_key, str) or not results.CASE.fullmatch(case_key):
         raise ValueError("请选择已完成的回测方案")
     root, config, manifest = results.load(run_id)
-    return dict(_case_source(root, config, manifest, case_key), name=case_name(root, config, manifest, case_key))
+    item = _case_source(root, config, manifest, case_key)
+    if not _signals_known(item["spec"]):
+        raise ValueError("回测方案包含未入库或已删除的评分信号")
+    return dict(item, name=case_name(root, config, manifest, case_key))
 
 
 def _sources():
@@ -132,6 +141,8 @@ def _sources():
             for key in config["cases"]:
                 try:
                     option = _case_source(root, config, manifest, key)
+                    if not _signals_known(option["spec"]):
+                        continue
                 except (OSError, ValueError, KeyError, TypeError, AttributeError):
                     continue
                 kind = "batch" if manifest.get("batch") else "periods" if "periods" in config else "case"

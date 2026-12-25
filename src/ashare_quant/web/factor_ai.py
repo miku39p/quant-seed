@@ -1,26 +1,42 @@
 """Propose research candidates. No access to account, price or backtest records."""
 
 import json
+import re
 import threading
 
 from ..config import _unique
 from ..research import lab
-from . import ai_config, jobs
+from . import ai_config, candidates, jobs
 from .models import catalog
 
 _BUSY = threading.Lock()
+_FENCED_JSON = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.IGNORECASE | re.DOTALL)
+
+
+def _parse_content(content, key):
+    if not isinstance(content, str) or key in content:
+        raise ValueError
+    match = _FENCED_JSON.search(content)
+    if match:
+        extracted = match.group(1)
+    else:
+        start, end = content.find("{"), content.rfind("}")
+        if not (0 <= start < end):
+            raise ValueError
+        extracted = content[start:end + 1]
+    parsed = json.loads(extracted, object_pairs_hook=_unique)
+    if not isinstance(parsed, dict):
+        raise ValueError
+    return parsed
 
 
 def _request(settings, messages):
     url, key, model = settings
+    model = ai_config._normalize_model(url, model)
     raw = ai_config.provider_request(url, key, dict(model=model, messages=messages, stream=False))
     try:
-        content = json.loads(raw)["choices"][0]["message"]["content"].strip()
-        if content.startswith("```") and content.endswith("```"):
-            content = content[3:-3].removeprefix("json").strip()
-        if key in content:
-            raise ValueError
-        return json.loads(content, object_pairs_hook=_unique)
+        content = json.loads(raw)["choices"][0]["message"]["content"]
+        return _parse_content(content, key)
     except (ValueError, KeyError, IndexError, TypeError, AttributeError, RecursionError):
         raise ValueError("AI 回复格式不符合要求，请重试或更换模型") from None
 
@@ -81,24 +97,37 @@ def _tree(value, depth=1):
     if isinstance(value, list) and value and isinstance(value[0], str) and value[0] in lab.OPERATORS:
         op = value[0]
         if len(value) == lab.OPERATORS[op]["arity"] + 1:
-            return dict(kind="call", op=op, args=[_tree(x, depth + 1) for x in value[1:]])
+            args = [_tree(x, depth + 1) for x in value[1:]]
+            if op == "Div" and args[1]["kind"] == "number" and args[1]["value"] == 0:
+                raise ValueError
+            return dict(kind="call", op=op, args=args)
     raise ValueError
 
 
-def _text(value, limit):
-    if (not isinstance(value, str) or not 0 < len(value.strip()) <= limit
-            or any(not ch.isprintable() and ch not in "\n\r\t" for ch in value)):
+def _text(value, limit, *, multiline=False):
+    if not isinstance(value, str):
         raise ValueError
-    return value.strip()
+    if multiline:
+        clean = value.replace("\r\n", "\n").replace("\r", "\n").replace("\t", " ").strip()
+        if not 0 < len(clean) <= limit or any(not ch.isprintable() and ch != "\n" for ch in clean):
+            raise ValueError
+        return clean
+    clean = value.strip()
+    if not 0 < len(clean) <= limit or any(ord(ch) < 32 or not ch.isprintable() for ch in clean):
+        raise ValueError
+    return clean
 
 
 def _candidate(mode, row, models):
-    reason, failure = _text(row["reason"], 140), _text(row["failure"], 140)
+    if not isinstance(row, dict):
+        raise ValueError
+    reason = _text(row["reason"], 140, multiline=True)
+    failure = _text(row["failure"], 140, multiline=True)
     if mode == "select":
         key = row["key"]
         item = models[key]
         return dict(key=key, title=item["title"], formula=item.get("formula", ""), reason=reason, failure=failure)
-    title = _text(row["title"], 64)
+    title = _text(row["title"], 64, multiline=False)
     spec = dict(title=title, direction=row["direction"], tree=_tree(row["formula"]),
                 description=f"{reason} 失效条件为{failure}", parameters={})
     compiled = lab.compile_factor(spec)
@@ -113,8 +142,10 @@ def propose(body):
     mode, prompt, count = body["mode"], body["prompt"], body["count"]
     if mode not in ("select", "generate") or type(count) is not int or not 1 <= count <= 5:
         raise ValueError("请选择有效模式和 1 至 5 个候选")
-    if not isinstance(prompt, str) or not 1 <= len(prompt.strip()) <= 500:
-        raise ValueError("请填写 1 至 500 字的研究方向")
+    try:
+        prompt = _text(prompt, 500, multiline=True)
+    except ValueError:
+        raise ValueError("请填写 1 至 500 字的研究方向，不能包含控制字符") from None
     settings = ai_config.settings()
     info = ai_config.status(settings)
     if "provider" in body and body["provider"] != info.get("url", ""):
@@ -131,18 +162,28 @@ def propose(body):
         if not isinstance(rows, list) or not rows:
             raise ValueError("AI 没有返回可用候选，请调整研究方向")
         seen = {r["expression"] for r in lab.list_factors()} if mode == "generate" else set()
+        existing = candidates.by_expression() if mode == "generate" else {}
         items = []
-        for row in rows[:count]:
+        total = len(rows)
+        for row in rows[:20]:
+            if len(items) == count:
+                break
             try:
                 candidate = _candidate(mode, row, models)
                 identity = candidate.get("key", candidate["formula"])
                 if identity not in seen:
                     seen.add(identity)
+                    hit = existing.get(identity) if mode == "generate" else None
+                    if hit:
+                        candidate["existing_candidate"] = {
+                            "id": hit["id"], "key": hit["key"], "lifecycle": hit["lifecycle"],
+                            "screen_count": hit["screen_count"], "factor_key": hit["factor_key"],
+                        }
                     items.append(candidate)
             except (KeyError, TypeError, ValueError, AttributeError, ArithmeticError, RecursionError, IndexError, AssertionError):
                 continue
         if not items:
             raise ValueError("没有有效候选，建议可能重复、超出目录或公式不合法，请调整研究方向")
-        return dict(mode=info["mode"], model=info["model"], items=items, skipped=len(rows) - len(items))
+        return dict(mode=info["mode"], model=info["model"], items=items, skipped=total - len(items))
     finally:
         _BUSY.release()
