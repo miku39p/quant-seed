@@ -1014,7 +1014,7 @@ function bindFactorLabEditor(cat) {
 }
 
 async function renderFactorManagePage(current, tabParam, focusId = null) {
-  if (['single', 'corr', 'library', 'lab', 'screen'].includes(tabParam) || (opts.factor_ai && tabParam === 'ai') || (opts.candidates && tabParam === 'candidates')) factorFilter.tab = tabParam;
+  if (['single', 'corr', 'library', 'lab', 'screen'].includes(tabParam) || (opts.factor_ai && tabParam === 'ai') || (opts.candidates && tabParam === 'candidates') || (opts.regimes && tabParam === 'regimes')) factorFilter.tab = tabParam;
   const [recordsInit, cat, labCat, candidateList] = await Promise.all([
     factorApi('factor/archive'),
     api('factor/catalog'),
@@ -1035,7 +1035,7 @@ async function renderFactorManagePage(current, tabParam, focusId = null) {
       <div class="row">
         <div>
           <h1>因子管理</h1>
-          <p>在「因子实验」中创建公式，在「候选管理」中追溯筛选并人工确认入库，在「自动筛选」中批量检验、去重并回测。</p>
+          <p>在「因子实验」中创建公式，在「候选管理」中追溯筛选并人工确认入库，在「自动筛选」与「市场状态」中检验和分阶段分析。</p>
         </div>
         <a class="btn primary" id="newFactorBtn" href="#factor/new/${factorFilter.tab === 'corr' ? 'corr' : 'single'}">＋ 新建检验</a>
       </div>
@@ -1049,6 +1049,7 @@ async function renderFactorManagePage(current, tabParam, focusId = null) {
           ${opts.factor_ai ? '<button type="button" role="tab" data-tab="ai">AI 选因子</button>' : ''}
           ${opts.candidates ? '<button type="button" role="tab" data-tab="candidates">候选管理 <span class="risk-count" id="candidateCount">0</span></button>' : ''}
           ${opts.screening ? '<button type="button" role="tab" data-tab="screen">自动筛选</button>' : ''}
+          ${opts.regimes ? '<button type="button" role="tab" data-tab="regimes">市场状态</button>' : ''}
           <button type="button" role="tab" data-tab="library">策略库说明</button>
         </div>
         <div class="tools" id="factorFilterTools">
@@ -1127,12 +1128,13 @@ async function renderFactorManagePage(current, tabParam, focusId = null) {
     const isScreen = factorFilter.tab === 'screen';
     const isAI = factorFilter.tab === 'ai';
     const isCandidates = factorFilter.tab === 'candidates';
-    filterTools.hidden = isLibrary || isScreen || isAI || isCandidates;
+    const isRegimes = factorFilter.tab === 'regimes';
+    filterTools.hidden = isLibrary || isScreen || isAI || isCandidates || isRegimes;
     search.placeholder = isLab ? '搜索名称、公式或编号' : '搜索名称、备注、因子、股票池或日期';
     listWrap.hidden = isLibrary || isLab;
     libraryBox.hidden = !isLibrary;
     labBox.hidden = !isLab;
-    newBtn.hidden = isLibrary || isAI || isCandidates;
+    newBtn.hidden = isLibrary || isAI || isCandidates || isRegimes;
     if (isAI) {
       listWrap.innerHTML = '<p>正在加载 AI 选因子…</p>';
       import('/static/factor-ai.js').then(module => {
@@ -1142,6 +1144,11 @@ async function renderFactorManagePage(current, tabParam, focusId = null) {
       listWrap.innerHTML = '<p>正在加载候选因子…</p>';
       import('/static/candidates.js').then(module => {
         if (current === version && factorFilter.tab === 'candidates') module.renderCandidates(current, listWrap, focusId);
+      }).catch(err => { if (current === version) notice(err.message); });
+    } else if (isRegimes) {
+      listWrap.innerHTML = '<p>正在加载市场状态分析…</p>';
+      import('/static/regimes.js').then(module => {
+        if (current === version && factorFilter.tab === 'regimes') module.renderRegimes(current, listWrap);
       }).catch(err => { if (current === version) notice(err.message); });
     } else if (isScreen) {
       newBtn.textContent = '＋ 新建筛选';
@@ -1159,7 +1166,7 @@ async function renderFactorManagePage(current, tabParam, focusId = null) {
       newBtn.href = '#factor/new/' + (factorFilter.tab === 'corr' ? 'corr' : 'single');
     }
 
-    if (!isLibrary && !isLab && !isScreen && !isAI && !isCandidates) {
+    if (!isLibrary && !isLab && !isScreen && !isAI && !isCandidates && !isRegimes) {
       const shown = factorFilter.tab === 'corr' ? corrList : singleList;
       if (shown.length) {
         listWrap.innerHTML = `<div class="deck">${shown.map(factorRecordCard).join('')}</div>`;

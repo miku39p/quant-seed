@@ -51,7 +51,7 @@ def inputs(data):
     from .ai_config import status as ai_status
     calendar = data / "calendars/day.txt"
     days = calendar.read_text().split() if calendar.is_file() else []
-    return dict(screening=True, candidates=True, factor_ai=ai_status(), max_cases=MAX_CASES, max_strategies=MAX_STRATEGIES, max_batch_accounts=MAX_ACCOUNTS,
+    return dict(screening=True, candidates=True, regimes=True, factor_ai=ai_status(), max_cases=MAX_CASES, max_strategies=MAX_STRATEGIES, max_batch_accounts=MAX_ACCOUNTS,
                 **catalog(), universes=UNIVERSES, trading=trading_options({}),
                 benchmarks=BENCHMARKS, default_benchmark=DEFAULT_BENCHMARK,
                 risk_presets=grouped_presets(),
@@ -239,6 +239,29 @@ def create_app(args):
             return dict(result, archive_id=factor_archive.save_corr(result) if save else None)
 
     @manager.lock("snapshot.lock", shared=True, wait=True)
+    def run_regime_classify(body):
+        from . import regimes
+        payload = dict(body) if isinstance(body, dict) else body
+        return regimes.classify(active(payload), payload)
+
+    @manager.lock("snapshot.lock", shared=True, wait=True)
+    def run_regime_factors(body):
+        from . import regimes
+        payload = dict(body) if isinstance(body, dict) else body
+        data = active(payload)
+        with jobs.engine_lock():
+            return regimes.analyze_factors(data, payload)
+
+    @manager.lock("snapshot.lock", shared=True, wait=True)
+    def run_regime_backtests(body):
+        from ..cleanup import archive_lock
+        from . import regimes
+        payload = dict(body) if isinstance(body, dict) else body
+        data = active(payload)
+        with archive_lock():
+            return regimes.analyze_backtests(data, payload)
+
+    @manager.lock("snapshot.lock", shared=True, wait=True)
     def paper_overview(request):
         from ..paper import overview
         return JSONResponse(overview(active()))
@@ -318,6 +341,21 @@ def create_app(args):
             return JSONResponse(await run_in_threadpool(run_factor, body))
         if request.url.path == "/api/factor/corr":
             return JSONResponse(await run_in_threadpool(run_corr, body))
+        if request.url.path == "/api/regimes/rules":
+            from . import regimes
+            return JSONResponse(await run_in_threadpool(regimes.create_rule, body), 201)
+        if "rule_id" in request.path_params:
+            from . import regimes
+            rid = request.path_params["rule_id"]
+            if request.method == "DELETE":
+                return JSONResponse(await run_in_threadpool(regimes.delete_rule, rid))
+            return JSONResponse(await run_in_threadpool(regimes.update_rule, rid, body))
+        if request.url.path == "/api/regimes/classify":
+            return JSONResponse(await run_in_threadpool(run_regime_classify, body))
+        if request.url.path == "/api/regimes/factors":
+            return JSONResponse(await run_in_threadpool(run_regime_factors, body))
+        if request.url.path == "/api/regimes/backtests":
+            return JSONResponse(await run_in_threadpool(run_regime_backtests, body))
         if request.url.path == "/api/factor/lab":
             from ..research.lab import create_factor
             return JSONResponse(await run_in_threadpool(create_factor, body), 201)
@@ -404,7 +442,7 @@ def create_app(args):
         name = request.path_params.get("name", "index.html")
         if name == "report.js":
             return FileResponse(STATIC.parents[1] / name)
-        if name not in ("index.html", "app.js", "benchmark.js", "batch.js", "robustness.js", "market.js", "quality.js", "attribution.js", "management.js", "factor.js", "factor-ai.js", "candidates.js", "screening.js", "signals.js", "paper.js", "risk.js", "style.css"):
+        if name not in ("index.html", "app.js", "benchmark.js", "batch.js", "robustness.js", "market.js", "quality.js", "attribution.js", "management.js", "factor.js", "factor-ai.js", "candidates.js", "regimes.js", "screening.js", "signals.js", "paper.js", "risk.js", "style.css"):
             raise FileNotFoundError
         return FileResponse(STATIC / name)
 
@@ -426,6 +464,12 @@ def create_app(args):
             return JSONResponse(candidate_detail(request.path_params["candidate_id"]))
         q = request.query_params
         return JSONResponse(list_candidates(q.get("status"), q.get("q", "")))
+
+    def regime_rules(request):
+        from . import regimes
+        if "rule_id" in request.path_params:
+            return JSONResponse(regimes.get_rule(request.path_params["rule_id"]))
+        return JSONResponse(regimes.list_rules())
 
     def factor_lab(request):
         from ..research.lab import get_factor, lab_catalog
@@ -464,6 +508,13 @@ def create_app(args):
         Route("/api/factor/candidates/{candidate_id:int}", factor_candidates),
         Route("/api/factor/candidates/{candidate_id:int}", submit, methods=["PATCH", "DELETE"]),
         Route("/api/factor/candidates/{candidate_id:int}/admit", submit, methods=["POST"]),
+        Route("/api/regimes/rules", regime_rules),
+        Route("/api/regimes/rules", submit, methods=["POST"]),
+        Route("/api/regimes/rules/{rule_id:int}", regime_rules),
+        Route("/api/regimes/rules/{rule_id:int}", submit, methods=["PUT", "DELETE"]),
+        Route("/api/regimes/classify", submit, methods=["POST"]),
+        Route("/api/regimes/factors", submit, methods=["POST"]),
+        Route("/api/regimes/backtests", submit, methods=["POST"]),
         Route("/api/factor/screens", screens),
         Route("/api/factor/screens/check", submit, methods=["POST"]),
         Route("/api/factor/screens/{job}", screens),
