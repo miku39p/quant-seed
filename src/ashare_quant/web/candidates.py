@@ -18,7 +18,15 @@ MAX_BATCH = 20
 SOURCES = ("ai", "demo", "rule")
 STATUSES = ("pending", "running", "passed", "rejected", "failed", "admitted")
 KEY_PATTERN = re.compile(r"^candidate_([1-9][0-9]*)$")
-_WRITE = threading.Lock()
+# Reentrant so screening submission can hold it across prepare() + jobs.submit().
+_WRITE = threading.RLock()
+
+
+@contextmanager
+def guard():
+    """Serialize candidate mutations with screening submissions that reference candidates."""
+    with _WRITE:
+        yield
 
 SCHEMA = """
     CREATE TABLE IF NOT EXISTS candidates (

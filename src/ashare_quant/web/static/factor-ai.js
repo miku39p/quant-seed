@@ -120,22 +120,27 @@ export function renderAI(container,config){
       last.saving=true;
       state();
       $('aiSaveError').textContent='';
+      let saved=false;
       try{
         const result=await api('factor/candidates',{items:needSave.map(item=>({spec:item.spec,idea:candidateIdea(item)}))});
-        result.items.forEach((saved,idx)=>{
-          const resolvedKey=saved.lifecycle==='admitted'&&saved.factor_key?saved.factor_key:saved.key;
+        result.items.forEach((row,idx)=>{
+          const resolvedKey=row.lifecycle==='admitted'&&row.factor_key?row.factor_key:row.key;
           needSave[idx].key=resolvedKey;
-          needSave[idx].candidate_id=saved.id;
-          needSave[idx].existing_candidate={id:saved.id,key:saved.key,lifecycle:saved.lifecycle,screen_count:saved.screen_count,factor_key:saved.factor_key};
+          needSave[idx].candidate_id=row.id;
+          needSave[idx].existing_candidate={id:row.id,key:row.key,lifecycle:row.lifecycle,screen_count:row.screen_count,factor_key:row.factor_key};
         });
+        saved=true;
         await syncCandidateCount();
-        location.hash='factor/screen/new/ai';
       }catch(err){
-        if(connected())$('aiSaveError').textContent=err.message;
+        if(connected()){
+          last.saving=false;
+          state();
+          $('aiSaveError').textContent=err.message;
+        }
       }finally{
         last.saving=false;
-        if(connected())draw();
       }
+      if(saved&&connected())location.hash='factor/screen/new/ai';
     };
   }
   form.onclick=e=>{

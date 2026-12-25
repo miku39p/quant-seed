@@ -274,8 +274,12 @@ def create_app(args):
         with manager.backtest_submission():
             data = active(body)
             if screening:
+                from . import candidates
                 from .screening import prepare
-                payload = prepare(body, data)
+                # Candidate delete/admit must not interleave between resolving candidates and queueing the job.
+                with candidates.guard():
+                    payload = prepare(body, data)
+                    return jobs.submit(payload, policy.max_queued_jobs, token)
             else:
                 payload = validate(body, data)
             return jobs.submit(payload, policy.max_queued_jobs, token)

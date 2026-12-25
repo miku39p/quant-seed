@@ -385,9 +385,17 @@ function detail(task,current){
   };
 }
 
+async function loadCandidates(){
+  if(!opts.candidates)return [];
+  const rows=await api('factor/candidates');
+  // Read options after candidates: any admission visible in rows is then also present in opts.models.
+  if(rows.some(c=>c.lifecycle==='admitted'&&c.factor_key&&!opts.models[c.factor_key]))opts=await api('options');
+  return rows;
+}
+
 export async function screenPage(current,id,reuse){
   if(id==='new'){
-    const candPromise=opts.candidates?api('factor/candidates'):Promise.resolve([]);
+    const candPromise=loadCandidates();
     if(reuse==='ai'&&opts.factor_ai){
       const {selectedIdeas}=await import('./factor-ai.js');
       const ideas=selectedIdeas();

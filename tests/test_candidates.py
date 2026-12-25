@@ -4,12 +4,15 @@ import asyncio
 import io
 import json
 import tempfile
+import threading
 import unittest
 from contextlib import chdir, redirect_stderr, redirect_stdout
+from unittest import mock
 
+from ashare_quant import trials
 from ashare_quant.cli import parse_args
 from ashare_quant.research import lab
-from ashare_quant.web import jobs
+from ashare_quant.web import candidates, jobs, screening
 from ashare_quant.web.app import create_app
 from test_factor_lab import call
 from test_screening import fixture
@@ -303,7 +306,7 @@ class CandidateTests(unittest.TestCase):
             "action": "create", "run_id": by_key[c1["key"]]["run"], "case_key": "g1", "start": self.days[25],
         }, 400)
 
-        # Unrevealed holdout validation row in trials.db must not count in trial_overlaps.
+        # A candidate rejected before backtest has no trials rows at all (holdout leak guard: see dedicated test).
         holdout_only = {
             "name": "仅验证段",
             "source": self.source,
@@ -394,3 +397,76 @@ class CandidateTests(unittest.TestCase):
         self.assertEqual(after_del["lifecycle"], "passed")
         self.assertFalse(after_del["factor_exists"])
 
+    def test_unrevealed_holdout_validation_not_counted_as_trial_overlap(self):
+        c1 = self.req("POST", "factor/candidates", {"spec": MEAN_SPEC, "idea": MEAN_IDEA}, 201)
+        # drawdown=0 makes the in-sample gate fail after the backtest ran, so the holdout segment
+        # is computed and stored in trials.db but never revealed.
+        job = self.req("POST", "factor/screens", {
+            "name": "样本内淘汰",
+            "source": self.source,
+            "items": [{"key": c1["key"]}],
+            "periods": [{"start": self.days[8], "end": self.days[24]}, {"start": self.days[25], "end": self.days[42]}],
+            "rules": {"horizon": 2, "holdout": True, "neighbors": False, "drawdown": 0},
+        }, 202)["id"]
+        item = self.run_job(job)["items"][0]
+        self.assertEqual(item["status"], "rejected")
+        self.assertEqual(item["reason"], "最大回撤超限")
+        self.assertIsNone(item.get("validation"))
+        run = item["run"]
+        with trials.database() as db:
+            hidden = db.execute(
+                "SELECT variant FROM trials WHERE run=? AND role='validation' AND status='success'", (run,)
+            ).fetchall()
+            self.assertEqual(len(hidden), 1)
+            self.assertIsNone(db.execute("SELECT 1 FROM validation WHERE run=?", (run,)).fetchone())
+
+        holdout_only = {
+            "name": "仅验证段",
+            "source": self.source,
+            "items": [{"key": c1["key"]}],
+            "periods": [{"start": self.days[25], "end": self.days[42]}],
+            "rules": {"horizon": 2, "holdout": False, "neighbors": False},
+        }
+        self.assertEqual(self.req("POST", "factor/screens/check", holdout_only)["items"][0]["trial_overlaps"], 0)
+
+        # Once the holdout report is revealed, the validation segment counts as a prior trial.
+        trials.validation(run, hidden[0]["variant"], "测试揭晓样本外")
+        self.assertEqual(self.req("POST", "factor/screens/check", holdout_only)["items"][0]["trial_overlaps"], 1)
+
+    def test_delete_cannot_interleave_with_screen_submission(self):
+        c1 = self.req("POST", "factor/candidates", {"spec": MEAN_SPEC, "idea": MEAN_IDEA}, 201)
+        body = {
+            "name": "删除竞态",
+            "source": self.source,
+            "items": [{"key": c1["key"]}],
+            "periods": [{"start": self.days[8], "end": self.days[24]}],
+            "rules": {"horizon": 2, "holdout": False, "neighbors": False},
+        }
+        original = screening.prepare
+        seen = {}
+
+        def racing_prepare(payload, data):
+            prepared = original(payload, data)
+
+            def attempt():
+                try:
+                    candidates.delete(c1["id"])
+                    seen["delete"] = "deleted"
+                except jobs.Busy:
+                    seen["delete"] = "busy"
+
+            worker = threading.Thread(target=attempt)
+            worker.start()
+            worker.join(0.3)
+            seen["blocked"] = worker.is_alive()
+            seen["worker"] = worker
+            return prepared
+
+        with mock.patch.object(screening, "prepare", racing_prepare):
+            job = self.req("POST", "factor/screens", body, 202)["id"]
+        seen["worker"].join(5)
+        self.assertFalse(seen["worker"].is_alive())
+        self.assertTrue(seen["blocked"], "candidate delete ran between prepare() and jobs.submit()")
+        self.assertEqual(seen["delete"], "busy")
+        self.assertEqual(self.req("GET", f"factor/candidates/{c1['id']}")["lifecycle"], "running")
+        jobs.cancel(job)

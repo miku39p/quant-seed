@@ -361,24 +361,33 @@ export async function openAdmitDialog(candOrState, onAdmitted) {
     if (!passed && !forceBox?.checked) return;
     submitBtn.disabled = true;
     q('#admitError').textContent = '';
+    let updated;
     try {
-      const updated = await factorApi('factor/candidates/' + cand.id + '/admit', 'POST', {
+      updated = await factorApi('factor/candidates/' + cand.id + '/admit', 'POST', {
         title: q('#admitName').value.trim(),
         description: q('#admitDesc').value.trim(),
         note: q('#admitNote').value.trim(),
         force: !passed && Boolean(forceBox?.checked),
       });
+    } catch (err) {
+      q('#admitError').textContent = err.message;
+      submitBtn.disabled = !passed && !forceBox?.checked;
+      return;
+    }
+    // Admission is committed; refresh failures must not keep the dialog open or block onAdmitted.
+    dialog.close();
+    let refreshed = true;
+    try {
       opts = await api('options');
       if (labState.catalog) {
         labState.catalog = await api('factor/lab');
         if ($('labCount')) $('labCount').textContent = labState.catalog.factors.length;
       }
-      dialog.close();
-      notice(`已确认入库为正式自定义因子：${updated.title}（${updated.factor_key}）`);
-      onAdmitted?.(updated);
-    } catch (err) {
-      q('#admitError').textContent = err.message;
-      submitBtn.disabled = !passed && !forceBox?.checked;
+    } catch {
+      refreshed = false;
     }
+    notice(`已确认入库为正式自定义因子：${updated.title}（${updated.factor_key}）` +
+      (refreshed ? '' : '。因子目录刷新失败，请刷新页面后查看。'));
+    onAdmitted?.(updated);
   };
 }
