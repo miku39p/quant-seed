@@ -152,6 +152,12 @@ def _credentials(body, *, saving):
     return url, key
 
 
+def _normalize_model(url, model):
+    if isinstance(model, str) and _endpoint(url)[1] == "generativelanguage.googleapis.com":
+        return model.removeprefix("models/")
+    return model
+
+
 def _valid_model(model, key):
     return (isinstance(model, str) and 0 < len(model) <= 100 and model == model.strip()
             and model.isprintable() and key not in model and model != _DEMO[2])
@@ -167,7 +173,10 @@ def list_models(body):
     rows = result.get("data") if isinstance(result, dict) else None
     if not isinstance(rows, list):
         raise ValueError("接口不支持标准模型列表")
-    models = sorted({r["id"] for r in rows if isinstance(r, dict) and _valid_model(r.get("id"), key)})
+    models = sorted({
+        name for r in rows if isinstance(r, dict)
+        and _valid_model(name := _normalize_model(url, r.get("id")), key)
+    })
     if not models:
         raise ValueError("未找到可选模型")
     return dict(models=models)
@@ -198,7 +207,7 @@ def _write_env(values):
 def save(body):
     with _WRITE:
         url, key = _credentials(body, saving=True)
-        model = body["model"].strip()
+        model = _normalize_model(url, body["model"].strip())
         if not _valid_model(model, key):
             raise ValueError("请选择模型或填写有效的模型名")
         values = (url, key, model)

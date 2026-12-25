@@ -234,3 +234,29 @@ class FactorAITests(unittest.TestCase):
         self.assertEqual(result["items"][0]["existing_candidate"]["key"], saved["key"])
         self.assertNotIn("existing_candidate", result["items"][1])
 
+    def test_gemini_model_prefix_normalized(self):
+        gemini_url = "https://generativelanguage.googleapis.com/v1beta/openai"
+        other_url = "https://api.example.org/v1"
+        models_raw = json.dumps({"data": [{"id": "models/gemini-2.5-flash"}, {"id": "gemini-2.5-flash"},
+                                          {"id": "models/gemini-2.5-pro"}, {"id": "models/my-secret"}]}).encode()
+        with patch.object(ai_config, "provider_request", return_value=models_raw):
+            listed = self.request({"url": gemini_url, "key": "my-secret"}, "factor/ai/models")
+            self.assertEqual(listed, {"models": ["gemini-2.5-flash", "gemini-2.5-pro"]})
+            other_listed = self.request({"url": other_url, "key": "my-secret"}, "factor/ai/models")
+            self.assertIn("models/gemini-2.5-flash", other_listed["models"])
+
+        saved = self.request({"url": gemini_url, "key": "my-secret", "model": "models/gemini-2.5-flash"}, "factor/ai/config")
+        self.assertEqual(saved["model"], "gemini-2.5-flash")
+        self.assertEqual(ai_config.settings(), (gemini_url, "my-secret", "gemini-2.5-flash"))
+
+        saved_other = self.request({"url": other_url, "key": "my-secret", "model": "models/custom"}, "factor/ai/config")
+        self.assertEqual(saved_other["model"], "models/custom")
+
+        reply = json.dumps({"choices": [{"message": {"content": '{"items": []}'}}]}).encode()
+        with patch.object(ai_config, "provider_request", return_value=reply) as provider:
+            factor_ai._request((gemini_url, "my-secret", "models/gemini-2.5-flash"), [])
+            self.assertEqual(provider.call_args.args[2]["model"], "gemini-2.5-flash")
+            factor_ai._request((other_url, "my-secret", "models/custom"), [])
+            self.assertEqual(provider.call_args.args[2]["model"], "models/custom")
+
+

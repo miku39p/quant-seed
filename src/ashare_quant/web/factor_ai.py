@@ -32,6 +32,7 @@ def _parse_content(content, key):
 
 def _request(settings, messages):
     url, key, model = settings
+    model = ai_config._normalize_model(url, model)
     raw = ai_config.provider_request(url, key, dict(model=model, messages=messages, stream=False))
     try:
         content = json.loads(raw)["choices"][0]["message"]["content"]
