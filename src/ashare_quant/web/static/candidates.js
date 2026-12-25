@@ -99,6 +99,14 @@ function candidateCard(c, focusId) {
   </article>`;
 }
 
+function matchesFilter(c, filter) {
+  if (filter.status !== 'all' && c.lifecycle !== filter.status) return false;
+  const words = filter.query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return true;
+  const hay = [c.title, c.key, c.formula, c.expression, c.description, c.goal, c.reason, c.failure, c.note, c.model, c.source, c.factor_key || ''].join(' ').toLowerCase();
+  return words.every(w => hay.includes(w));
+}
+
 export async function renderCandidates(current, container, focusId = null) {
   let stopped = false;
   const prevDispose = dispose;
@@ -113,6 +121,13 @@ export async function renderCandidates(current, container, focusId = null) {
   }
   if (!active()) return;
   if ($('candidateCount')) $('candidateCount').textContent = String(items.length);
+
+  if (focusId !== null && focusId !== undefined && focusId !== '') {
+    const focused = items.find(c => c.id === Number(focusId));
+    if (focused && !matchesFilter(focused, currentFilter)) {
+      currentFilter = {status: 'all', query: ''};
+    }
+  }
 
   const byKey = new Map(items.map(c => [c.key, c]));
   for (const key of [...picked]) if (!byKey.has(key)) picked.delete(key);
@@ -173,13 +188,7 @@ export async function renderCandidates(current, container, focusId = null) {
   function draw() {
     currentFilter.status = statusSel.value;
     currentFilter.query = searchInput.value;
-    const words = currentFilter.query.trim().toLowerCase().split(/\s+/).filter(Boolean);
-    const filtered = items.filter(c => {
-      if (currentFilter.status !== 'all' && c.lifecycle !== currentFilter.status) return false;
-      if (!words.length) return true;
-      const hay = [c.title, c.key, c.formula, c.expression, c.description, c.goal, c.reason, c.failure, c.note, c.model, c.source, c.factor_key || ''].join(' ').toLowerCase();
-      return words.every(w => hay.includes(w));
-    });
+    const filtered = items.filter(c => matchesFilter(c, currentFilter));
     listEl.innerHTML = filtered.length
       ? `<div class="deck">${filtered.map(c => candidateCard(c, focusId)).join('')}</div>`
       : managementEmpty(

@@ -388,6 +388,16 @@ class CandidateTests(unittest.TestCase):
         self.assertNotIn("candidate_id", detail_mut["items"][0])
         self.assertEqual(self.req("GET", f"factor/candidates/{c1['id']}")["screen_count"], 1)
 
+        # Reverting the custom factor back to its original expression restores admitted state
+        # without attaching the mutated formula's screen run to the candidate's trace.
+        self.req("PUT", f"factor/lab/{fid}", MEAN_SPEC, 200)
+        reverted = self.req("GET", f"factor/candidates/{c1['id']}")
+        self.assertEqual(reverted["lifecycle"], "admitted")
+        self.assertTrue(reverted["factor_exists"])
+        self.assertEqual(reverted["screen_count"], 1)
+        self.assertNotIn(job_mut, [r["job"] for r in reverted["runs"]])
+        self.req("PUT", f"factor/lab/{fid}", mutated_spec, 200)
+
         # Re-admit then delete from factor/lab -> candidate reverts to passed again.
         readmitted = self.req("POST", f"factor/candidates/{c1['id']}/admit", {}, 200)
         self.assertEqual(readmitted["lifecycle"], "admitted")

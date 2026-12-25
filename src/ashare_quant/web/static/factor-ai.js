@@ -115,12 +115,13 @@ export function renderAI(container,config){
     </section>`;
     state();
     $('aiTransfer').onclick=async()=>{
-      const needSave=last.items.filter(item=>item.checked&&item.spec&&!item.key);
+      const batch=last;
+      const needSave=batch.items.filter(item=>item.checked&&item.spec&&!item.key);
       if(!needSave.length){location.hash='factor/screen/new/ai';return;}
-      last.saving=true;
+      batch.saving=true;
       state();
       $('aiSaveError').textContent='';
-      let saved=false;
+      let saved=false, saveError='';
       try{
         const result=await api('factor/candidates',{items:needSave.map(item=>({spec:item.spec,idea:candidateIdea(item)}))});
         result.items.forEach((row,idx)=>{
@@ -132,13 +133,18 @@ export function renderAI(container,config){
         saved=true;
         await syncCandidateCount();
       }catch(err){
-        if(connected()){
-          last.saving=false;
-          state();
-          $('aiSaveError').textContent=err.message;
-        }
+        saveError=err.message;
       }finally{
-        last.saving=false;
+        batch.saving=false;
+        if(connected()){
+          if(!saved){
+            state();
+            if(saveError)$('aiSaveError').textContent=saveError;
+          }
+        }else if($('aiForm')){
+          $('aiForm').dispatchEvent(new Event('saved'));
+          if(saveError&&$('aiSaveError'))$('aiSaveError').textContent=saveError;
+        }
       }
       if(saved&&connected())location.hash='factor/screen/new/ai';
     };
@@ -160,6 +166,7 @@ export function renderAI(container,config){
     item.saving=true;
     state();
     $('aiSaveError').textContent='';
+    let saveError='';
     try{
       const saved=await api('factor/candidates',{spec:item.spec,idea:candidateIdea(item)});
       const resolvedKey=saved.lifecycle==='admitted'&&saved.factor_key?saved.factor_key:saved.key;
@@ -169,14 +176,16 @@ export function renderAI(container,config){
       item.existing_candidate={id:saved.id,key:saved.key,lifecycle:saved.lifecycle,screen_count:saved.screen_count,factor_key:saved.factor_key};
       await syncCandidateCount();
     }catch(err){
-      if(connected())$('aiSaveError').textContent=err.message;
+      saveError=err.message;
     }finally{
       item.saving=false;
       if(connected()){
         if(item.candidate_id)draw();
         else state();
+        if(saveError)$('aiSaveError').textContent=saveError;
       }else if($('aiForm')){
         $('aiForm').dispatchEvent(new Event('saved'));
+        if(saveError&&$('aiSaveError'))$('aiSaveError').textContent=saveError;
       }
     }
   };

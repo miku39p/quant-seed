@@ -253,7 +253,8 @@ def _match_runs(row, screens, *, factor_exists):
         for item in screen["items"]:
             if (item.get("candidate_id") == cid
                     or item.get("key") == ckey
-                    or (factor_exists and fkey and item.get("key") == fkey)):
+                    or (factor_exists and fkey and item.get("key") == fkey
+                        and (not item.get("expression") or item.get("expression") == expr))):
                 hit = item
                 break
         if hit is None:
