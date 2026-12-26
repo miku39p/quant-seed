@@ -1,6 +1,7 @@
 """Exercise the local demo and the provider boundary without external requests."""
 
 import asyncio
+import io
 import json
 import os
 import socket
@@ -25,8 +26,8 @@ class FactorAITests(unittest.TestCase):
         self.enterContext(patch.dict(os.environ))
         for key in ("AI_BASE_URL", "AI_MODEL", "AI_API_KEY"):
             os.environ.pop(key, None)
-        Path(".env").write_bytes((Path(__file__).resolve().parents[1] / ".env.example").read_bytes())
         jobs.initialize()
+        Path("state/ai.env").write_bytes((Path(__file__).resolve().parents[1] / ".env.example").read_bytes())
         self.app = create_app(parse_args(["serve", "--data", "."]))
         self.body = dict(mode="select", count=3, prompt="趋势市场")
 
@@ -114,7 +115,7 @@ class FactorAITests(unittest.TestCase):
 
     def test_settings_round_trip_and_key_bound_to_address(self):
         path = "factor/ai/config"
-        env = Path(".env")
+        env = Path("state/ai.env")
         extra = "# keep this\nDATA='multi\nAI_MODEL=dummy\nline'\n"
         env.write_text(extra + env.read_text())
         self.assertEqual(self.request(path=path), dict(url="", model="", has_key=False, locked=False))
@@ -159,7 +160,7 @@ class FactorAITests(unittest.TestCase):
         self.addCleanup(thread.join)
         self.addCleanup(server.shutdown)
         url = f"http://127.0.0.1:{server.server_port}/api/v1/chat/completions"
-        env = Path(".env")
+        env = Path("state/ai.env")
         env.write_text(f"AI_BASE_URL={url}\nAI_API_KEY=my-private-key\nAI_MODEL=test\n")
         before = env.read_bytes()
         body = dict(url=url, key="")
@@ -175,10 +176,13 @@ class FactorAITests(unittest.TestCase):
         self.assertEqual(env.read_bytes(), before)
 
     def test_new_file_failure_and_overrides(self):
-        env = Path(".env")
+        env = Path("state/ai.env")
         env.unlink()
+        self.assertEqual(ai_config.status(), {"mode": "unconfigured"})
         body = dict(url="https://api.example.org", key="private-key", model="first")
         self.request(body, "factor/ai/config")
+        self.assertFalse(Path(".env").exists())
+        self.assertEqual(env.stat().st_mode & 0o777, 0o600)
         before = env.read_bytes()
         with patch.object(ai_config, "set_key", side_effect=OSError("private-key")):
             result = self.request(dict(body, model="second"), "factor/ai/config", 400)
@@ -187,6 +191,77 @@ class FactorAITests(unittest.TestCase):
         self.assertTrue(self.request(path="factor/ai/config")["locked"])
         self.request(body, "factor/ai/config", 400)
         self.assertEqual(env.read_bytes(), before)
+
+    def test_private_config_link_survives_atomic_replacements(self):
+        entry = Path("state/ai.env")
+        entry.unlink()
+        entry.symlink_to("private/ai.env")
+        target = Path("state/private/ai.env")
+        for model in ("first", "second"):
+            ai_config.save(dict(url="https://api.example.org/v1", model=model, key="test-key"))
+            self.assertTrue(entry.is_symlink())
+            self.assertTrue(entry.samefile(target))
+            self.assertEqual(target.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(ai_config.settings()[-1], model)
+
+    def test_config_does_not_follow_unexpected_links(self):
+        entry = Path("state/ai.env")
+        entry.unlink()
+        other = Path("state/other")
+        other.write_text("AI_API_KEY=private-key")
+
+        def check_rejected():
+            self.assertEqual(ai_config.settings(), ("", "", ""))
+            with self.assertRaises(ValueError):
+                ai_config.save(dict(url="https://api.example.org", key="new-key", model="model"))
+            self.assertEqual(other.read_text(), "AI_API_KEY=private-key")
+
+        entry.symlink_to("other")
+        check_rejected()
+        entry.unlink()
+        entry.symlink_to("private/ai.env")
+        Path("state/private").mkdir()
+        Path("state/private/ai.env").symlink_to("../other")
+        check_rejected()
+
+    def test_presets_and_custom_provider_use_direct_https(self):
+        for host, path, base in [
+            ("generativelanguage.googleapis.com", "/v1beta/openai/", "/v1beta/openai"),
+            ("api.deepseek.com", "/chat/completions", ""),
+            ("api.example.org", "/v1", "/v1"),
+        ]:
+            with (patch.object(ai_config, "_public_connection") as connect,
+                  patch("ssl.SSLContext.wrap_socket") as tls):
+                tls.return_value.makefile.return_value = io.BytesIO(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
+                url = f"https://{host}{path}"
+                self.assertEqual(ai_config._endpoint(url)[3], base + "/chat/completions")
+                self.assertEqual(ai_config.provider_request(url, "test-key"), b"{}")
+                connect.assert_called_once_with((host, 443), 12, None)
+                tls.assert_called_once_with(connect.return_value, server_hostname=host)
+                self.assertIn(f"GET {base}/models ".encode(), tls.return_value.sendall.call_args.args[0])
+
+    def test_provider_errors_show_message_and_redact_key(self):
+        cases = [
+            (402, '{"error":{"message":"Insufficient credits","debug":"internal"}}', "HTTP 402 · Insufficient credits"),
+            (400, '{"message":"模型不可用"}', "HTTP 400 · 模型不可用"),
+            (401, '{"error":"Invalid key private-key"}', "HTTP 401 · Invalid key [已隐藏]"),
+            (429, "Too many requests", "HTTP 429 · Too many requests"),
+            (503, "<html>gateway failure</html>", "HTTP 503"),
+            (502, "", "HTTP 502"),
+            (500, "x" * (ai_config._LIMIT + 1), "HTTP 500"),
+        ]
+        for url, payload in [("https://generativelanguage.googleapis.com/v1beta/openai/", None),
+                             ("https://api.example.org/v1", {"model": "test", "messages": []})]:
+            for code, raw, expected in cases:
+                with self.subTest(code=code, url=url), patch("http.client.HTTPSConnection") as https:
+                    response = https.return_value.getresponse.return_value.__enter__.return_value
+                    response.status = code
+                    response.read.return_value = raw.encode()
+                    with self.assertRaises(ValueError) as failure:
+                        ai_config.provider_request(url, "private-key", payload)
+                    self.assertEqual(str(failure.exception), expected)
+                    response.read.assert_called_once_with(ai_config._LIMIT + 1)
+                    https.return_value.request.assert_called_once()
 
     def test_https_connection_checks_resolved_destination_before_sending(self):
         with patch.object(socket, "getaddrinfo") as resolve, patch.object(socket, "create_connection") as connect:

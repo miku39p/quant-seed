@@ -15,14 +15,29 @@ from dotenv import dotenv_values, set_key
 _DEMO = ("https://example.invalid/v1", "demo-key", "demo-model")
 _LIMIT = 128 * 1024
 _NAMES = ("AI_BASE_URL", "AI_API_KEY", "AI_MODEL")
-_ENV = Path(".env")
+_GEMINI_HOST = "generativelanguage.googleapis.com"
 _WRITE = threading.Lock()
+
+
+def _env_path():
+    path = Path("state/ai.env")
+    if path.parent.is_symlink():
+        raise ValueError("请在服务端检查 state 目录")
+    # The system service masks the whole private directory from the updater.
+    # Only accept this exact relative link, never resolve arbitrary symlinks.
+    if path.is_symlink():
+        if path.readlink() != Path("private/ai.env"):
+            raise ValueError("请在服务端检查 state/ai.env 的链接目标")
+        path = Path("state/private/ai.env")
+    if path.parent.is_symlink() or path.is_symlink() or (path.exists() and not path.is_file()):
+        raise ValueError("请在服务端检查 state/ai.env 文件类型")
+    return path
 
 
 def settings():
     try:
-        values = dotenv_values(_ENV, interpolate=False)
-    except (OSError, UnicodeError):
+        values = dotenv_values(_env_path(), interpolate=False)
+    except (OSError, ValueError):
         values = {}
     return tuple((os.getenv(k, values.get(k)) or "").strip() for k in _NAMES)
 
@@ -77,6 +92,26 @@ def _public_connection(address, timeout, source_address):
     raise OSError
 
 
+def _provider_error(response, key):
+    """Show the provider's message without forwarding credentials or the full JSON envelope."""
+    status = f"HTTP {response.status}"
+    raw = response.read(_LIMIT + 1)
+    if len(raw) > _LIMIT:
+        return status
+    text = raw.decode("utf-8", errors="replace").strip()
+    try:
+        detail = json.loads(text)
+    except (ValueError, RecursionError):
+        detail = text if not text.startswith(("<", "{", "[")) else None
+    if isinstance(detail, dict):
+        detail = detail.get("error") or detail
+    if isinstance(detail, dict):
+        detail = detail.get("message") or detail.get("detail")
+    if not isinstance(detail, str) or not detail.strip():
+        return status
+    return f"{status} · {detail.replace(key, '[已隐藏]').strip()}"[:400]
+
+
 def provider_request(url, key, payload=None):
     scheme, host, port, path = _endpoint(url)
     connection = http.client.HTTPSConnection if scheme == "https" else http.client.HTTPConnection
@@ -88,18 +123,12 @@ def provider_request(url, key, payload=None):
         path = path.removesuffix("/chat/completions") + "/models"
     body = None if listing else json.dumps(payload, ensure_ascii=False).encode()
     try:
-        # Never follow a redirect with the provider credential or return upstream error bodies.
+        # Never follow a redirect with the provider credential.
         headers = {"Content-Type": "application/json", "Authorization": "Bearer " + key}
         client.request("GET" if listing else "POST", path, body, headers)
         with client.getresponse() as response:
-            if response.status in (401, 403):
-                raise ValueError("AI 接口鉴权失败，请核对服务端密钥和模型权限")
-            if listing and response.status in (404, 405):
-                raise ValueError("当前地址未提供模型列表")
-            if response.status == 429:
-                raise ValueError("AI 接口请求过多或额度不足，请稍后重试")
             if response.status != 200:
-                raise ValueError(f"AI 接口返回 HTTP {response.status}，请检查地址和模型配置")
+                raise ValueError(_provider_error(response, key))
             limit = 1024 * 1024 if listing else _LIMIT
             raw = response.read(limit + 1)
             if len(raw) > limit and listing:
@@ -156,7 +185,7 @@ def _credentials(body, *, saving):
 
 
 def _normalize_model(url, model):
-    if isinstance(model, str) and _endpoint(url)[1] == "generativelanguage.googleapis.com":
+    if isinstance(model, str) and _endpoint(url)[1] == _GEMINI_HOST:
         return model.removeprefix("models/")
     return model
 
@@ -187,24 +216,24 @@ def list_models(body):
 
 def _write_env(values):
     # Prepare all three edits privately, then publish in a single rename.
-    if _ENV.is_symlink() or (_ENV.exists() and not _ENV.is_file()):
-        raise ValueError("请在服务端检查 .env 文件类型")
     try:
-        original = _ENV.read_bytes() if _ENV.exists() else b""
-        with TemporaryDirectory(dir=_ENV.parent, prefix=".env.") as folder:
-            temp = Path(folder) / ".env"
+        path = _env_path()
+        path.parent.mkdir(mode=0o700, exist_ok=True)
+        original = path.read_bytes() if path.exists() else b""
+        with TemporaryDirectory(dir=path.parent, prefix=".ai.env.") as folder:
+            temp = Path(folder) / path.name
             temp.write_bytes(original)
             for name, value in zip(_NAMES, values):
                 set_key(temp, name, value)
             check = dotenv_values(temp, interpolate=False)
             if tuple(check.get(k) for k in _NAMES) != values:
-                raise ValueError("无法验证 .env 内容，请检查文件格式")
-            if (_ENV.read_bytes() if _ENV.exists() else b"") != original:
-                raise ValueError(".env 在保存时发生变化，请重新打开配置")
+                raise ValueError("无法验证 state/ai.env 内容，请检查文件格式")
+            if _env_path() != path or (path.read_bytes() if path.exists() else b"") != original:
+                raise ValueError("state/ai.env 在保存时发生变化，请重新打开配置")
             temp.chmod(0o600)
-            temp.replace(_ENV)
+            temp.replace(path)
     except (OSError, UnicodeError):
-        raise ValueError("无法写入 .env，请检查服务端文件权限和编码") from None
+        raise ValueError("无法写入 state/ai.env，请检查服务端文件权限和编码") from None
 
 
 def save(body):

@@ -5,6 +5,8 @@ RequiresMountsFor=/root/quant
 
 [Service]
 Type=simple
+User=quant-seed
+Group=quant-seed
 WorkingDirectory=/root/quant
 ExecStart=/root/quant/.venv/bin/python -I -B -m ashare_quant.data.manager
 Environment=HOME=/tmp OPENBLAS_NUM_THREADS=1
@@ -18,8 +20,11 @@ CapabilityBoundingSet=
 PrivateTmp=yes
 PrivateDevices=yes
 ProtectSystem=strict
-ProtectHome=tmpfs
+# Hide the real root home. Only the project is mounted into this private view.
+TemporaryFileSystem=/root:ro,mode=0755
+InaccessiblePaths=-/home -/run/user
 BindReadOnlyPaths=/root/quant
+InaccessiblePaths=/root/quant/state/private
 BindPaths=/root/quant/data/qlib /root/quant/state/market /root/quant/state/engine.lock
 InaccessiblePaths=-/etc/cloudflared -/etc/ssh -/etc/systemd/system/cloudflared.service
 ProtectKernelTunables=yes

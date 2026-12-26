@@ -1,0 +1,37 @@
+[Unit]
+Description=Quant Seed research dashboard
+After=network.target
+RequiresMountsFor=/root/quant
+
+[Service]
+Type=simple
+User=quant-seed
+Group=quant-seed
+WorkingDirectory=/root/quant
+ExecStart=/root/quant/.venv/bin/quant-seed serve --port 8765
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=45
+UMask=0077
+Environment=PYTHONDONTWRITEBYTECODE=1 HOME=/tmp XDG_CACHE_HOME=/tmp/.cache GIT_OPTIONAL_LOCKS=0
+Environment=GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0=/root/quant
+Environment=GIT_CONFIG_KEY_1=safe.directory GIT_CONFIG_VALUE_1=/root/quant/refs/qlib
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+# Hide the real root home. Only the project is mounted into this private view.
+TemporaryFileSystem=/root:ro,mode=0755
+InaccessiblePaths=-/home -/run/user
+BindReadOnlyPaths=/root/quant
+BindPaths=/root/quant/state /root/quant/runs
+InaccessiblePaths=-/etc/cloudflared -/etc/ssh -/etc/systemd/system/cloudflared.service
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

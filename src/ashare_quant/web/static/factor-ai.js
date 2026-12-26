@@ -1,6 +1,18 @@
 // Keep the latest proposals in this browser tab. Only an explicit save changes the factor library.
 let last=null;
 let pending=null;
+const PRESETS={
+  gemini:{name:'Google AI Studio',url:'https://generativelanguage.googleapis.com/v1beta/openai/'},
+  // The full endpoint keeps the server from adding its default /v1 prefix.
+  deepseek:{name:'DeepSeek',url:'https://api.deepseek.com/chat/completions'},
+};
+
+function presetFor(url){
+  const base=(url||'').replace(/\/$/,'').replace(/\/chat\/completions$/,'');
+  if(base+'/'===PRESETS.gemini.url)return 'gemini';
+  if(base==='https://api.deepseek.com'||base==='https://api.deepseek.com/v1')return 'deepseek';
+  return 'other';
+}
 
 export function selectedIdeas(){
   if(!last)return [];
@@ -65,7 +77,7 @@ export function renderAI(container,config){
     const demo=config.mode==='demo';
     $('aiProvider').classList.toggle('hint',demo||disabled);
     $('aiProvider').textContent=demo?'本地演示 · 当前展示预设示例，未连接真实模型。':disabled?
-      '请点击「配置 AI」填写接口地址、密钥和模型。':`${config.model} · ${config.url}`;
+      '请点击「配置 AI」选择服务商、填写密钥并选择模型。':`${config.model} · ${PRESETS[presetFor(config.url)]?.name??config.url}`;
   }
   provider();
   $('configureAI').onclick=()=>configureAI(container,updated=>{
@@ -231,7 +243,12 @@ async function configureAI(container,onSave){
   dialog.setAttribute('aria-labelledby','aiConfigTitle');
   dialog.innerHTML=`<form autocomplete="off">
     <h2 id="aiConfigTitle">配置 AI</h2>
-    <label>API 地址<input id="aiUrl" type="url" maxlength="2048" required placeholder="https://api.example.com/v1" autocapitalize="none" spellcheck="false"></label>
+    <label>服务商<select id="aiService">
+      <option value="gemini">Gemini（Google AI Studio）</option>
+      <option value="deepseek">DeepSeek</option>
+      <option value="other">其他（OpenAI 兼容接口）</option>
+    </select></label>
+    <label id="aiCustomUrl" hidden>API 地址<input id="aiUrl" type="url" maxlength="2048" required placeholder="https://api.example.com/v1" autocapitalize="none" spellcheck="false"></label>
     <label>API Key<input id="aiKey" type="password" maxlength="4096" autocomplete="new-password" spellcheck="false"></label>
     <small id="aiKeyHelp"></small>
     <div class="row list"><b>模型</b>
@@ -240,16 +257,19 @@ async function configureAI(container,onSave){
     <input aria-label="模型名称" id="aiModelName" maxlength="100" placeholder="填写完整模型名" autocapitalize="none" spellcheck="false" hidden>
     <button type="button" class="subtle" id="aiModelToggle">手动填写</button>
     <p id="aiConfigMessage" role="status"></p>
-    <p>获取模型时会向上方地址发送密钥。保存后配置写入服务器的 .env。</p>
+    <p>获取模型时会将密钥发送给所选服务商。配置保存在服务器上。</p>
     <div class="row list"><button type="button" id="aiCancel">取消</button>
       <button type="submit" class="primary" id="aiSaveConfig">保存配置</button></div>
   </form>`;
   container.append(dialog);
   const form=dialog.querySelector('form'), url=$('aiUrl'), key=$('aiKey');
+  const service=$('aiService'), custom=$('aiCustomUrl');
   const list=$('aiModelList'), manual=$('aiModelName'), toggle=$('aiModelToggle');
   const fetchModels=$('aiFetchModels'), save=$('aiSaveConfig'), message=$('aiConfigMessage');
   const cancel=$('aiCancel'), help=$('aiKeyHelp');
   let initial, busy=false, typing=false;
+  const urls={gemini:PRESETS.gemini.url,deepseek:PRESETS.deepseek.url};
+  const endpoint=()=>urls[service.value]??url.value.trim();
   const active=()=>dialog.isConnected&&dialog.open;
   const tell=(text,error=false)=>{
     message.textContent=text;
@@ -258,13 +278,15 @@ async function configureAI(container,onSave){
   function update(loading=false){
     busy=loading;
     for(const el of form.elements)el.disabled=el!==cancel&&(busy||!initial||initial.locked);
+    custom.hidden=service.value!=='other';
+    url.disabled||=custom.hidden;
     list.hidden=typing;
     manual.hidden=!typing;
     list.disabled||=typing;
     manual.disabled||=!typing;
     manual.required=typing;
     toggle.textContent=typing?'从列表选择':'手动填写';
-    const keep=initial?.has_key&&url.value.trim()===initial.url;
+    const keep=initial?.has_key&&endpoint()===initial.url;
     key.required=!keep;
     key.placeholder=keep?'已设置，留空沿用':'请输入 API Key';
     help.textContent=keep?'只换模型时无需重新填写。':initial?.has_key?'更换地址后需重新填写密钥。':'密钥保存后不会回显。';
@@ -283,37 +305,43 @@ async function configureAI(container,onSave){
   try{
     initial=await api('factor/ai/config');
     if(!active())return;
-    url.value=initial.url;
+    // Preserve the exact saved URL so the server can reuse its key.
+    const saved=presetFor(initial.url);
+    if(saved!=='other')urls[saved]=initial.url;
+    service.value=!initial.url&&!initial.locked?'gemini':saved;
+    url.value=saved==='other'?initial.url:'';
     choicesFor(initial.model?[initial.model]:[],initial.model);
     tell(initial.locked?'系统环境变量已接管 AI 配置，请在服务端调整。':'',initial.locked);
     update();
-    if(!initial.locked)(initial.url?fetchModels:url).focus();
+    if(!initial.locked)(initial.has_key?fetchModels:custom.hidden?key:url).focus();
   }catch(err){
     tell(err.message,true);
     return;
   }
   function resetModels(){
-    choicesFor([],'');
-    manual.value='';
-    tell('');
-    update();
-  }
-  url.oninput=()=>{
-    if(key.value)key.value='';
-    resetModels();
-  };
-  key.oninput=()=>{
-    const current=url.value.trim()===initial.url?initial.model:'';
+    const current=endpoint()===initial.url?initial.model:'';
     choicesFor(current?[current]:[],current);
     tell('');
+  }
+  function changeEndpoint(){
+    key.value='';
+    manual.value='';
+    resetModels();
+    update();
+  }
+  service.onchange=()=>{
+    typing=false;
+    changeEndpoint();
   };
+  url.oninput=changeEndpoint;
+  key.oninput=resetModels;
   toggle.onclick=()=>{
     typing=!typing;
     if(typing&&!manual.value)manual.value=list.value;
     update();
     (typing?manual:list).focus();
   };
-  const credentials=()=>({url:url.value.trim(),key:key.value.trim()});
+  const credentials=()=>({url:endpoint(),key:key.value.trim()});
   fetchModels.onclick=async()=>{
     if(busy||!url.reportValidity()||!key.reportValidity())return;
     update(true);
@@ -321,13 +349,12 @@ async function configureAI(container,onSave){
     try{
       const {models}=await api('factor/ai/models',credentials());
       if(!active())return;
-      choicesFor(models,(typing?manual.value:list.value)||initial.model);
+      choicesFor(models,typing?manual.value:list.value);
       if(models.length===1)list.value=models[0];
       typing=false;
       tell(`共 ${models.length} 个模型，请选择支持对话的模型。`);
     }catch(err){
-      typing=true;
-      tell(err.message+'。可手动填写模型名。',true);
+      tell(err.message,true);
     }finally{
       if(active()){
         update();

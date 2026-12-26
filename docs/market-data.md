@@ -63,20 +63,35 @@ v0.6.4 在更新进程的循环里加入定时更新，本地 `quant-seed serve`
 
 ## 独立运行更新进程
 
-本地直接运行 `quant-seed serve` 时，默认用后台线程按需更新。若网页进程限制为只访问本机且只读行情，保持其网络和文件权限，在独立的 systemd 服务中执行更新。下面示例针对已配置好 `quant-seed.service` 的 Linux 系统服务，目录为 `/root/quant`。其他目录或非 root 环境应先改工作目录、绑定路径和运行用户，确保两个进程共用状态目录及运行锁。
+本地直接运行 `quant-seed serve` 时，默认用后台线程按需更新。Linux 系统服务可将行情更新独立运行，让网页只读行情。以下示例使用无登录权限的 `quant-seed` 账户运行两个进程。Web 服务可以主动访问互联网，仍只监听 `127.0.0.1:8765`。远程访问请先按[网页配置](web.md#远程访问)设置受信任域名与 Access。
+
+示例假设项目位于 `/root/quant`，代码和虚拟环境由管理员维护。两个服务分别在私有挂载空间内使用空的 `/root` 和只读的项目目录，宿主机的 `/root` 仍可保持 `0700`。Web 服务只需写入项目下的 `state/` 和 `runs/`。更新服务只需写入 `data/qlib/`、`state/market/` 和 `state/engine.lock`。两者共用账户，确保能读取更新后的私有文件并使用同一把锁。
+
+下面是首次安装示例。已有部署请先确认没有排队或运行中的任务，并停止两个服务。在覆盖单元文件前保留原有的 `--public-host` 等本机参数。若安装路径不同，需同步调整工作目录、挂载路径和 Git 仓库路径。
 
 ```bash
 cd /root/quant
-mkdir -p data/qlib state/market
+id quant-seed >/dev/null 2>&1 || useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin quant-seed
+mkdir -p data/qlib runs state/market state/private
 touch state/engine.lock
+chmod 700 state state/market state/private
+if [ ! -L state/ai.env ]; then
+    if [ -f state/ai.env ]; then mv -n state/ai.env state/private/ai.env; fi
+    ln -s private/ai.env state/ai.env
+fi
+test "$(readlink state/ai.env)" = private/ai.env || exit 1
+if [ -f state/private/ai.env ]; then chmod 600 state/private/ai.env; fi
+chown -Rh quant-seed:quant-seed state runs data/qlib
+install -m 644 scripts/quant-seed-web.service.example /etc/systemd/system/quant-seed.service
 install -m 644 scripts/quant-seed-update.service.example /etc/systemd/system/quant-seed-update.service
 install -D -m 644 scripts/quant-seed-updater.conf.example /etc/systemd/system/quant-seed.service.d/market.conf
 systemctl daemon-reload
-systemctl enable --now quant-seed-update.service
-systemctl restart quant-seed.service
+systemctl enable --now quant-seed-update.service quant-seed.service
 ```
 
-请在没有运行中任务时重启。附加配置设置 `QUANT_SEED_EXTERNAL_UPDATER=1`。独立进程不监听网络端口，按需访问 GitHub，仅可写入项目内的行情目录、更新状态目录和运行锁。服务随机器启动，下载可手动触发，也可打开每日自动更新。页面显示离线时用 `systemctl status quant-seed-update.service` 查看状态。
+系统服务通过固定链接 `state/ai.env` 访问 `state/private/ai.env`。更新服务屏蔽整个 `state/private/` 目录，网页原子替换配置文件后仍然生效。如果两处已经分别存在普通文件，请先确认应保留的配置，再执行安装。
+
+附加配置设置 `QUANT_SEED_EXTERNAL_UPDATER=1`。独立进程不监听网络端口，按需访问 GitHub。服务随机器启动，下载可手动触发，也可打开每日自动更新。页面显示离线时用 `systemctl status quant-seed-update.service` 查看状态。手动维护时请避免在运行目录中创建只有 root 可读的文件。
 
 ## 后续接入行情 API
 
