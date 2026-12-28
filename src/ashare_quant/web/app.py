@@ -335,6 +335,9 @@ def create_app(args):
         if "candidate_id" in request.path_params:
             from .candidates import admit as admit_candidate, delete as delete_candidate, update as update_candidate
             cid = request.path_params["candidate_id"]
+            if request.url.path.endswith("/track"):
+                from .tracking import activate
+                return JSONResponse(await run_in_threadpool(activate, cid, body, active), 201)
             if request.url.path.endswith("/admit"):
                 return JSONResponse(await run_in_threadpool(admit_candidate, cid, body))
             if request.method == "DELETE":
@@ -520,6 +523,7 @@ def create_app(args):
         Route("/api/factor/candidates/{candidate_id:int}", factor_candidates),
         Route("/api/factor/candidates/{candidate_id:int}", submit, methods=["PATCH", "DELETE"]),
         Route("/api/factor/candidates/{candidate_id:int}/admit", submit, methods=["POST"]),
+        Route("/api/factor/candidates/{candidate_id:int}/track", submit, methods=["POST"]),
         Route("/api/regimes/rules", regime_rules),
         Route("/api/regimes/rules", submit, methods=["POST"]),
         Route("/api/regimes/rules/{rule_id:int}", regime_rules),

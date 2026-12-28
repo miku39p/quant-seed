@@ -984,3 +984,18 @@ dialog::backdrop{overflow:hidden;overscroll-behavior:contain}
 #reportFilter select{width:auto}
 #reportFilter input{flex:1 1 230px;min-width:0}
 .dailyReport .aiNote{margin:14px 0}
+
+/* Frozen candidate accounts */
+.trackingDialog.candidateDialog{width:min(620px,94vw)}
+.trackingDialog .fields{grid-template-columns:repeat(2,minmax(0,1fr))}
+.trackingDialog h3,.trackingDialog form>label:not(.check){margin-top:15px}
+.trackingDialog input[type=checkbox]{width:17px;margin:0}
+#trackingPreview,.monitorMetrics{margin:14px 0;background:var(--paper);border-radius:12px;padding:14px}
+#trackingPreview details{margin-top:8px;font-size:13px}
+.monitorMetrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}
+.monitorMetrics strong{display:block;font-size:20px;overflow-wrap:anywhere}
+.monitorAlert form input{flex:1 1 180px;margin:0}
+#strategyMonitor .scroll{max-height:390px}
+#strategyMonitor code{overflow-wrap:anywhere}
+@media(max-width:700px){.monitorMetrics{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:440px){.trackingDialog .fields{grid-template-columns:1fr}}

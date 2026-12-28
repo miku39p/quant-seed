@@ -90,7 +90,7 @@ function candidateCard(c, focusId) {
     </details>
     <div class="tools list">
       ${admitted
-        ? `<a class="btn subtle" href="#factor/lab/${c.factor_id}">查看因子实验 →</a>`
+        ? `<button type="button" class="primary" data-track="${c.id}">模拟跟踪</button><a class="btn subtle" href="#factor/lab/${c.factor_id}">查看因子实验 →</a>`
         : `<button type="button" class="primary" data-admit="${c.id}" ${c.active_job ? 'disabled' : ''}>确认入库</button>`}
       <button type="button" class="subtle" data-screen-one="${esc(c.key)}">带入筛选</button>
       <button type="button" class="subtle" data-edit-candidate="${c.id}">改名 / 备注</button>
@@ -241,6 +241,8 @@ export async function renderCandidates(current, container, focusId = null) {
     updateBar();
   };
   listEl.onclick = e => {
+    const trackBtn = e.target.closest('[data-track]');
+    if (trackBtn) return openTrackingDialog(Number(trackBtn.dataset.track));
     const admitBtn = e.target.closest('[data-admit]');
     if (admitBtn) {
       const cand = items.find(c => c.id === Number(admitBtn.dataset.admit));
@@ -427,4 +429,91 @@ export async function openAdmitDialog(candOrState, onAdmitted, preferredJob = nu
       (refreshed ? '' : '。因子目录刷新失败，请刷新页面后查看。'));
     onAdmitted?.(updated);
   };
+}
+
+// Only the server's admitted variant and archived screening template may be used.
+export async function openTrackingDialog(id) {
+  const dialog = document.createElement('dialog');
+  dialog.className = 'candidateDialog trackingDialog';
+  dialog.setAttribute('aria-label', '启动模拟跟踪');
+  dialog.innerHTML = '<p>正在核对入库版本与筛选记录…</p>';
+  document.body.append(dialog);
+  dialog.onclose = () => dialog.remove();
+  dialog.showModal();
+  const q = sel => dialog.querySelector(sel);
+  try {
+    const cand = await api('factor/candidates/' + id);
+    if (!dialog.open) return;
+    const runs = cand.runs.filter(r => r.status === 'passed' && r.job_status === 'success' &&
+      r.expression === cand.expression && r.template && r.windows.length);
+    if (!cand.factor_exists || !runs.length) throw Error('请先用当前入库公式通过一次自动筛选。');
+    const {last, snapshot} = opts;
+    if (!last) throw Error('请先更新行情。');
+    dialog.innerHTML = `<form>
+      <h2>启动模拟跟踪</h2>
+      <p><b>${esc(cand.title)}</b> · ${esc(cand.factor_key)}<br><code>${esc(cand.expression)}</code></p>
+      <label>通过筛选的方案<select name="job">${runs.map((r,i) =>
+        `<option value="${i}">${esc(r.label)} · ${fmt(r.created*1000)} · ${r.holdout?'样本外通过':'仅样本内'}</option>`).join('')}</select></label>
+      <div id="trackingPreview"></div>
+      <div class="fields">
+        <label>模拟账户名称<input required name="account" maxlength="64" value="${esc((cand.title+' · 跟踪').slice(0,64))}"></label>
+        <label>首个信号日<input required type="date" name="start" max="${esc(last)}" value="${esc(last)}"></label>
+      </div>
+      <small>默认从最新交易日收盘开始。此前日期属于历史回放，最早可选筛选结束日。</small>
+      <h3>预警设置</h3>
+      <div class="fields">
+        <label>观察期（交易日）<input required name="window" type="number" min="1" max="252" value="20"></label>
+        <label>跑输基准（百分点）<input required name="excess" type="number" min="0.01" max="100" step="0.01" value="5"></label>
+        <label>最大回撤（%）<input required name="drawdown" type="number" min="0.01" max="100" step="0.01" value="10"></label>
+        <label>成交偏差（元）<input required name="execution" type="number" min="0.01" step="0.01" value="1000"></label>
+        <label>费用偏差（元）<input required name="fees" type="number" min="0.01" step="0.01" value="10"></label>
+      </div>
+      <p>满观察期后，任一指标达到阈值即提示人工复核。预警不会改变策略或风控。</p>
+      <label class="check"><input type="checkbox" name="auto">随行情自动推进模拟盘</label>
+      <label class="check"><input type="checkbox" required name="confirm">确认锁定以上方案，创建每日选股记录和模拟账户</label>
+      <p class="error" role="alert"></p>
+      <div class="row list"><button type="button">取消</button><button class="primary" type="submit">确认并启动</button></div>
+    </form>`;
+    const form = q('form'), fields = form.elements;
+    const current = () => runs[Number(fields.job.value)];
+    const preview = () => {
+      const r = current(), t = r.template, p = t.case.portfolio;
+      fields.start.min = r.windows.at(-1).actual_end;
+      fields.confirm.checked = false;
+      q('#trackingPreview').innerHTML = `<p>${esc(opts.universes[p.universe])} · ${t.count} 只 · 仓位 ${num(p.exposure*100)}% · 每 ${p.interval} 日调仓<br>
+        初始资金 ¥${money(t.cash)} · 基准 ${esc(opts.benchmarks[t.benchmark] || t.benchmark)} · 筛选截至 ${esc(fields.start.min)}</p>
+        <p>信号风控 · ${esc(riskSummaryText(t.case.signal_risk))}<br>账户风控 · ${esc(riskSummaryText(t.case.account_risk))}</p>
+        <details><summary>查看锁定的交易成本与成交限制</summary>
+        <p>${Object.entries(t.trading).map(([k,v])=>esc(costNames[k]||k)+' '+esc(v)).join(' · ')}</p></details>`;
+    };
+    fields.job.onchange = preview;
+    preview();
+    q('button[type=button]').onclick = () => dialog.close();
+    form.onsubmit = async event => {
+      event.preventDefault();
+      const button = q('button[type=submit]');
+      if (button.disabled || !fields.confirm.checked) return;
+      button.disabled = true;
+      q('.error').textContent = '';
+      try {
+        const numeric = k => Number(fields[k].value);
+        const result = await api('factor/candidates/'+id+'/track', {
+          name:fields.account.value.trim(), start:fields.start.value, screen_job:current().job,
+          factor_key:cand.factor_key, confirm:true, auto:fields.auto.checked, snapshot,
+          rules:{window:numeric('window'), excess:numeric('excess')/100, drawdown:numeric('drawdown')/100,
+            execution:numeric('execution'), fees:numeric('fees')},
+        });
+        if (dialog.open) {
+          dialog.close();
+          location.hash = 'paper/' + result.id;
+        }
+      } catch (err) {
+        q('.error').textContent = err.message;
+        button.disabled = false;
+      }
+    };
+  } catch (err) {
+    dialog.innerHTML = `<p role="alert">${esc(err.message)}</p><button>关闭</button>`;
+    q('button').onclick = () => dialog.close();
+  }
 }

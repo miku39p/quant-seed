@@ -1,6 +1,7 @@
 """Paper accounts bound to capital-free daily signal tracks, with append-only sessions and operation logs."""
 
 import json
+import logging
 import math
 import re
 from bisect import bisect_left
@@ -8,6 +9,7 @@ from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
+from . import monitoring
 from .config import BENCHMARKS, DEFAULT_BENCHMARK, benchmark_code, parse_config
 from .quality import calendar
 from .risk import resolve_risk_input, summarize_risk
@@ -15,7 +17,7 @@ from .rules import round_fee
 from .storage import sqlite_database
 
 DATABASE = Path("state/paper.db")
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 LOG_KINDS = ("开户", "调仓", "风控", "分红送转", "切换信号", "切换风控")
 
 SCHEMA = """
@@ -43,7 +45,8 @@ SCHEMA = """
 @contextmanager
 def database():
     with sqlite_database(DATABASE, foreign_keys=True) as db:
-        if db.execute("PRAGMA user_version").fetchone()[0] < SCHEMA_VERSION:
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+        if version < 3:
             # Legacy plan-based accounts are not migrated: rebuild the database from scratch.
             db.execute("PRAGMA foreign_keys=OFF")
             db.executescript("""
@@ -51,8 +54,10 @@ def database():
                 DROP TABLE IF EXISTS signals; DROP TABLE IF EXISTS accounts; DROP TABLE IF EXISTS plans;
             """)
             db.executescript(SCHEMA)
-            db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
             db.execute("PRAGMA foreign_keys=ON")
+        if version < SCHEMA_VERSION:
+            db.executescript(monitoring.SCHEMA)
+            db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         yield db
 
 
@@ -88,6 +93,8 @@ def _track(track_id):
         base["signal_risk"] = spec["signal_risk"]
     if spec.get("account_risk"):
         base["account_risk"] = spec["account_risk"]
+    if spec.get("definitions"):
+        base["definitions"] = spec["definitions"]
     return dict(track, spec=base)
 
 
@@ -179,6 +186,10 @@ def _signal(data, binding, spec, day):
     from .web import signal_tracks
 
     result = signal_tracks.ensure_signal(data, binding["track_id"], day)
+    return _signal_record(binding, day, result)
+
+
+def _signal_record(binding, day, result):
     if result["signal_date"] != day:
         raise ValueError(f"{day} 不是交易日，无法生成信号")
     return dict(track_id=binding["track_id"], track_name=binding["track_name"], **{
@@ -207,6 +218,14 @@ def _bind(db, key, track, day):
 
 def open_account(data, *, name, track_id, cash, start=None, benchmark=DEFAULT_BENCHMARK, auto=False,
                  account_risk="inherit"):
+    track = _track(track_id)
+    with database() as db:
+        key = _open(db, data, track, name, cash, start, benchmark, auto, account_risk)
+    return dict(id=key)
+
+
+def _open(db, data, track, name, cash, start, benchmark, auto, account_risk="inherit", initial_signal=None):
+    track_id = track["id"]
     name = _name(name)
     benchmark_code(benchmark)
     if type(auto) is not bool or type(track_id) is not int:
@@ -218,37 +237,36 @@ def open_account(data, *, name, track_id, cash, start=None, benchmark=DEFAULT_BE
     start = days[-1] if start is None else start
     if start not in days:
         raise ValueError("开始日期必须是已有行情的交易日")
-    track = _track(track_id)
     if account_risk == "inherit":
         risk_snap = resolve_risk_input(track["spec"].get("account_risk"), "account")
     else:
         risk_snap = resolve_risk_input(account_risk, "account")
-    with database() as db:
-        if db.execute("SELECT 1 FROM accounts WHERE name=?", (name,)).fetchone():
-            raise ValueError("模拟账户名称已存在")
-        from .paper_engine import benchmark_prices
-        benchmark_prices(data, benchmark, days.index(start), days.index(start), len(days))
-        cur = db.execute("""INSERT INTO accounts(name,initial,benchmark,start,opened_on,created,auto,account_risk)
-                            VALUES(?,?,?,?,?,?,?,?)""",
-                         (name, cash, benchmark, start, days[-1], _now(), auto,
-                          _json(risk_snap) if risk_snap else None))
-        key = cur.lastrowid
-        binding_id = _bind(db, key, track, start)
-        binding = _get(db, "SELECT * FROM bindings WHERE id=?", binding_id)
-        spec = track["spec"]
-        schedule = _calendar(data)[1]
-        signal = None
-        if _is_signal_day(schedule, track["start"], spec["portfolio"]["interval"], start):
-            signal = _signal(data, binding, spec, start)
-        book = dict(cash=cash, equity=cash, positions={}, orders=[], actions=[], benchmark_nav=1, turnover=0, fee=0)
-        db.execute("""INSERT INTO sessions(account_id,day,seq,snapshot,created,binding_id,signal,
-                      equity,cash,benchmark_nav,turnover,fee,book) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                   (key, start, 0, data.resolve().name, _now(), binding_id, _json(signal) if signal else None,
-                    cash, cash, 1, 0, 0, _json(book)))
-        _log(db, key, start, "开户", dict(initial=cash, benchmark=benchmark, track_id=track["id"],
-                                        track_name=track["name"], signal=bool(signal),
-                                        account_risk=summarize_risk(risk_snap)))
-    return dict(id=key)
+    if db.execute("SELECT 1 FROM accounts WHERE name=?", (name,)).fetchone():
+        raise ValueError("模拟账户名称已存在")
+    from .paper_engine import benchmark_prices
+    benchmark_prices(data, benchmark, days.index(start), days.index(start), len(days))
+    cur = db.execute("""INSERT INTO accounts(name,initial,benchmark,start,opened_on,created,auto,account_risk)
+                        VALUES(?,?,?,?,?,?,?,?)""",
+                     (name, cash, benchmark, start, days[-1], _now(), auto,
+                      _json(risk_snap) if risk_snap else None))
+    key = cur.lastrowid
+    binding_id = _bind(db, key, track, start)
+    binding = _get(db, "SELECT * FROM bindings WHERE id=?", binding_id)
+    spec = track["spec"]
+    schedule = _calendar(data)[1]
+    signal = None
+    if _is_signal_day(schedule, track["start"], spec["portfolio"]["interval"], start):
+        signal = (_signal_record(binding, start, initial_signal) if initial_signal is not None
+                  else _signal(data, binding, spec, start))
+    book = dict(cash=cash, equity=cash, positions={}, orders=[], actions=[], benchmark_nav=1, turnover=0, fee=0)
+    db.execute("""INSERT INTO sessions(account_id,day,seq,snapshot,created,binding_id,signal,
+                  equity,cash,benchmark_nav,turnover,fee,book) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+               (key, start, 0, data.resolve().name, _now(), binding_id, _json(signal) if signal else None,
+                cash, cash, 1, 0, 0, _json(book)))
+    _log(db, key, start, "开户", dict(initial=cash, benchmark=benchmark, track_id=track["id"],
+                                    track_name=track["name"], signal=bool(signal),
+                                    account_risk=summarize_risk(risk_snap)))
+    return key
 
 
 def _last(db, key):
@@ -278,6 +296,8 @@ def set_account_risk(key, account_risk=None):
     with database() as db:
         db.execute("BEGIN IMMEDIATE")
         account = _account(db, key)
+        if monitoring.locked(db, key):
+            raise ValueError("候选跟踪账户已锁定信号与风控配置")
         last = _last(db, key)
         old_snap = json.loads(account["account_risk"]) if account["account_risk"] else None
         book = json.loads(last["book"])
@@ -333,6 +353,8 @@ def bind_track(key, track_id):
     with database() as db:
         db.execute("BEGIN IMMEDIATE")
         account = _account(db, key)
+        if monitoring.locked(db, key):
+            raise ValueError("候选跟踪账户已锁定信号与风控配置")
         last = _last(db, key)
         current = _binding(db, key)
         if current["track_id"] == track["id"]:
@@ -388,6 +410,8 @@ def advance(data, key, *, until=None, to_rebalance=False, automatic=False, limit
     schedule = _calendar(data)[1]
     with database() as db:
         account = _account(db, key)
+        monitor = db.execute("SELECT rules FROM monitors WHERE account_id=?", (key,)).fetchone()
+        rules = json.loads(monitor["rules"]) if monitor else None
         if automatic and (not account["auto"] or account["error"]):
             return
         last = _last(db, key)
@@ -436,6 +460,8 @@ def advance(data, key, *, until=None, to_rebalance=False, automatic=False, limit
                        (key, days[j], seq, data.resolve().name, _now(), binding["id"],
                         _json(signal) if signal else None, book["equity"], book["cash"],
                         book["benchmark_nav"], book["turnover"], book["fee"], _json(book)))
+            if monitor:
+                monitoring.observe(db, key, rules)
             if book["orders"]:
                 _log(db, key, days[j], "调仓", dict(
                     signal_date=pending["signal_date"] if pending else days[j - 1],
@@ -452,6 +478,16 @@ def advance(data, key, *, until=None, to_rebalance=False, automatic=False, limit
             db.execute("UPDATE accounts SET error=NULL WHERE id=?", (key,))
             db.commit()
             last = _last(db, key)
+    # A fast-forward can span several batches. Replay once at the target and
+    # backfill all windows. A failed replay must never undo a settled close.
+    if monitor and last["seq"] and last["seq"] + first == end:
+        try:
+            compare(data, key)
+        except Exception as exc:
+            logging.exception("模拟账户 %s 对照失败", key)
+            with database() as db:
+                db.execute("UPDATE monitors SET error=? WHERE account_id=?",
+                           ((str(exc) or type(exc).__name__)[:350], key))
     return dict(day=last["day"], advanced=last["seq"] + first - i, remaining=end - first - last["seq"])
 
 
@@ -515,6 +551,7 @@ def _describe(db, row, days, schedule):
     else:
         account.update(error="当前日历不覆盖账户区间，暂时只能查看历史记录", remaining=0,
                        upcoming=[], until_signal=None, pending=None, next_signal=None)
+    account["monitor"] = monitoring.report(db, row["id"])
     return account
 
 
@@ -614,6 +651,7 @@ def detail(key):
     with database() as db:
         account = _account(db, key)
         current = _binding(db, key)
+        monitor = monitoring.report(db, key, full=True)
         rows = db.execute("SELECT * FROM logs WHERE account_id=? ORDER BY day, id", (key,)).fetchall()
         history = [dict(b, spec=json.loads(b["spec"])) for b in _bindings(db, key)]
         grouped = {}
@@ -621,7 +659,7 @@ def detail(key):
             grouped.setdefault(r["day"], []).append(dict(id=r["id"], day=r["day"], kind=r["kind"],
                                                          created=r["created"], detail=json.loads(r["detail"])))
     from .web import signal_tracks
-    return dict(account_id=key, account_name=account["name"],
+    return dict(account_id=key, account_name=account["name"], monitor=monitor,
                 logs=[dict(day=d, kinds=sorted({e["kind"] for e in items}, key=LOG_KINDS.index), entries=items)
                       for d, items in grouped.items()],
                 bindings=history, backtest=signal_tracks.source_reference(current["track_id"]))
@@ -676,6 +714,7 @@ def compare(data, key):
     with database() as db:
         account = _account(db, key)
         history_bindings = _bindings(db, key)
+        tracked = monitoring.locked(db, key)
         spec = _spec(history_bindings[-1])
         first = db.execute("SELECT signal FROM sessions WHERE account_id=? ORDER BY seq LIMIT 1", (key,)).fetchone()
     if len({b["track_id"] for b in history_bindings}) > 1:
@@ -692,8 +731,21 @@ def compare(data, key):
         config["signal_risk"] = spec["signal_risk"]
     if account.get("account_risk"):
         config["account_risk"] = json.loads(account["account_risk"])
-    _, cases = parse_config(_json(dict(version=1, cases=dict(paper=config))))
-    return replay(data, account, cases["paper"], spec["trading"], curve)
+    from .research.lab import pinned_factors
+    with database() as db:
+        orders = {r["day"]: json.loads(r["orders"]) for r in db.execute(
+            "SELECT day,json_extract(book,'$.orders') AS orders FROM sessions WHERE account_id=?", (key,))}
+    with pinned_factors(spec.get("definitions")):
+        _, cases = parse_config(_json(dict(version=1, cases=dict(paper=config))))
+        result = replay(data, account, cases["paper"], spec["trading"], curve, orders)
+    if not tracked:
+        return result
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        if _binding(db, key)["track_id"] != history_bindings[-1]["track_id"]:
+            raise ValueError("信号记录已切换，请重新核对")
+        monitoring.reconcile(db, key, result)
+    return result
 
 
 def _estimate(data, signal, book, costs):

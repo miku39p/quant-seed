@@ -1,6 +1,7 @@
 """Incremental paper fills use the same Qlib position, opening exchange and orders as a backtest."""
 
 import math
+from collections import defaultdict
 from datetime import date
 from types import SimpleNamespace
 
@@ -8,9 +9,11 @@ import pandas as pd
 import qlib
 from qlib.backtest.position import Position
 from qlib.constant import REG_CN
+from qlib.data.data import LocalCalendarProvider
 
 from .backtest import prepare_period, simulate
 from .exchange import OpenExchange
+from .monitoring import fills
 from .portfolio import PortfolioStrategy
 from .quality import quotes
 from .risk import AccountRiskTracker
@@ -160,20 +163,41 @@ def settle(data, days, i, account, spec, previous, pending, *, snapshot_changed=
                 fee=round(math.fsum(r["cost"] for r in strategy.orders), 2))
 
 
-def replay(data, account, case, costs, curve):
+class ReplayCalendarProvider(LocalCalendarProvider):
+    """Qlib needs an exclusive right boundary even on the final available close."""
+
+    def load_calendar(self, freq, future):
+        days = super().load_calendar(freq, future)
+        if future and freq == "day" and days == super().load_calendar(freq, False):
+            # Local snapshots may lack day_future.txt. This sentinel is only for
+            # get_step_time, never an observed day, a signal or an execution date.
+            return [*days, days[-1] + pd.Timedelta(days=1)]
+        return days
+
+
+def replay(data, account, case, costs, curve, orders):
     """Recalculate selections and fills independently with today's snapshot, aligned by trade date."""
     args = SimpleNamespace(data=data, start=date.fromisoformat(curve[1]["day"]),
                            end=date.fromisoformat(curve[-1]["day"]), cash=account["initial"],
                            benchmark=account["benchmark"], **costs)
-    period = prepare_period(args)
+    period = prepare_period(args, calendar_provider={"module_path": __name__, "class": "ReplayCalendarProvider"})
     if period.previous.date().isoformat() != account["start"] or list(period.days.strftime("%Y-%m-%d")) != [
             row["day"] for row in curve[1:]]:
         raise ValueError("当前行情交易日与账户记录不一致，无法逐日对照")
     _, daily, _, strategy, _, _ = simulate(args, case, period)
+    by_day = defaultdict(list)
+    for order in strategy.orders:
+        by_day[order["trade_date"].date().isoformat()].append(order)
     points = []
     for row, value in zip(curve[1:], daily.account, strict=True):
         nav = value / account["initial"]
-        points.append(dict(day=row["day"], nav=nav, gap=row["nav"] - nav, amount=round(row["equity"] - value, 2)))
+        expected = by_day[row["day"]]
+        actual_values, expected_values = fills(orders[row["day"]]), fills(expected)
+        difference = math.fsum(abs(actual_values[k] - expected_values[k])
+                               for k in actual_values.keys() | expected_values.keys())
+        fee_gap = row["fee"] - math.fsum(order["cost"] for order in expected)
+        points.append(dict(day=row["day"], nav=nav, gap=row["nav"] - nav, amount=round(row["equity"] - value, 2),
+                           execution_gap=round(difference, 2), fee_gap=round(fee_gap, 2)))
     worst = max(points, key=lambda p: abs(p["gap"]))
     return dict(snapshot=data.resolve().name, start=curve[1]["day"], end=curve[-1]["day"],
                 points=points, net_return=points[-1]["nav"] - 1, gap=points[-1]["gap"],

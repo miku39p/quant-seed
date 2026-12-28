@@ -4,7 +4,7 @@ import {readFile} from 'node:fs/promises';
 import test from 'node:test';
 
 const source = await readFile(new URL('../src/ashare_quant/web/static/candidates.js', import.meta.url));
-const {openAdmitDialog} = await import('data:text/javascript;base64,' + source.toString('base64'));
+const {openAdmitDialog, openTrackingDialog} = await import('data:text/javascript;base64,' + source.toString('base64'));
 
 async function setup(windows, preferredJob) {
   const nodes = {}, requests = [];
@@ -72,4 +72,42 @@ test('without a passed run admission requires explicit confirmation', async () =
   await submit();
   assert.equal(requests[0].body.force, true);
   assert.ok(!('screen_job' in requests[0].body));
+});
+
+test('tracking requires a fresh confirmation and submits the selected screen without strategy overrides', async () => {
+  const requests = [];
+  const values = {job:0, account:'模拟账户', start:'2025-03-05', window:20, excess:5, drawdown:10, execution:1000, fees:10};
+  const fields = Object.fromEntries(Object.entries(values).map(([key,value])=>[key,{value:String(value)}]));
+  Object.assign(fields, {auto:{checked:false}, confirm:{checked:false}});
+  const nodes = {form:{elements:fields}};
+  const dialog = {
+    setAttribute() {}, remove() {}, showModal(){this.open=true;}, close(){this.open=false;},
+    querySelector(sel){return nodes[sel] ??= {};},
+  };
+  const runs = ['a','b'].map(job => ({
+    job, expression:'$close', windows:[{actual_end:'2025-03-01'}], job_status:'success', status:'passed',
+    template:{case:{portfolio:{universe:'csi300',exposure:1,interval:20}},count:5,trading:{},benchmark:'SH000300'},
+  }));
+  Object.assign(globalThis, {
+    document:{createElement:()=>dialog,body:{append(){}}}, location:{}, fmt:String, money:String,
+    num:String, esc:String, riskSummaryText:String, opts:{snapshot:'s',last:'2025-03-05',universes:{},benchmarks:{}},
+    api:async (path,body)=>{
+      if (!body) return {factor_exists:true, factor_key:'custom_1', title:'均线', expression:'$close', runs};
+      requests.push({path,body});
+      return {id:9};
+    },
+  });
+  await openTrackingDialog(3);
+  fields.confirm.checked = true;
+  fields.job.value = '1';
+  fields.job.onchange();
+  await nodes.form.onsubmit({preventDefault(){}});
+  assert.equal(requests.length,0);
+  fields.confirm.checked = true;
+  await nodes.form.onsubmit({preventDefault(){}});
+  assert.deepEqual(requests,[{path:'factor/candidates/3/track',body:{
+    name:'模拟账户',start:'2025-03-05',screen_job:'b',factor_key:'custom_1',confirm:true,auto:false,snapshot:'s',
+    rules:{window:20,excess:0.05,drawdown:0.1,execution:1000,fees:10},
+  }}]);
+  assert.equal(location.hash,'paper/9');
 });

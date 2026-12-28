@@ -65,6 +65,7 @@ async function paperPage(current, mode, id){
         <button class="removeCase" data-paper-delete="${a.id}" tabindex="-1" aria-hidden="true">删除</button>
         <div class="swipeSurface">
           <a class="caseLink paperAccountLink" href="#paper/${a.id}"><div class="caseTitle"><h3>${esc(a.name)}</h3>
+            ${a.monitor?`<small><span class="pill ${a.monitor.pending||a.monitor.error?'failed':''}">策略跟踪 · ${a.monitor.pending} 条待复核${a.monitor.error?' · 核对失败':''}</span></small>`:''}
             <small>绑定 <span>${esc(a.track_name)}</span> · <span class="nw">已结算至 ${esc(a.day)}</span></small>
             <small><span class="nw">待执行 ${a.has_pending ? esc(a.pending || '待交易日历更新') : '—'}</span> ·
             <span class="nw">下一信号日 ${esc(a.next_signal || (a.until_signal ? `还需 ${a.until_signal} 个交易日` : '待日历更新'))}</span></small></div>
@@ -83,7 +84,7 @@ async function paperPage(current, mode, id){
       if (!account) return;
       dialog.innerHTML = `<h2 id="optionTitle">删除模拟账户「${esc(account.name)}」？</h2>
         <p>绑定信号记录：${esc(account.track_name)}</p>
-        <p class="deleteInfo">该账户的每日账本、净值曲线、操作日志和绑定历史将一并删除，绑定的信号记录会保留。删除后无法恢复。</p>
+        <p class="deleteInfo">该账户的每日账本、净值曲线、操作日志和绑定历史、跟踪预警与复核结论将一并删除，绑定的信号记录会保留。删除后无法恢复。</p>
         <p role="alert" class="error" id="deleteError"></p>
         <div class="row"><button id="dismiss" autofocus>取消</button>
         <button class="confirmDelete" id="removeResult">确认删除</button></div>`;
@@ -202,7 +203,7 @@ async function paperPage(current, mode, id){
   const key = account.id;
   const base = `paper/accounts/${key}/`;
   let {curve,stats} = await api(base+'history');
-  let {logs, bindings: bound, backtest} = await api(`paper/accounts/${key}`);
+  let {logs, bindings: bound, backtest, monitor} = await api(`paper/accounts/${key}`);
   if(!live()) return;
   if(curve.at(-1).day !== account.day) return navigate();
   const benchmark = esc(desk.benchmarks[account.benchmark]);
@@ -214,6 +215,10 @@ async function paperPage(current, mode, id){
       : reference.kind === 'periods' ? '#periods/' + reference.run_id
         : '#case/' + reference.run_id + '/' + reference.case_key
     : '';
+  const sourceButton = () => monitor
+    ? `<a class="btn" href="#factor/screen/${esc(monitor.job)}">查看筛选方案</a>`
+    : backtest?.available ? `<a class="btn" href="${backtestLink(backtest)}">查看回测记录</a>`
+      : '<button class="btn" disabled>回测记录已删除</button>';
   page.innerHTML = `${home}
     <section class="hero paper-hero">
       <div class="row"><div><h1>${esc(account.name)}</h1>
@@ -229,10 +234,10 @@ async function paperPage(current, mode, id){
       <div class="paperActions">
         <button id="paperStep" ${account.remaining?'':'disabled'}>推进到下一调仓日</button>
         <button id="paperSync" class="primary" ${account.remaining?'':'disabled'}>同步到最新</button>
-        <span id="paperBacktestSlot">${backtest?.available ? `<a class="btn" href="${backtestLink(backtest)}">查看回测记录</a>` : '<button class="btn" disabled>回测记录已删除</button>'}</span>
+        <span id="paperBacktestSlot">${sourceButton()}</span>
         <label class="check"><input type="checkbox" id="paperAuto" ${account.auto?'checked':''}>自动运行</label>
       </div>
-      <details class="list"><summary>调整账户风控</summary>
+      ${monitor ? '<p>候选跟踪已锁定因子、交易参数和风控。</p>' : `<details class="list"><summary>调整账户风控</summary>
         <form id="paperRiskForm" class="row list"><label>账户风控模板<select name="account_risk">
           ${riskSelectHtml('account', account.account_risk, riskPresets)}</select></label>
           <button type="submit">保存风控</button></form>
@@ -245,8 +250,9 @@ async function paperPage(current, mode, id){
         <p>切换不改变当前现金、持仓和历史记录。尚未执行的旧信号会取消，账户等到新信号记录的下一个正常信号日再按新信号差额调仓（先卖后买）。</p>
         ${bound.length>1 ? table(['生效于（结算日之后）','信号记录','切换时间'], bound.map((b,i)=>[
           i ? esc(b.day) : '开户', esc(b.track_name), esc(new Date(b.created).toLocaleString('zh-CN'))]),'') : ''}
-      </details>
+      </details>`}
     </section>
+    ${monitor ? '<section id="strategyMonitor"></section>' : ''}
     <section><div class="row"><h2>运行状态</h2><small>自动运行每晚 00:00 检查行情</small></div>
       <div id="paperCalendar" class="paper-calendar">
       ${metric('开始日期',esc(account.start),'初始资金 '+amount(account.initial))}
@@ -297,6 +303,85 @@ async function paperPage(current, mode, id){
       <div id="paperSignal" class="list"></div>
     </details>
     </section>`;
+
+  function renderMonitor() {
+    const panel = $('strategyMonitor');
+    if (!panel || !monitor) return;
+    const {rules, alerts, observations, pending} = monitor;
+    const last = observations[0];
+    const spec = bound[0].spec, source = spec.source;
+    const record = spec.definitions[spec.strategies[0].name];
+    const labels = {excess:'超额收益', drawdown:'最大回撤', execution:'成交偏差', fees:'费用偏差'};
+    const display = (key, value) => value == null ? '—' :
+      ['excess', 'drawdown'].includes(key) ? pct(value) : amount(value);
+    const ready = last?.days === rules.window;
+    const navGap = v => pct(v != null && Math.abs(v) < 1e-12 ? 0 : v);
+    const dailyLink = day => `<button class="subtle" data-settlement="${esc(day)}">${esc(day)} ↗</button>`;
+    const reviewCard = a => `<article class="monitorAlert list">
+      <div class="row"><div class="tools">
+        <span class="pill ${a.reviewed?'cancelled':'failed'}">${a.category==='performance'?'策略表现':'执行偏差'}</span>
+        <b>${labels[a.metric]} ${display(a.metric,a.value)}</b>
+        <small>阈值 ${display(a.metric,a.threshold)}</small></div>
+        <small>${a.reviewed?'已复核':'待复核'}</small></div>
+      <div class="tools"><small>${esc(a.start)} 收盘至</small>${dailyLink(a.day)}
+        <small>快照 ${esc(a.snapshot)}${a.day<=account.opened_on?' · 历史回放':''}</small></div>
+      ${a.reviewed ? `<p><b>复核结论</b>　${esc(a.conclusion)} · ${esc(new Date(a.reviewed).toLocaleString('zh-CN'))}</p>` :
+        `<form class="tools" data-review="${a.id}"><input name="conclusion" maxlength="500" required
+          aria-label="${esc(a.day)} ${labels[a.metric]}复核结论" placeholder="记录原因与复核结论"><button>保存复核</button></form>`}
+    </article>`;
+    panel.innerHTML = `<div class="row">
+      <div class="tools"><h2>策略跟踪</h2><span class="pill ${pending?'failed':''}">${pending ? pending+' 条待复核' : ready?'暂无待复核预警':'观察中'}</span></div>
+      <button id="monitorCompare" ${last?'':'disabled'}>同区间重跑核对</button></div>
+      <p>${last ? esc(last.start)+' 收盘至 '+esc(last.day) : '尚未推进'} · 已观察 ${last?.days||0} / ${rules.window} 个交易日 · 基准 ${benchmark}
+      ${ready?'':' · 满观察期后才触发预警'}</p>
+      <div class="monitorMetrics">${Object.entries(labels).map(([k,title]) =>
+        metric(title, display(k,last?.[k]), '阈值 '+display(k,['excess','drawdown'].includes(k)?-rules[k]:rules[k]))).join('')}</div>
+      ${monitor.error?`<p class="hint" role="alert">核对失败，成交和费用未更新。请重试。 ${esc(monitor.error)}</p>`:''}
+      ${last?.comparison_snapshot?`<p>对照快照 ${esc(last.comparison_snapshot)} · 自开户起净值差 ${navGap(last.gap)}
+        ${last.comparison_snapshot!==desk.snapshot?' · 行情已更新，可重新核对':''}</p>`:last?'<p>尚未完成成交和费用核对</p>':''}
+      <details class="list"><summary>锁定方案与预警口径</summary>
+        <p><a href="#factor/candidates/${monitor.candidate_id}">候选 #${monitor.candidate_id}</a> ·
+        <a href="#factor/screen/${esc(monitor.job)}">${esc(source.label)}</a> · ${source.holdout?'样本外通过':'仅样本内通过'} · 研究快照 ${esc(source.snapshot)}</p>
+        <p>${esc(record.title)} · ${esc(record.key)} · 版本 ${esc(record.updated)}<br><code>${esc(record.expression)}</code></p>
+        <p>信号风控 · ${esc(riskSummaryText(spec.signal_risk))}<br>账户风控 · ${esc(riskSummaryText(spec.account_risk))}</p>
+        <p>${Object.entries(spec.trading).map(([k,v])=>esc(costNames[k]||k)+' '+esc(v)).join(' · ')}</p>
+        <p>超额收益为观察期内账户收益减基准收益。最大回撤从期初收盘开始计算。成交偏差按日、股票和买卖方向累加成交金额的绝对差，费用偏差累加每日总费用的绝对差。行情修订也可能引起执行偏差。</p>
+        <p>预警保留首次触发时的数值和快照。人工复核只记录结论，账户按原配置运行。</p>
+      </details>
+      <details class="list"><summary>逐日指标 · ${observations.length} 日</summary>
+      ${table(['账户明细','期初收盘','观察日数','超额收益','最大回撤','成交偏差','费用偏差','净值差'],
+        observations.map(o=>[dailyLink(o.day),esc(o.start),o.days,pct(o.excess),pct(o.drawdown),
+          display('execution',o.execution),display('fees',o.fees),navGap(o.gap)]),'推进后将显示每日记录')}</details>
+      ${pending?`<details class="list" open><summary>待复核 · ${pending}</summary>
+        ${alerts.filter(a=>!a.reviewed).map(reviewCard).join('')}</details>`:''}
+      ${alerts.length>pending?`<details class="list"><summary>已复核 · ${alerts.length-pending}</summary>
+        ${alerts.filter(a=>a.reviewed).map(reviewCard).join('')}</details>`:''}`;
+    $('monitorCompare').onclick = e => perform(e.currentTarget, async () => {
+      await send('compare', {key});
+      if (live()) await refreshAccountView();
+    });
+    panel.onclick = e => {
+      const b = e.target.closest('[data-settlement]');
+      if (!b) return;
+      $('accountTabs').querySelector('[data-view="daily"]').click();
+      selectDay(dates.indexOf(b.dataset.settlement));
+      $('daily').scrollIntoView({block:'start'});
+    };
+    panel.onsubmit = e => {
+      e.preventDefault();
+      const form = e.target;
+      perform(form.querySelector('button'), async () => {
+        await api('paper', {action:'review', key, alert:Number(form.dataset.review),
+          conclusion:form.elements.conclusion.value.trim()});
+        const detail = await api('paper/accounts/'+key);
+        if (live()) {
+          monitor = detail.monitor;
+          renderMonitor();
+        }
+      });
+    };
+  }
+  renderMonitor();
 
   const bindForm = $('paperBind');
   if(bindForm) bindForm.onsubmit = e => {
@@ -561,9 +646,9 @@ async function paperPage(current, mode, id){
     $('paperAuto').disabled = false;
     $('paperStep').disabled = !account.remaining;
     $('paperSync').disabled = !account.remaining;
-    $('paperBacktestSlot').innerHTML = backtest?.available
-      ? `<a class="btn" href="${backtestLink(backtest)}">查看回测记录</a>`
-      : '<button class="btn" disabled>回测记录已删除</button>';
+    monitor = nextDetail.monitor;
+    $('paperBacktestSlot').innerHTML = sourceButton();
+    renderMonitor();
     renderLogs();
     stockAnalysisLoaded = false;
     if (!$('analysis').hidden) $('accountTabs').querySelector('[data-view="analysis"]').click();

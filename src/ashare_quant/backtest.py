@@ -26,10 +26,11 @@ class Period:
     benchmark: pd.Series
 
 
-def prepare_period(args):
+def prepare_period(args, *, calendar_provider="LocalCalendarProvider"):
     if not (args.data / "calendars/day.txt").is_file():
         raise ValueError(f"{args.data} 缺少 calendars/day.txt")
-    qlib.init(provider_uri=str(args.data.resolve()), region=REG_CN, kernels=1, logging_level=40)
+    qlib.init(provider_uri=str(args.data.resolve()), region=REG_CN, kernels=1, logging_level=40,
+              calendar_provider=calendar_provider)
     calendar = pd.DatetimeIndex(D.calendar(freq="day"))
     if not calendar.is_monotonic_increasing or calendar.has_duplicates or calendar.hasnans:
         raise ValueError("交易日历必须严格递增且无缺失")

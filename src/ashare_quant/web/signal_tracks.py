@@ -194,6 +194,8 @@ def _metadata(row):
 
 
 def _refresh_source(db, row):
+    if row["run_id"].startswith("tracking-"):
+        return row["name"], "ready"
     try:
         source = _source(row["run_id"], row["case_key"])
     except FileNotFoundError:
@@ -245,9 +247,12 @@ def _generate(data, spec, key, start):
     case_doc = dict(portfolio=spec["portfolio"], strategies=spec["strategies"])
     if spec.get("signal_risk"):
         case_doc["signal_risk"] = spec["signal_risk"]
-    _, cases = parse_config(_json(dict(version=1, cases={key: case_doc})))
-    return generate_signals(data, requested_date=start, pure=True, trading_overrides=spec["trading"],
-                            backtest_case=(cases[key], key))
+    from ..research.lab import pinned_factors
+
+    with pinned_factors(spec.get("definitions")):
+        _, cases = parse_config(_json(dict(version=1, cases={key: case_doc})))
+        return generate_signals(data, requested_date=start, pure=True, trading_overrides=spec["trading"],
+                                backtest_case=(cases[key], key))
 
 
 def _save(db, key, result):
@@ -282,6 +287,11 @@ def create(data, *, run_id, case_key, start):
 
 def delete(key):
     with archive_lock(), database() as db:
+        if _track(db, key)["run_id"].startswith("tracking-"):
+            from .. import paper
+            with paper.database() as desk:
+                if desk.execute("SELECT 1 FROM monitors WHERE track_id=?", (key,)).fetchone():
+                    raise ValueError("该信号正在用于候选跟踪，请先删除对应的跟踪账户")
         if not db.execute("DELETE FROM tracks WHERE id=?", (key,)).rowcount:
             raise FileNotFoundError("信号记录已删除")
     return dict(ok=True)
@@ -439,6 +449,8 @@ def source_reference(track_id):
     with archive_lock(), database() as db:
         row = db.execute("SELECT run_id,case_key FROM tracks WHERE id=?", (track_id,)).fetchone()
     if row is None:
+        return dict(available=False)
+    if row["run_id"].startswith("tracking-"):
         return dict(available=False)
     reference = dict(run_id=row["run_id"], case_key=row["case_key"], available=False)
     try:

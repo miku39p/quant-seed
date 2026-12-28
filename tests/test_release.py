@@ -71,7 +71,7 @@ class ReleaseTests(unittest.TestCase):
                     self.assertIn("ashare_quant/_build_info.json", archive.namelist())
                     self.assertIn("ashare_quant/report.css", archive.namelist())
                     self.assertIn("ashare_quant/report.js", archive.namelist())
-                    for module in ("signals.py", "paper.py", "paper_engine.py", "web/paper.py", "web/factor_ai.py", "web/ai_config.py", "web/candidates.py", "web/regimes.py", "web/daily.py", "web/research_memory.py",
+                    for module in ("signals.py", "paper.py", "paper_engine.py", "monitoring.py", "web/tracking.py", "web/paper.py", "web/factor_ai.py", "web/ai_config.py", "web/candidates.py", "web/regimes.py", "web/daily.py", "web/research_memory.py",
                                    "research/factor.py", "research/labels.py", "research/regime.py", "strategies/_expressions.py"):
                         self.assertIn(f"ashare_quant/{module}", archive.namelist())
                     for name in ("low_volatility", "multi_factor", "volume_momentum", "amplitude", "ma_deviation",

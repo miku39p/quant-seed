@@ -84,6 +84,22 @@ class PaperTests(unittest.TestCase):
         self.assertNotIn("plans", tables)
         self.assertIn("bindings", tables)
 
+    def test_v3_accounts_survive_monitoring_upgrade(self):
+        key = self.create()
+        paper.advance(self.root, key, until=NEXT)
+        before = paper.detail(key), paper.history(key)
+        with paper.database() as db:
+            db.executescript("""
+                DROP TABLE alerts;
+                DROP TABLE observations;
+                DROP TABLE monitors;
+                PRAGMA user_version=3;
+            """)
+        self.assertEqual((paper.detail(key), paper.history(key)), before)
+        self.assertIsNone(paper.detail(key)["monitor"])
+        paper.advance(self.root, key, until=DAYS[4])
+        self.assertEqual(paper.session(key)["day"], DAYS[4])
+
     def test_open_requires_existing_track_and_valid_inputs(self):
         with self.assertRaisesRegex((ValueError, FileNotFoundError), "信号记录"):
             self.create(track=99)

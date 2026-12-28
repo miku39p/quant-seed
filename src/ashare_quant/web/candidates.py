@@ -253,6 +253,9 @@ def _run_entry(screen, item):
         snapshot=plan.get("snapshot"),
         universe=plan.get("case", {}).get("portfolio", {}).get("universe"),
         source_name=plan.get("source_name"),
+        template=dict(case=plan["case"], count=plan["counts"][0], cash=plan["cash"],
+                      benchmark=plan["benchmark"], trading=plan["trading"])
+        if plan.get("counts") and all(k in plan for k in ("case", "cash", "benchmark", "trading")) else None,
         holdout=bool(plan.get("rules", {}).get("holdout")),
         windows=plan.get("windows", []),
         rules=plan.get("rules", {}),

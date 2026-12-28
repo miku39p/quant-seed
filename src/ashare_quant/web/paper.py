@@ -81,6 +81,12 @@ def command(body, active):
         raise ValueError("请提交模拟盘操作")
     values = dict(body)
     action = values.pop("action", None)
+    if action == "review":
+        from .. import monitoring
+        if set(values) != {"key", "alert", "conclusion"} or type(values["key"]) is not int:
+            raise ValueError("请指定模拟账户、预警和结论")
+        with paper.database() as db:
+            return monitoring.review(db, **values)
     commands = {
         "open": (paper.open_account, {"name", "track_id", "start", "benchmark", "cash", "auto", "account_risk"}),
         "advance": (paper.advance, {"key", "until", "to_rebalance"}),
