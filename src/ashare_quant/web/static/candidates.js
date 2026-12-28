@@ -123,7 +123,17 @@ export async function renderCandidates(current, container, focusId = null) {
   if ($('candidateCount')) $('candidateCount').textContent = String(items.length);
 
   if (focusId !== null && focusId !== undefined && focusId !== '') {
-    const focused = items.find(c => c.id === Number(focusId));
+    let focused = items.find(c => c.id === Number(focusId));
+    if (!focused && Number.isInteger(Number(focusId))) {
+      try {
+        focused = await api('factor/candidates/' + Number(focusId));
+        if (!active()) return;
+        items.unshift(focused);
+      } catch (error) {
+        if (!active()) return;
+        notice(error.message);
+      }
+    }
     if (focused && !matchesFilter(focused, currentFilter)) {
       currentFilter = {status: 'all', query: ''};
     }

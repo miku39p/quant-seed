@@ -72,10 +72,11 @@ function jobList(all){
       ${['running','queued'].includes(j.status)?`<button class="danger subtle" data-cancel="${j.id}">取消任务</button>`:
         r?`<a href="#${r.batch?'batch':r.options.periods?'periods':'run'}/${r.id}">查看结果 →</a>`:!j.screening&&j.status==='success'?'<small>结果已清理</small>':''}</div>
       ${j.status==='running'?`<progress value="${j.progress}" max="100"></progress>`:''}
+      ${j.daily?'<a href="#factor/daily">查看研究日报 →</a>':''}
       ${j.screening?`<a href="#factor/screen/${j.id}">查看自动筛选 →</a>`:''}
       ${j.seconds!=null?`<small>用时 ${num(j.seconds)} 秒 · 峰值 ${num(j.peak_mb)} MiB${j.status==='running'&&j.progress>=5&&j.progress<99?' · 预计剩余约 '+Math.ceil(j.seconds*(100-j.progress)/j.progress/60)+' 分钟':''}</small>`:''}
       ${j.error?`<p class="error">${esc(j.last_stage)} · ${esc(j.error)}</p>`:''}
-      ${!j.screening&&['failed','cancelled'].includes(j.status)?`<div class="tools">
+      ${!j.daily&&!j.screening&&['failed','cancelled'].includes(j.status)?`<div class="tools">
         <a href="#retry/${j.id}">修改参数</a><button class="subtle" data-retry="${j.id}">重新运行</button></div>`:''}</div>`;
     }).join('')+'</section>';
 }

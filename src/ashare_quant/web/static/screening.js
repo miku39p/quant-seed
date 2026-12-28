@@ -96,6 +96,11 @@ function duplicateText(dup,trialOverlaps){
 
 function formPage(history,previous,ideas=[],candidates=[]){
   const sources=screeningSources(history);
+  if(previous?.plan.source==='standard:csi300'){
+    const p=previous.plan;
+    sources.unshift({value:p.source,label:p.source_name,title:p.source_name,time:'标准模板',
+      config:{...p.case,strategies:[{count:p.counts[0]}]},options:{...p.trading,...p}});
+  }
   if(!sources.length){
     page.innerHTML=back+'<section class="empty">请先完成一条单策略回测，用它提供持股数、资金和交易设置。<p><a href="#new">＋ 新建回测</a></p></section>';
     return;
@@ -426,3 +431,5 @@ export async function screenPage(current,id,reuse){
     watch(current,endpoint+'/'+encodeURIComponent(id),task=>detail(task,current));
   }
 }
+
+export {fields, scale, screeningSources, sourceInfo};

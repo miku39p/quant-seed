@@ -61,6 +61,17 @@ def initialize():
             db.execute("ALTER TABLE requests ADD COLUMN screen_hash TEXT")
         db.execute("""CREATE TABLE IF NOT EXISTS screens (
             job TEXT PRIMARY KEY REFERENCES jobs(id), result TEXT, active_run TEXT, done INTEGER DEFAULT 0)""")
+        db.execute("""CREATE TABLE IF NOT EXISTS daily_plan (
+            id INTEGER PRIMARY KEY CHECK(id=1), config TEXT NOT NULL, baseline TEXT NOT NULL, enabled INTEGER NOT NULL)""")
+        db.execute("""CREATE TABLE IF NOT EXISTS daily_runs (
+            job TEXT PRIMARY KEY REFERENCES jobs(id), fingerprint TEXT NOT NULL, snapshot TEXT NOT NULL,
+            attempt INTEGER NOT NULL, reviewed INTEGER, UNIQUE(fingerprint, snapshot, attempt))""")
+        if "archived" not in {r["name"] for r in db.execute("PRAGMA table_info(daily_runs)")}:
+            db.execute("ALTER TABLE daily_runs ADD COLUMN archived INTEGER")
+        db.execute("""CREATE VIEW IF NOT EXISTS daily_history AS
+                      SELECT rowid AS sequence, job, fingerprint, snapshot, attempt, reviewed,
+                             coalesce(archived, reviewed IS NOT NULL AND reviewed <= unixepoch()-90*86400) AS archived
+                      FROM daily_runs""")
         db.execute("CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, stamp TEXT, summary TEXT)")
 
 
@@ -95,7 +106,6 @@ def screen_replay(token, request_hash):
 def submit(payload, limit=10, token=None, *, screen_hash=None):
     if token is not None and not re.fullmatch(r"[a-zA-Z0-9_-]{8,80}", token):
         raise ValueError("提交编号无效")
-    raw = json.dumps(payload, allow_nan=False)
     key_payload = _job_key(payload)
     with database() as db:
         db.execute("BEGIN IMMEDIATE")
@@ -109,19 +119,27 @@ def submit(payload, limit=10, token=None, *, screen_hash=None):
                 if _job_key(json.loads(prior["payload"])) != key_payload:
                     raise Busy("提交编号已用于其他参数，请重新提交")
                 return prior["id"]
-        waiting = db.execute("SELECT id,status,payload FROM jobs WHERE status IN ('queued','running')").fetchall()
-        key = next((r["id"] for r in waiting if _job_key(json.loads(r["payload"])) == key_payload), None)
-        if not key:
-            if sum(r["status"] == "queued" for r in waiting) >= limit:
-                raise Busy(f"已有 {limit} 个排队任务，请稍后提交")
-            key = uuid4().hex
-            db.execute("""INSERT INTO jobs(id,created,payload,label,status,stage)
-                        VALUES(?,?,?,?,'queued','等待执行')""",
-                       (key, int(time.time()), raw, payload.get("name") or " · ".join(payload["config"]["cases"])))
-            if "screen" in payload:
-                db.execute("INSERT INTO screens(job) VALUES(?)", (key,))
+        key = enqueue(db, payload, limit)
         if token:
             db.execute("INSERT INTO requests(token,job,screen_hash) VALUES(?,?,?)", (token, key, screen_hash))
+    return key
+
+
+def enqueue(db, payload, limit):
+    """Insert or merge a job under the caller's immediate transaction."""
+    raw = json.dumps(payload, allow_nan=False)
+    key_payload = _job_key(payload)
+    waiting = db.execute("SELECT id,status,payload FROM jobs WHERE status IN ('queued','running')").fetchall()
+    key = next((r["id"] for r in waiting if _job_key(json.loads(r["payload"])) == key_payload), None)
+    if not key:
+        if sum(r["status"] == "queued" for r in waiting) >= limit:
+            raise Busy(f"已有 {limit} 个排队任务，请稍后提交")
+        key = uuid4().hex
+        db.execute("""INSERT INTO jobs(id,created,payload,label,status,stage)
+                    VALUES(?,?,?,?,'queued','等待执行')""",
+                   (key, int(time.time()), raw, payload.get("name") or " · ".join(payload["config"]["cases"])))
+        if "screen" in payload:
+            db.execute("INSERT INTO screens(job) VALUES(?)", (key,))
     return key
 
 
@@ -145,7 +163,8 @@ def recent():
     with database() as db:
         return [dict(row) for row in db.execute("""
             SELECT id,created,label,status,stage,progress,run_id,error,started,seconds,peak_mb,last_stage,
-                EXISTS(SELECT 1 FROM screens WHERE job=jobs.id) AS screening FROM jobs
+                EXISTS(SELECT 1 FROM screens WHERE job=jobs.id) AS screening,
+                EXISTS(SELECT 1 FROM daily_runs WHERE job=jobs.id) AS daily FROM jobs
             ORDER BY status IN ('running','cancelling') DESC, status='queued' DESC,
             CASE WHEN status='queued' THEN rowid ELSE -rowid END
             LIMIT (SELECT max(7,count(*)) FROM jobs WHERE status IN ('queued','running','cancelling'))""")]
@@ -252,7 +271,8 @@ def terminate(proc):
 
 
 class Scheduler:
-    def __init__(self, policy: Resources):
+    def __init__(self, policy: Resources, *, daily_tick=None):
+        self.daily_tick = daily_tick
         self.policy = policy
         self.stop = threading.Event()
         self.thread = threading.Thread(target=self.loop, name="backtest-queue")
@@ -264,8 +284,17 @@ class Scheduler:
 
     def schedule(self, db):
         startup = True
+        next_check = 0
         while not self.stop.wait(0.5):
             try:
+                if self.daily_tick and time.monotonic() >= next_check:
+                    next_check = time.monotonic() + 10
+                    try:
+                        self.daily_tick()
+                    except Busy:
+                        pass  # The updater or a full queue will be checked again.
+                    except Exception:
+                        logging.exception("每日研究调度异常")
                 if not startup and not db.execute(
                         "SELECT 1 FROM jobs WHERE status IN ('queued','running','cancelling') LIMIT 1").fetchone():
                     continue
@@ -289,7 +318,8 @@ class Scheduler:
         # Only reconcile orphaned tasks while holding the lock inherited by workers.
         with database() as db:
             stale = db.execute("SELECT id FROM jobs WHERE status IN ('running','cancelling')").fetchall()
-            queue = db.execute("""SELECT id, EXISTS(SELECT 1 FROM screens WHERE job=jobs.id) AS screening
+            queue = db.execute("""SELECT id, (EXISTS(SELECT 1 FROM screens WHERE job=jobs.id) OR
+                                  EXISTS(SELECT 1 FROM daily_runs WHERE job=jobs.id)) AS screening
                                   FROM jobs WHERE status='queued' ORDER BY rowid LIMIT 1""").fetchone()
         for row in stale:
             finish(row["id"], "服务或回测进程中断")
@@ -400,6 +430,9 @@ def worker(key):
             pass
 
     try:
+        if "daily" in payload:
+            from .daily import prepare_job
+            prepare_job(key, payload, progress)
         if "screen" in payload:
             from .screening import execute
             execute(key, payload, progress)

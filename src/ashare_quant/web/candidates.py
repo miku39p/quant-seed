@@ -24,8 +24,8 @@ _WRITE = threading.RLock()
 
 @contextmanager
 def guard():
-    """Serialize candidate mutations with screening submissions that reference candidates."""
-    with _WRITE:
+    """Coordinate Web submissions and daily workers across processes."""
+    with _WRITE, jobs.engine_lock("candidate-submission"):
         yield
 
 SCHEMA = """
@@ -188,6 +188,7 @@ def _screen_rows():
         ).fetchone()
         if not has_screens:
             return []
+        archived_jobs = {r[0] for r in db.execute("SELECT job FROM daily_history WHERE archived=1")}
         rows = db.execute("""
             SELECT id, created, label, status, stage, progress, error, seconds,
                    json_extract(payload, '$.screen') AS plan, result
@@ -235,7 +236,7 @@ def _screen_rows():
         parsed.append(dict(
             job=row["id"], created=row["created"], label=row["label"], job_status=row["status"],
             stage=row["stage"], progress=row["progress"], error=row["error"], seconds=row["seconds"],
-            plan=plan, items=items,
+            plan=plan, items=items, archived=row["id"] in archived_jobs,
         ))
     return parsed
 
@@ -415,6 +416,25 @@ def _validate_item(item):
     return spec, compiled, idea
 
 
+def _archived_ids(screens):
+    """Only retire candidates whose entire screening history is archived and unsuccessful."""
+    retired, protected = set(), set()
+    for screen in screens:
+        for item in screen["items"]:
+            cid = item.get("candidate_id")
+            if not cid:
+                continue
+            if screen.get("archived") and item["status"] in ("rejected", "failed"):
+                retired.add(cid)
+            else:
+                protected.add(cid)
+    return retired - protected
+
+
+def _retired(row, archived):
+    return row["id"] in archived and not row["note"] and not row["factor_key"]
+
+
 def create(body):
     if not isinstance(body, dict):
         raise ValueError("请求格式无效")
@@ -446,8 +466,9 @@ def create(body):
                 if expr in live_by_expr:
                     hit = live_by_expr[expr]
                     raise ValueError(f"公式已存在于因子实验：{hit['title']}（{hit['key']}）")
-            count = db.execute("SELECT COUNT(*) FROM candidates").fetchone()[0]
-            if count + len(new_exprs) > MAX_CANDIDATES:
+            archived = _archived_ids(screens)
+            count = sum(not _retired(row, archived) for row in db.execute("SELECT id,note,factor_key FROM candidates"))
+            if new_exprs and count + len(new_exprs) > MAX_CANDIDATES:
                 raise ValueError(f"最多保存 {MAX_CANDIDATES} 个候选因子，请先清理")
             now = _now()
             for spec, compiled, idea in prepared:
@@ -524,7 +545,7 @@ def find_by_factor_key(key):
     return _record_bridge(row)
 
 
-def listing(status=None, query=""):
+def listing(status=None, query="", *, include_archived=False):
     if status not in (None, "", "all", *STATUSES):
         raise ValueError("筛选状态无效")
     if not DATABASE.is_file():
@@ -533,7 +554,8 @@ def listing(status=None, query=""):
     live_factors = _live_factors()
     with database() as db:
         rows = db.execute("SELECT * FROM candidates ORDER BY id DESC").fetchall()
-    items = [_hydrate(row, screens, live_factors) for row in rows]
+    archived = set() if include_archived else _archived_ids(screens)
+    items = [_hydrate(row, screens, live_factors) for row in rows if not _retired(row, archived)]
     if status and status != "all":
         items = [item for item in items if item["lifecycle"] == status]
     words = str(query or "").lower().split()
@@ -552,7 +574,7 @@ def by_expression():
     """Read-only index for annotating existing candidates during AI generation."""
     if not DATABASE.is_file():
         return {}
-    return {item["expression"]: item for item in listing()}
+    return {item["expression"]: item for item in listing(include_archived=True)}
 
 
 def states_for_ids(ids):
@@ -616,7 +638,7 @@ def update(candidate_id, body):
 
 
 def delete(candidate_id):
-    with _WRITE:
+    with guard():
         if not DATABASE.is_file():
             raise FileNotFoundError("候选因子不存在或已删除")
         cand = detail(candidate_id)
@@ -641,7 +663,7 @@ def admit(candidate_id, body):
     title = _text(body["title"], "因子名称", 1, 64) if "title" in body else None
     description = _text(body["description"], "因子说明", 0, 300, multiline=True) if "description" in body else None
     note = _text(body["note"], "备注", 0, 1000, multiline=True) if "note" in body else None
-    with _WRITE:
+    with guard():
         cand = detail(candidate_id)
         if cand["lifecycle"] == "admitted":
             raise jobs.Busy(f"该候选已入库为 {cand['factor_key']}")

@@ -971,3 +971,16 @@ dialog::backdrop{overflow:hidden;overscroll-behavior:contain}
   .regimeTable td{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:5px 0;text-align:right;border:0}
   .regimeTable td::before{content:attr(data-label);color:var(--quiet);font-size:13px;text-align:left}
 }
+
+/* Daily research */
+#dailyPlan,.dailyReport details{margin-top:16px}
+#dailyPlan textarea{width:100%;resize:vertical}
+#dailyPlan summary,.dailyReport summary{cursor:pointer;color:var(--green);font-weight:600}
+.dailyReport{overflow-wrap:anywhere}
+.dailyCounts{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));background:var(--paper);border-radius:12px;padding:12px;gap:8px}
+.dailyCounts b{display:block;font-size:21px;margin-top:4px}
+.dailyReport .tools{font-size:14px}
+#dailyPlan fieldset{min-width:0;border:0;margin:14px 0;padding:0}
+#reportFilter select{width:auto}
+#reportFilter input{flex:1 1 230px;min-width:0}
+.dailyReport .aiNote{margin:14px 0}

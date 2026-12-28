@@ -17,6 +17,8 @@ UMask=0077
 MemoryMax=320M
 NoNewPrivileges=yes
 CapabilityBoundingSet=
+# Keep the shared service UID from granting access to the Web process's mounts.
+PrivateUsers=yes
 PrivateTmp=yes
 PrivateDevices=yes
 ProtectSystem=strict

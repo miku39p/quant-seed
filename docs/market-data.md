@@ -89,7 +89,7 @@ systemctl daemon-reload
 systemctl enable --now quant-seed-update.service quant-seed.service
 ```
 
-系统服务通过固定链接 `state/ai.env` 访问 `state/private/ai.env`。更新服务屏蔽整个 `state/private/` 目录，网页原子替换配置文件后仍然生效。如果两处已经分别存在普通文件，请先确认应保留的配置，再执行安装。
+Web 服务通过固定链接 `state/ai.env` 访问 `state/private/ai.env`。更新服务屏蔽整个 `state/private/` 目录，网页原子替换配置文件后仍然生效。更新服务还使用独立的用户命名空间，阻止共用的系统账户通过 `/proc` 访问 Web 进程的挂载视图。如果两处已经分别存在普通文件，请先确认应保留的配置，再执行安装。
 
 附加配置设置 `QUANT_SEED_EXTERNAL_UPDATER=1`。独立进程不监听网络端口，按需访问 GitHub。服务随机器启动，下载可手动触发，也可打开每日自动更新。页面显示离线时用 `systemctl status quant-seed-update.service` 查看状态。手动维护时请避免在运行目录中创建只有 root 可读的文件。
 

@@ -8,7 +8,7 @@ from statistics import mean
 
 from .. import trials
 from ..batch import MAX_ACCOUNTS
-from ..config import DEFAULT_BENCHMARK, benchmark_code, parse_config
+from ..config import DEFAULT_BENCHMARK, TRADING_DEFAULTS, benchmark_code, parse_config
 from ..periods import PeriodError, resolve_periods
 from ..quality import benchmark_windows, calendar
 from ..research.factor import MAX_CORR_ITEMS, evaluate_correlation, evaluate_factor
@@ -220,15 +220,14 @@ def _prior_experiments(candidates, spec, windows):
             cand["trial_overlaps"] = len(trial_hits[key])
 
 
-def _resolve_plan(body, data):
-    if not isinstance(body, dict) or set(body) - {"skip_duplicates"} != {"name", "source", "items", "periods", "rules"}:
-        raise ValueError("请填写研究名称、回测方案、候选因子、区间和筛选规则")
-    skip_duplicates = body.get("skip_duplicates", False)
-    if type(skip_duplicates) is not bool:
-        raise ValueError("skip_duplicates 必须为布尔值")
-    name, source, items = body["name"], body["source"], body["items"]
-    if not isinstance(name, str) or not 1 <= len(name.strip()) <= 60 or any(ord(c) < 32 for c in name):
-        raise ValueError("研究名称须为 1 至 60 字的单行文本")
+STANDARD_SOURCE = "standard:csi300"
+
+
+def resolve_source(source):
+    if source == STANDARD_SOURCE:
+        return dict(name="标准沪深 300", count=5,
+                    spec=dict(portfolio=dict(universe="csi300", interval=20, exposure=1)),
+                    template=dict(cash=60000, benchmark=DEFAULT_BENCHMARK, trading=TRADING_DEFAULTS.copy()))
     if not isinstance(source, str) or source.count("/") != 1:
         raise ValueError("请选择已完成的回测方案")
     run, key = source.split("/")
@@ -241,6 +240,21 @@ def _resolve_plan(body, data):
     count = spec.pop("strategies")[0]["count"]
     template = dict(cash=spec.pop("cash"), trading=spec.pop("trading"),
                     benchmark=benchmark_code(config.get("benchmark", DEFAULT_BENCHMARK)))
+    return dict(spec=spec, count=count, template=template,
+                name=signal_tracks.case_name(root, config, manifest, key))
+
+
+def _resolve_plan(body, data, frozen_source=None):
+    if not isinstance(body, dict) or set(body) - {"skip_duplicates"} != {"name", "source", "items", "periods", "rules"}:
+        raise ValueError("请填写研究名称、回测方案、候选因子、区间和筛选规则")
+    skip_duplicates = body.get("skip_duplicates", False)
+    if type(skip_duplicates) is not bool:
+        raise ValueError("skip_duplicates 必须为布尔值")
+    name, source, items = body["name"], body["source"], body["items"]
+    if not isinstance(name, str) or not 1 <= len(name.strip()) <= 60 or any(ord(c) < 32 for c in name):
+        raise ValueError("研究名称须为 1 至 60 字的单行文本")
+    base = frozen_source or resolve_source(source)
+    spec, count, template = base["spec"], base["count"], base["template"]
     if not isinstance(items, list) or not 1 <= len(items) <= MAX_CORR_ITEMS:
         raise ValueError(f"每次请选择 1 至 {MAX_CORR_ITEMS} 个因子")
     windows = resolve_periods(data, body["periods"])
@@ -323,7 +337,7 @@ def _resolve_plan(body, data):
     _set_peer_fingerprints(candidates)
     _prior_experiments(candidates, spec, windows)
     return dict(
-        name=name.strip(), source=source, source_name=signal_tracks.case_name(root, config, manifest, key),
+        name=name.strip(), source=source, source_name=base["name"],
         spec=spec, count=count, counts=counts, ranking=ranking, template=template, windows=windows, rules=rules,
         snapshot=snapshot_name, candidates=candidates, cases=cases, records_by_key=records_by_key,
         accounts=accounts, skip_duplicates=skip_duplicates,
@@ -350,9 +364,9 @@ def check(body, data):
     }
 
 
-def prepare(body, data):
+def prepare(body, data, *, frozen_source=None):
     """Resolve the source and candidate definitions before entering the queue."""
-    resolved = _resolve_plan(body, data)
+    resolved = _resolve_plan(body, data, frozen_source)
     candidates = resolved["candidates"]
     records_by_key = resolved["records_by_key"]
     spec = resolved["spec"]
@@ -480,6 +494,7 @@ def _assess(item, plan):
     if item["worst_drawdown"] < -rules["drawdown"]:
         return "最大回撤超限"
     item["stage"] = "稳健性检查"
+    item["attempts"].append("稳健性检查")
     losses = []
     for scenario, part in zip(config["batch"]["plan"], manifest["stress"], strict=True):
         original = metrics[scenario["period"] - 1]
@@ -495,6 +510,7 @@ def _assess(item, plan):
             return "平均净收益为正的相邻持股数组合未过半"
     if rules["holdout"]:
         item["stage"] = "样本外验证"
+        item["attempts"].append("样本外验证")
         prior = results.robustness_details(run)
         item["prior"] = prior["prior"]
         item["unknown_source"] = prior.get("unknown_source", False)
@@ -517,7 +533,7 @@ def _execute(job, payload, progress):
     data = Path(payload["data"])
     rules = plan["rules"]
     windows = [w for w in plan["windows"] if "signal_end" in w]
-    items = [dict(c, status="pending", stage="等待检验") for c in plan["items"]]
+    items = [dict(c, status="pending", stage="等待检验", attempts=[]) for c in plan["items"]]
 
     def save(active=None, done=False):
         with jobs.database() as db:
@@ -526,6 +542,7 @@ def _execute(job, payload, progress):
 
     for i, item in enumerate(items):
         item.update(status="running", stage="单因子检验")
+        item["attempts"].append("单因子检验")
         save()
         progress(None, f"单因子检验 {i + 1}/{len(items)} · {item['title']}", 30*i//len(items))
         try:
@@ -536,9 +553,12 @@ def _execute(job, payload, progress):
                 item.update(stage="等待去重", status="waiting")
         except Exception as exc:
             item.update(status="failed", reason=str(exc)[:400])
-    save()
     progress(None, "相关性去重", 30)
     eligible = [t for t in items if t["status"] == "waiting"]
+    for item in eligible:
+        item["stage"] = "相关性去重"
+        item["attempts"].append("相关性去重")
+    save()
     try:
         kept = _deduplicate(data, eligible, plan, windows)
     except Exception as exc:
@@ -551,12 +571,13 @@ def _execute(job, payload, progress):
     for i, item in enumerate(kept):
         run = datetime.now(timezone.utc).strftime("backtest-%Y%m%dT%H%M%S%fZ")
         item.update(stage="分段回测", status="running", run=run)
+        item["attempts"].append("分段回测")
         save(active=run)
         counts = plan["counts"]
         case = dict(plan["case"], strategies=[_signal(item, counts[0])])
         batch = dict(grid={"0.count": counts} if rules["neighbors"] else {},
                      stress=dict(fees=True, slippage=True), study=payload["name"],
-                     source=plan["source"], holdout=rules["holdout"])
+                     source="" if plan["source"] == STANDARD_SOURCE else plan["source"], holdout=rules["holdout"])
         request = dict(name=f"{payload['name']} · {item['title']}"[:80], data=str(data),
                        config=dict(version=1, cases=dict(candidate=case)), batch=batch,
                        periods=[dict(start=w["start"], end=w["end"]) for w in plan["windows"]],

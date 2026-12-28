@@ -19,7 +19,7 @@ from ..config import (BENCHMARKS, DEFAULT_BENCHMARK, TRADING_DEFAULTS, UNIVERSES
 from ..data import manager, snapshot
 from ..periods import PeriodError, resolve_periods
 from ..risk import grouped_presets, resolve_risk_input
-from . import factor_archive, jobs, results, risk as risk_api, signal_tracks
+from . import daily, factor_archive, jobs, results, risk as risk_api, signal_tracks
 from . import paper as desk
 from .models import catalog
 from .resources import free_disk_bytes, load_resources
@@ -153,7 +153,8 @@ def create_app(args):
     async def lifespan(app):
         with jobs.engine_lock("server"), manager.local_worker(args.data, policy.min_free_disk_mb):
             jobs.initialize()
-            scheduler = jobs.Scheduler(policy)
+            tick = None if args.data is not None else lambda: daily.tick(policy.max_queued_jobs)
+            scheduler = jobs.Scheduler(policy, daily_tick=tick)
             scheduler.thread.start()
             try:
                 with desk.worker(active, policy):
@@ -317,6 +318,8 @@ def create_app(args):
             if isinstance(body, dict) and body.get("action") == "schedule":
                 return JSONResponse(await run_in_threadpool(manager.set_schedule, body, args.data))
             return JSONResponse(await run_in_threadpool(manager.submit, body, args.data), 202)
+        if request.url.path == "/api/factor/daily":
+            return JSONResponse(await run_in_threadpool(daily.command, body, args.data, policy.max_queued_jobs))
         if request.url.path == "/api/quality":
             return JSONResponse(await run_in_threadpool(check_data, body))
         if request.url.path in ("/api/factor/ai/config", "/api/factor/ai/models"):
@@ -444,7 +447,7 @@ def create_app(args):
         name = request.path_params.get("name", "index.html")
         if name == "report.js":
             return FileResponse(STATIC.parents[1] / name)
-        if name not in ("index.html", "app.js", "benchmark.js", "batch.js", "robustness.js", "market.js", "quality.js", "attribution.js", "management.js", "factor.js", "factor-ai.js", "candidates.js", "regimes.js", "screening.js", "signals.js", "paper.js", "risk.js", "style.css"):
+        if name not in ("index.html", "app.js", "benchmark.js", "batch.js", "robustness.js", "market.js", "quality.js", "attribution.js", "management.js", "factor.js", "factor-ai.js", "candidates.js", "regimes.js", "daily.js", "screening.js", "signals.js", "paper.js", "risk.js", "style.css"):
             raise FileNotFoundError
         return FileResponse(STATIC / name)
 
@@ -479,6 +482,11 @@ def create_app(args):
             return JSONResponse(get_factor(request.path_params["factor_id"]))
         return JSONResponse(lab_catalog())
 
+    def daily_overview(request):
+        params = request.query_params
+        return JSONResponse(daily.overview(args.data, int(params.get("page", 1)), params.get("view", "current"),
+                                           params.get("q", "").strip()))
+
     def screens(request):
         from .screening import records
         return JSONResponse(records(request.path_params.get("job")))
@@ -501,6 +509,8 @@ def create_app(args):
         Route("/api/market", submit, methods=["POST"]),
         Route("/api/quality", submit, methods=["POST"]),
         Route("/api/factor/catalog", factor_meta),
+        Route("/api/factor/daily", daily_overview),
+        Route("/api/factor/daily", submit, methods=["POST"]),
         Route("/api/factor/ai", submit, methods=["POST"]),
         Route("/api/factor/ai/config", ai_configuration),
         Route("/api/factor/ai/config", submit, methods=["POST"]),
