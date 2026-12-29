@@ -86,25 +86,34 @@ test('tracking requires a fresh confirmation and submits the selected screen wit
   };
   const runs = ['a','b'].map(job => ({
     job, expression:'$close', windows:[{actual_end:'2025-03-01'}], job_status:'success', status:'passed',
-    template:{case:{portfolio:{universe:'csi300',exposure:1,interval:20}},count:5,trading:{},benchmark:'SH000300'},
+    template:{case:{portfolio:{universe:'csi300',exposure:1,interval:20}},count:5,trading:{open_cost:0.0003,slippage_bps:5},benchmark:'SH000300'},
   }));
   Object.assign(globalThis, {
     document:{createElement:()=>dialog,body:{append(){}}}, location:{}, fmt:String, money:String,
-    num:String, esc:String, riskSummaryText:String, opts:{snapshot:'s',last:'2025-03-05',universes:{},benchmarks:{}},
+    num:String, esc:String, riskSummaryText:String, opts:{snapshot:'stale',last:'2025-03-04'},
+    costNames:{open_cost:'买入费率',slippage_bps:'滑点（基点）'},
     api:async (path,body)=>{
+      if (path === 'options') return {snapshot:'s',last:'2025-03-05',universes:{},benchmarks:{}};
       if (!body) return {factor_exists:true, factor_key:'custom_1', title:'均线', expression:'$close', runs};
       requests.push({path,body});
       return {id:9};
     },
   });
   await openTrackingDialog(3);
+  assert.match(dialog.innerHTML,/max="2025-03-05" value="2025-03-05"/);
+  assert.match(nodes['#trackingPreview'].innerHTML,/买入费率 0.0003 · 滑点（基点） 5/);
   fields.confirm.checked = true;
   fields.job.value = '1';
   fields.job.onchange();
   await nodes.form.onsubmit({preventDefault(){}});
   assert.equal(requests.length,0);
   fields.confirm.checked = true;
-  await nodes.form.onsubmit({preventDefault(){}});
+  const submission = nodes.form.onsubmit({preventDefault(){}});
+  assert.equal(nodes['button[type=button]'].disabled,true);
+  let prevented = false;
+  dialog.oncancel({preventDefault(){prevented=true;}});
+  assert.ok(prevented);
+  await submission;
   assert.deepEqual(requests,[{path:'factor/candidates/3/track',body:{
     name:'模拟账户',start:'2025-03-05',screen_job:'b',factor_key:'custom_1',confirm:true,auto:false,snapshot:'s',
     rules:{window:20,excess:0.05,drawdown:0.1,execution:1000,fees:10},

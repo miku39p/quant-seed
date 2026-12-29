@@ -22,7 +22,7 @@ from test_factor_lab import MEAN_CLOSE
 from test_web import http
 
 
-def fixture():
+def fixture(**case_options):
     data = Path("snapshot")
     days = pd.bdate_range("2025-01-02", periods=45).strftime("%Y-%m-%d").tolist()
     for folder in ("calendars", "instruments"):
@@ -41,7 +41,7 @@ def fixture():
             np.asarray([0, *values], dtype="<f4").tofile(folder / f"{field}.day.bin")
     args = parse_args(["backtest", "--config", "template.json", "--data", "snapshot",
                        "--cash", "60000", "--start", days[6], "--end", days[12]])
-    raw = dict(version=1, cases=dict(base=case(count=2)))
+    raw = dict(version=1, cases=dict(base=dict(case(count=2), **case_options)))
     source = run_experiment(args, raw=json.dumps(raw).encode(), name="动量模板")
     return days, source.name + "/base"
 

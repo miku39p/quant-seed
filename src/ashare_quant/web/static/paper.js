@@ -13,8 +13,8 @@ async function paperPage(current, mode, id){
   let [desk, riskPresets] = await Promise.all([api('paper'), api('risk')]);
   if(!live()) return;
   const trackById = key => desk.tracks.find(t=>t.id===Number(key));
-  const formatStrategy = (m, multi) => {
-    const model = opts.models[m.name];
+  const formatStrategy = (m, multi, definitions) => {
+    const model = definitions?.[m.name] ?? opts.models[m.name];
     const title = model?.title || m.name;
     const paramText = Object.entries(m.params || {}).map(([k, v]) => {
       const label = model?.parameters?.[k]?.title || k;
@@ -30,7 +30,7 @@ async function paperPage(current, mode, id){
   const summary = spec => {
     const p = spec.portfolio;
     const multi = spec.strategies.length > 1;
-    const models = spec.strategies.map(m => formatStrategy(m, multi)).join(' ＋ ');
+    const models = spec.strategies.map(m => formatStrategy(m, multi, spec.definitions)).join(' ＋ ');
     return `${esc(opts.universes[p.universe]||p.universe)} · 仓位 ${money(p.exposure*100)}% · 每 ${p.interval} 个交易日调仓<br>${models}`;
   };
   const trackLabel = t => esc(t.name);
@@ -224,7 +224,7 @@ async function paperPage(current, mode, id){
       <div class="row"><div><h1>${esc(account.name)}</h1>
         <p>绑定信号记录：<a href="#signals/${account.track_id}">${esc(account.track_name)}</a>${account.switched?' · 曾切换过信号记录':''}</p></div>
         <span id="paperAsOf" class="pill">截至 ${esc(account.day)}</span></div>
-      <p>${summary(account.spec)}<br>账户风控：<span id="paperRiskSummary">${esc(account.account_risk_summary || '无')}</span></p>
+      <p>${summary(bound.at(-1).spec)}<br>账户风控：<span id="paperRiskSummary">${esc(account.account_risk_summary || '无')}</span></p>
       <div id="paperMetrics" class="metrics">
         ${metric('账户总资产',amount(account.equity),'现金 '+amount(account.cash))}
         ${metric('累计收益',pct(stats.net_return),'盈亏 '+amount(stats.pnl))}
@@ -297,7 +297,7 @@ async function paperPage(current, mode, id){
       <span id="dayLabel"></span></button>
     <button id="nextDay" aria-label="下一交易日">下一日</button></div>
     <div id="balance"></div></div>
-    <div id="positions"></div><div id="orders" hidden></div>
+    <div id="positions"></div><div id="orders"></div>
     <details id="paperSignalSection" class="paperSignalDetails">
       <summary id="paperSignalSummary">信号详情</summary>
       <div id="paperSignal" class="list"></div>
@@ -307,6 +307,12 @@ async function paperPage(current, mode, id){
   function renderMonitor() {
     const panel = $('strategyMonitor');
     if (!panel || !monitor) return;
+    const drafts = new Map(Array.from(panel.querySelectorAll('form[data-review]'),
+      form => [form.dataset.review, form.elements.conclusion.value]));
+    const sections = new Map(Array.from(panel.querySelectorAll('details[data-section]'),
+      section => [section.dataset.section, section.open]));
+    const historySelector = '[data-section="history"] .scroll';
+    const {scrollLeft, scrollTop} = panel.querySelector(historySelector) ?? {};
     const {rules, alerts, observations, pending} = monitor;
     const last = observations[0];
     const spec = bound[0].spec, source = spec.source;
@@ -339,7 +345,7 @@ async function paperPage(current, mode, id){
       ${monitor.error?`<p class="hint" role="alert">核对失败，成交和费用未更新。请重试。 ${esc(monitor.error)}</p>`:''}
       ${last?.comparison_snapshot?`<p>对照快照 ${esc(last.comparison_snapshot)} · 自开户起净值差 ${navGap(last.gap)}
         ${last.comparison_snapshot!==desk.snapshot?' · 行情已更新，可重新核对':''}</p>`:last?'<p>尚未完成成交和费用核对</p>':''}
-      <details class="list"><summary>锁定方案与预警口径</summary>
+      <details class="list" data-section="settings"><summary>锁定方案与预警口径</summary>
         <p><a href="#factor/candidates/${monitor.candidate_id}">候选 #${monitor.candidate_id}</a> ·
         <a href="#factor/screen/${esc(monitor.job)}">${esc(source.label)}</a> · ${source.holdout?'样本外通过':'仅样本内通过'} · 研究快照 ${esc(source.snapshot)}</p>
         <p>${esc(record.title)} · ${esc(record.key)} · 版本 ${esc(record.updated)}<br><code>${esc(record.expression)}</code></p>
@@ -348,14 +354,21 @@ async function paperPage(current, mode, id){
         <p>超额收益为观察期内账户收益减基准收益。最大回撤从期初收盘开始计算。成交偏差按日、股票和买卖方向累加成交金额的绝对差，费用偏差累加每日总费用的绝对差。行情修订也可能引起执行偏差。</p>
         <p>预警保留首次触发时的数值和快照。人工复核只记录结论，账户按原配置运行。</p>
       </details>
-      <details class="list"><summary>逐日指标 · ${observations.length} 日</summary>
+      <details class="list" data-section="history"><summary>逐日指标 · ${observations.length} 日</summary>
       ${table(['账户明细','期初收盘','观察日数','超额收益','最大回撤','成交偏差','费用偏差','净值差'],
         observations.map(o=>[dailyLink(o.day),esc(o.start),o.days,pct(o.excess),pct(o.drawdown),
           display('execution',o.execution),display('fees',o.fees),navGap(o.gap)]),'推进后将显示每日记录')}</details>
-      ${pending?`<details class="list" open><summary>待复核 · ${pending}</summary>
+      ${pending?`<details class="list" data-section="pending" open><summary>待复核 · ${pending}</summary>
         ${alerts.filter(a=>!a.reviewed).map(reviewCard).join('')}</details>`:''}
-      ${alerts.length>pending?`<details class="list"><summary>已复核 · ${alerts.length-pending}</summary>
+      ${alerts.length>pending?`<details class="list" data-section="reviewed"><summary>已复核 · ${alerts.length-pending}</summary>
         ${alerts.filter(a=>a.reviewed).map(reviewCard).join('')}</details>`:''}`;
+    for (const form of panel.querySelectorAll('form[data-review]')) {
+      form.elements.conclusion.value = drafts.get(form.dataset.review) ?? '';
+    }
+    for (const section of panel.querySelectorAll('details[data-section]')) {
+      section.open = sections.get(section.dataset.section) ?? section.open;
+    }
+    if (scrollLeft || scrollTop) panel.querySelector(historySelector)?.scrollTo(scrollLeft, scrollTop);
     $('monitorCompare').onclick = e => perform(e.currentTarget, async () => {
       await send('compare', {key});
       if (live()) await refreshAccountView();
@@ -597,14 +610,19 @@ async function paperPage(current, mode, id){
     });
   };
 
-  async function refreshAccountView(){
+  async function refreshAccountView({automatic=false}={}){
     const [nextDesk, nextHistory, nextDetail] = await Promise.all([
       api('paper'), api(base+'history'), api(`paper/accounts/${key}`)
     ]);
+    if (!live()) return;
+    // Don't interrupt input method composition or a review submission during catch-up.
+    if (automatic && $('strategyMonitor')?.querySelector('[data-review] :focus, [data-review] button:disabled')) return;
     const updated = nextDesk.accounts.find(item => item.id === key);
     if(!updated || nextHistory.curve.at(-1).day !== updated.day){
+      if (automatic && updated) return; // Read again next tick if settlement raced the requests.
       return navigate();
     }
+    const keepDay = automatic && dayIndex < curve.length - 1;
     desk = nextDesk;
     Object.assign(account, updated);
     curve = nextHistory.curve;
@@ -616,8 +634,8 @@ async function paperPage(current, mode, id){
     signalDays = curve.map((row, i) => row.signal ? i : -1).filter(i => i >= 0);
     benchCode = account.benchmark;
     benchNav = curve.map(row => row.benchmark_nav);
-    cursor = String(curve.length - 1);
-    dayIndex = curve.length - 1;
+    if (!keepDay) dayIndex = curve.length - 1;
+    cursor = String(dayIndex);
 
     $('paperAsOf').textContent = `截至 ${account.day}`;
     $('paperRiskSummary').textContent = account.account_risk_summary || '无';
@@ -657,7 +675,7 @@ async function paperPage(current, mode, id){
     clearTimeout(bookTimer);
     sessionCache.clear();
     drawChart();
-    selectDay(curve.length - 1);
+    selectDay(dayIndex);
     $('paperStep').onclick = () => sync(true);
     $('paperSync').onclick = () => sync(false);
   }
@@ -702,7 +720,7 @@ async function paperPage(current, mode, id){
       if (!live() || document.hidden || polling || !$('paperProgress').hidden) return;
       polling = true;
       try {
-        await refreshAccountView();
+        await refreshAccountView({automatic:true});
         if (!live()) return;
         if (!account.auto || !account.remaining || account.error) clearInterval(autoTimer);
         else $('paperState').textContent = '已开启自动运行，后台正在追平至最新…';
@@ -746,10 +764,10 @@ async function paperPage(current, mode, id){
       renderBook(row, sessionCache.get(cacheKey));
       return;
     }
-    if(!$('positions').childElementCount){
-      $('paperSnapshot').textContent = row.snapshot;
-      $('positions').innerHTML = '<p>正在读取…</p>';
-    }
+    $('paperSnapshot').textContent = row.snapshot;
+    $('balance').replaceChildren();
+    $('positions').innerHTML = '<p>正在读取…</p>';
+    $('orders').replaceChildren();
     const s = await api(base+'session?day='+row.day);
     if(!live()||seq!==bookRequest) return;
     sessionCache.set(cacheKey, s);

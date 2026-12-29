@@ -58,7 +58,7 @@ def activate(candidate_id, body, active):
             track_id = db.execute("""INSERT INTO signals.tracks(run_id,case_key,name,spec,start)
                                      VALUES (?,?,?,?,?)""",
                                   ("tracking-" + uuid4().hex, "candidate", label, paper._json(spec), start)).lastrowid
-            signal_tracks._save(db, track_id, signal)
+            signal_tracks._save(db, track_id, signal, attached=True)
             track = dict(id=track_id, name=label, start=start, spec=spec, case_key="candidate")
             key = paper._open(db, data, track, name, spec["cash"], start, benchmark, body["auto"],
                               initial_signal=signal)

@@ -255,11 +255,12 @@ def _generate(data, spec, key, start):
                                 backtest_case=(cases[key], key))
 
 
-def _save(db, key, result):
-    db.execute("INSERT OR IGNORE INTO events(track_id,day,snapshot,created,result) VALUES (?,?,?,?,?)", (
+def _save(db, key, result, *, attached=False):
+    table = "signals.events" if attached else "main.events"
+    db.execute(f"INSERT OR IGNORE INTO {table}(track_id,day,snapshot,created,result) VALUES (?,?,?,?,?)", (
         key, result["signal_date"], result["snapshot"], datetime.now(timezone.utc).isoformat(timespec="seconds"),
         _json(result)))
-    row = db.execute("SELECT id,track_id,day,snapshot,created FROM events WHERE track_id=? AND day=?",
+    row = db.execute(f"SELECT id,track_id,day,snapshot,created FROM {table} WHERE track_id=? AND day=?",
                      (key, result["signal_date"])).fetchone()
     return _metadata(row)
 

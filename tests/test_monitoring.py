@@ -20,13 +20,15 @@ from test_factor_lab import call
 from test_screening import fixture
 
 
-class TrackingTests(unittest.TestCase):
+class TrackingCase(unittest.TestCase):
+    template = {}
+
     def setUp(self):
         self.enterContext(chdir(self.enterContext(tempfile.TemporaryDirectory())))
         self.enterContext(redirect_stdout(io.StringIO()))
         self.enterContext(redirect_stderr(io.StringIO()))
         jobs.initialize()
-        self.days, source = fixture()
+        self.days, source = fixture(**self.template)
         self.app = create_app(parse_args(["serve", "--data", "snapshot"]))
         cand = candidates.create(dict(spec=MEAN_SPEC, idea=MEAN_IDEA))
         self.url = f"factor/candidates/{cand['id']}/track"
@@ -49,13 +51,19 @@ class TrackingTests(unittest.TestCase):
         self.assertEqual(status, expected, data)
         return data
 
+
+class TrackingTests(TrackingCase):
     def test_confirmation_atomicity_and_frozen_account(self):
         for invalid in [dict(confirm=1), dict(screen_job="unknown"), dict(start=self.days[23]),
                         dict(rules=dict(self.body["rules"], window=True)), dict(account_risk=None),
                         dict(factor_key="other"), dict(snapshot="yesterday")]:
             self.request(self.url, dict(self.body, **invalid), 400)
+        # A table on the main connection must not shadow the attached signal store.
+        with paper.database() as db:
+            db.execute("CREATE TABLE events (unrelated TEXT)")
         result = self.request(self.url, self.body, 201)
         key, track = result["id"], result["track_id"]
+        self.assertEqual(signal_tracks.stored_signal(track, self.days[24])["signal_date"], self.days[24])
         self.request(self.url, self.body, 409)
         self.request(self.url, dict(self.body, start=self.days[25]), 400)  # name collision after INSERT
         self.assertEqual(len(self.request("signals/records")["records"]), 1)
@@ -121,6 +129,9 @@ class TrackingTests(unittest.TestCase):
             self.assertGreaterEqual(abs(alert["value"]), abs(alert["threshold"]))
         alert = monitor["alerts"][0]
         review = dict(action="review", key=key, alert=alert["id"], conclusion="行情修订，继续观察")
+        for invalid in (True, 0, -1, 2**63):
+            error = self.request("paper", dict(review, key=invalid), 400)
+            self.assertIn("请指定模拟账户", error["error"])
         self.request("paper", dict(review, key=key+1), 400)
         self.request("paper", dict(review, conclusion=" "), 400)
         self.request("paper", review)
@@ -130,6 +141,44 @@ class TrackingTests(unittest.TestCase):
         self.assertEqual(monitor["pending"], 3)
         self.assertEqual(monitor["alerts"][-1]["conclusion"], review["conclusion"])
         self.assertFalse(self.request("paper")["accounts"][0]["auto"])
+
+
+class FrozenRiskTests(TrackingCase):
+    template = dict(
+        signal_risk=dict(kind="signal", name="持仓上限", config={
+            "max_weight": {"enabled": True, "limit": .25, "mode": "cash"}}),
+        account_risk=dict(kind="account", name="止损", config={
+            "stop_loss": {"enabled": True, "threshold": .1}, "cooldown_days": 3}),
+    )
+
+    def test_changed_live_formula_and_both_risk_snapshots(self):
+        key = self.request(self.url, self.body, 201)["id"]
+        original = paper.detail(key)["bindings"][0]["spec"]
+        self.assertEqual(original["signal_risk"]["config"]["max_weight"]["limit"], .25)
+        self.assertEqual(original["account_risk"]["config"]["stop_loss"]["threshold"], .1)
+        self.assertEqual(self.request("paper")["accounts"][0]["account_risk"], original["account_risk"])
+        self.request("paper", dict(action="risk", key=key, account_risk=None), 400)
+        # The new live factor ranks the cheapest stocks first, unlike the frozen mean.
+        updated = lab.update_factor(self.admitted["factor_id"], dict(
+            MEAN_SPEC, title="低价优先", direction="low", tree=dict(kind="field", name="$close")))
+        self.assertNotEqual(updated["expression"], self.admitted["expression"])
+        data = Path("snapshot")
+        paper.advance(data, key, until=self.days[27])
+        targets = paper.session(key, self.days[26])["signal"]["targets"]
+        self.assertEqual({t["instrument"] for t in targets}, {"SH600005", "SH600006"})
+        self.assertEqual([t["target_weight"] for t in targets], [.25, .25])
+        # Trigger a real stop loss and verify that replay applies the same rule.
+        file = data / "features/sh600006/close.day.bin"
+        prices = np.fromfile(file, dtype="<f4")
+        prices[28 + 1] = 8
+        prices.tofile(file)
+        paper.advance(data, key, until=self.days[29])
+        events = paper.session(key, self.days[28])["book"]["risk_events"]
+        self.assertTrue(any(ev["rule"] == "stop_loss" for ev in events))
+        self.assertEqual(paper.detail(key)["bindings"][0]["spec"], original)
+        result = paper.compare(data, key)
+        self.assertIsNone(result["first_difference"])
+        self.assertTrue(all(p["execution_gap"] == p["fee_gap"] == 0 for p in result["points"]))
 
 
 class WindowTests(unittest.TestCase):
@@ -151,11 +200,18 @@ class WindowTests(unittest.TestCase):
                            (str(i+1), i, equity))
                 if i:
                     monitoring.observe(db, 1, rules)
+            # Both execution thresholds are met on day one, before the window is full.
             points = [dict(day=str(i+2), gap=0, execution_gap=amount, fee_gap=fee)
-                      for i, (amount, fee) in enumerate([(100, 1), (100, -1), (0, 0)])]
+                      for i, (amount, fee) in enumerate([(200, 2), (0, 0), (100, -1)])]
             monitoring.reconcile(db, 1, dict(snapshot="s", points=points))
             report = monitoring.report(db, 1, full=True)
             self.assertEqual(report["pending"], 4)
             self.assertEqual({r["day"] for r in report["alerts"]}, {"3"})
+            # Opposite-signed daily fee differences must not cancel in a window.
+            for point, fee in zip(points, [1, -1, 0], strict=True):
+                point["fee_gap"] = fee
+            monitoring.reconcile(db, 1, dict(snapshot="revised", points=points))
+            report = monitoring.report(db, 1, full=True)
+            self.assertEqual(report["observations"][1]["fees"], 2)
             last = report["observations"][0]
             self.assertEqual((last["excess"], last["drawdown"], last["execution"], last["fees"]), (0, 0, 100, 1))

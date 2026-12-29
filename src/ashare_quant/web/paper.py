@@ -83,7 +83,8 @@ def command(body, active):
     action = values.pop("action", None)
     if action == "review":
         from .. import monitoring
-        if set(values) != {"key", "alert", "conclusion"} or type(values["key"]) is not int:
+        if (set(values) != {"key", "alert", "conclusion"}
+                or type(values["key"]) is not int or not 1 <= values["key"] < 2**63):
             raise ValueError("请指定模拟账户、预警和结论")
         with paper.database() as db:
             return monitoring.review(db, **values)

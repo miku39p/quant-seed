@@ -442,12 +442,12 @@ export async function openTrackingDialog(id) {
   dialog.showModal();
   const q = sel => dialog.querySelector(sel);
   try {
-    const cand = await api('factor/candidates/' + id);
+    const [cand, options] = await Promise.all([api('factor/candidates/' + id), api('options')]);
     if (!dialog.open) return;
     const runs = cand.runs.filter(r => r.status === 'passed' && r.job_status === 'success' &&
       r.expression === cand.expression && r.template && r.windows.length);
     if (!cand.factor_exists || !runs.length) throw Error('请先用当前入库公式通过一次自动筛选。');
-    const {last, snapshot} = opts;
+    const {last, snapshot, universes, benchmarks} = options;
     if (!last) throw Error('请先更新行情。');
     dialog.innerHTML = `<form>
       <h2>启动模拟跟踪</h2>
@@ -480,20 +480,23 @@ export async function openTrackingDialog(id) {
       const r = current(), t = r.template, p = t.case.portfolio;
       fields.start.min = r.windows.at(-1).actual_end;
       fields.confirm.checked = false;
-      q('#trackingPreview').innerHTML = `<p>${esc(opts.universes[p.universe])} · ${t.count} 只 · 仓位 ${num(p.exposure*100)}% · 每 ${p.interval} 日调仓<br>
-        初始资金 ¥${money(t.cash)} · 基准 ${esc(opts.benchmarks[t.benchmark] || t.benchmark)} · 筛选截至 ${esc(fields.start.min)}</p>
+      q('#trackingPreview').innerHTML = `<p>${esc(universes[p.universe])} · ${t.count} 只 · 仓位 ${num(p.exposure*100)}% · 每 ${p.interval} 日调仓<br>
+        初始资金 ¥${money(t.cash)} · 基准 ${esc(benchmarks[t.benchmark] || t.benchmark)} · 筛选截至 ${esc(fields.start.min)}</p>
         <p>信号风控 · ${esc(riskSummaryText(t.case.signal_risk))}<br>账户风控 · ${esc(riskSummaryText(t.case.account_risk))}</p>
         <details><summary>查看锁定的交易成本与成交限制</summary>
         <p>${Object.entries(t.trading).map(([k,v])=>esc(costNames[k]||k)+' '+esc(v)).join(' · ')}</p></details>`;
     };
     fields.job.onchange = preview;
     preview();
-    q('button[type=button]').onclick = () => dialog.close();
+    const cancel = q('button[type=button]');
+    cancel.onclick = () => dialog.close();
+    dialog.oncancel = event => { if (cancel.disabled) event.preventDefault(); };
     form.onsubmit = async event => {
       event.preventDefault();
       const button = q('button[type=submit]');
       if (button.disabled || !fields.confirm.checked) return;
-      button.disabled = true;
+      button.disabled = cancel.disabled = true;
+      button.textContent = '正在创建…';
       q('.error').textContent = '';
       try {
         const numeric = k => Number(fields[k].value);
@@ -506,10 +509,14 @@ export async function openTrackingDialog(id) {
         if (dialog.open) {
           dialog.close();
           location.hash = 'paper/' + result.id;
+        } else {
+          notice('已创建跟踪账户 #' + result.id + '，可在模拟盘查看。');
         }
       } catch (err) {
+        if (!dialog.open) return notice(err.message);
         q('.error').textContent = err.message;
-        button.disabled = false;
+        button.disabled = cancel.disabled = false;
+        button.textContent = '确认并启动';
       }
     };
   } catch (err) {
