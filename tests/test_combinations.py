@@ -1,0 +1,143 @@
+import asyncio
+import io
+import tempfile
+import unittest
+from contextlib import chdir, redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest.mock import patch
+
+import numpy as np
+
+from ashare_quant import paper
+from ashare_quant.cli import parse_args
+from ashare_quant.research import lab
+from ashare_quant.web import candidates, combinations as combo, jobs
+from ashare_quant.web.app import create_app
+from test_candidates import MEAN_IDEA, MEAN_SPEC, MOMENTUM_SPEC
+from test_factor_lab import call
+from test_screening import fixture
+
+
+class SearchTests(unittest.TestCase):
+    def test_grid_and_dynamic_cap(self):
+        rules = combo.settings(dict(size=3, cap=40, method="grid"), 5)
+        weights = list(combo._weights(rules))
+        self.assertEqual(len(weights), 7)
+        for w in weights:
+            self.assertAlmostEqual(sum(w), 1)
+            self.assertLessEqual(max(w), .4)
+        for size in range(2, 9):
+            r = combo.settings(dict(size=size, cap=63, method="minimum_variance"), 8)
+            self.assertLessEqual((1-r["strength"]/100)/size+r["strength"]/100, .6300001)
+        for kwargs in (dict(size=True), dict(size=4), dict(limit=101), dict(cap=49),
+                       dict(correlation=float("nan")), dict(cap=50, method="inverse_volatility")):
+            with self.assertRaises(ValueError):
+                combo.settings(kwargs, 3)
+
+    def test_dedup_and_ranking(self):
+        m = [dict(id=i, key=str(i), title=str(i), params={}, count=1) for i in range(1, 4)]
+        plan = dict(members=m, template=dict(case=dict(portfolio={})),
+                    rules=combo.settings(dict(correlation=.8), 3))
+        items = dict(solo=[], excluded=[], pairs=[], ranking=[], failed=[], winner=None)
+        def run(_, case):
+            series = [[0,1,2,3], [0,2,4,6], [1,0,0,1]]
+            values = series[int(case["strategies"][0]["name"])-1]
+            metrics = dict(fills=2, net_return=.1, max_drawdown=-.2,
+                           average_daily_turnover=.2, sharpe_ratio=1)
+            if len(case["strategies"]) > 1 and values[1] == 2:
+                metrics.update(net_return=.09, max_drawdown=-.05, average_daily_turnover=.1, sharpe_ratio=2)
+            return metrics, np.array(values)
+        with patch.object(combo, "_period", return_value=None), patch.object(combo, "_run", run):
+            combo._search(dict(combination=plan), items, lambda *_: None)
+        self.assertEqual([r["ids"] for r in items["ranking"]], [[2,3], [1,3]])
+        self.assertEqual(items["ranking"][0]["score"], 75)
+        self.assertTrue(items["pairs"][0]["excluded"])
+
+
+class CombinationFlow(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(chdir(self.enterContext(tempfile.TemporaryDirectory())))
+        self.enterContext(redirect_stdout(io.StringIO()))
+        self.enterContext(redirect_stderr(io.StringIO()))
+        jobs.initialize()
+        self.days, source = fixture()
+        d = self.days
+        self.app = create_app(parse_args(["serve", "--data", "snapshot"]))
+        self.factors = []
+        for spec in [MEAN_SPEC, dict(MOMENTUM_SPEC, direction="high")]:
+            cand = candidates.create(dict(spec=spec, idea=MEAN_IDEA))
+            body = dict(name="已验证", source=source, items=[dict(key=cand["key"])],
+                        periods=[dict(start=d[8], end=d[24])], rules=dict(horizon=2))
+            key = self.req("factor/screens", body, 202)["id"]
+            self.run_job(key)
+            self.factors.append(candidates.admit(cand["id"], dict(screen_job=key)))
+        group, = self.req("combinations")["groups"]
+        self.body = dict(name="自动组合", members=[m["ref"] for m in group["members"]], snapshot="snapshot",
+                         periods=[dict(start=d[8], end=d[24]), dict(start=d[25], end=d[37])],
+                         rules=dict(correlation=1, limit=3, method="grid", cap=60))
+        self.track = dict(name="测试组合", confirm=True, auto=False, start=d[38], snapshot="snapshot",
+                          rules=dict(window=2, excess=.05, drawdown=.1, execution=1000, fees=100))
+
+    def req(self, path, body=None, expected=200):
+        status, data = asyncio.run(call(self.app, "POST" if body else "GET", "/api/"+path, body))
+        self.assertEqual(status, expected, data)
+        return data
+
+    def run_job(self, key):
+        with jobs.database() as db:
+            db.execute("UPDATE jobs SET status='running' WHERE id=?", (key,))
+        jobs.worker(key)
+        jobs.finish(key, "退出")
+
+    def test_locked_winner_and_paper_replay(self):
+        key = self.req("combinations", self.body, 202)["id"]
+        url = "combinations/" + key
+        self.req(url + "/track", self.track, 400)
+        self.assertEqual(self.req("combinations", self.body, 202)["id"], key)
+        lab.delete_factor(self.factors[0]["factor_id"])
+        periods = []
+        original = combo._period
+        def load(payload, index):
+            if index:
+                self.assertTrue(combo.records(key)["result"]["winner"])
+                self.assertIsNone(combo.records(key)["result"]["validation"])
+            periods.append(index)
+            return original(payload, index)
+        with patch.object(combo, "_period", load):
+            self.run_job(key)
+        self.assertEqual(periods, [0,1])
+        result = self.req(url)["result"]
+        self.assertEqual(len(result["ranking"]), 3)
+        self.assertTrue(result["validation"]["passed"])
+        v = result["validation"]
+        self.assertEqual(v["dates"], self.days[25:38])
+        self.assertAlmostEqual(v["nav"][-1] - 1, v["metrics"]["net_return"])
+        self.assertAlmostEqual(v["benchmark_nav"][-1] - 1, v["metrics"]["benchmark_return"])
+        self.req(url+"/track", dict(self.track, confirm=False), 400)
+        self.req(url+"/track", dict(self.track, start=self.days[36]), 400)
+        account = self.req(url+"/track", self.track, 201)["id"]
+        self.req(url+"/track", self.track, 409)
+        paper.advance(Path("snapshot"), account, until=self.days[41])
+        self.assertIsNone(paper.compare(Path("snapshot"), account)["first_difference"])
+        info = paper.detail(account)
+        self.assertEqual(info["monitor"]["job"], key)
+        self.assertEqual(len(info["bindings"][0]["spec"]["definitions"]), 2)
+
+    def test_holdout_failure_never_reselects(self):
+        d = self.days
+        self.req("combinations", dict(self.body, periods=[
+            dict(start=d[8], end=d[20]), dict(start=d[21], end=d[40])]), 400)
+        self.req("combinations", dict(self.body, members=self.body["members"]*2), 400)
+        self.body["rules"]["min_return"] = 5
+        key = self.req("combinations", self.body, 202)["id"]
+        with patch.object(combo, "_run", wraps=combo._run) as run:
+            self.run_job(key)
+        result = self.req("combinations/"+key)["result"]
+        self.assertFalse(result["validation"]["passed"])
+        self.assertEqual(run.call_count, 2+3+1)
+        self.req("combinations/"+key+"/track", self.track, 400)
+        self.body["rules"]["correlation"] = .1
+        key = self.req("combinations", self.body, 202)["id"]
+        self.run_job(key)
+        self.assertIsNone(combo.records(key)["result"]["validation"])
+        self.assertEqual(combo.records(key)["result"]["available"], 0)

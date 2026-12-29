@@ -32,20 +32,37 @@ def _resolve(candidate_id, job, factor_key):
 
 
 def activate(candidate_id, body, active):
-    fields = {"confirm", "screen_job", "factor_key", "start", "name", "auto", "rules", "snapshot"}
+    return _activate(candidate_id, body, active)
+
+
+def activate_combination(job, body, active):
+    # Candidate IDs start at one. Combination monitors are identified by their job.
+    return _activate(0, body, active, combo_job=job)
+
+
+def _activate(candidate_id, body, active, *, combo_job=None):
+    fields = {"confirm", "start", "name", "auto", "rules", "snapshot"}
+    if combo_job is None:
+        fields.update(("screen_job", "factor_key"))
     if not isinstance(body, dict) or set(body) != fields or body["confirm"] is not True:
         raise ValueError("请人工确认跟踪方案和预警设置")
     if type(body["auto"]) is not bool:
         raise ValueError("请确认自动推进设置")
     rules = monitoring.validate(body["rules"])
     name = paper._name(body["name"])
-    job, start = body["screen_job"], body["start"]
+    job = body["screen_job"] if combo_job is None else combo_job
+    case_key = "candidate" if combo_job is None else "combination"
+    start = body["start"]
     with manager.lock("snapshot.lock", shared=True, wait=True), jobs.engine_lock(), candidates.guard():
         data = active(dict(body))
-        title, spec, benchmark = _resolve(candidate_id, job, body["factor_key"])
+        if combo_job is None:
+            title, spec, benchmark = _resolve(candidate_id, job, body["factor_key"])
+        else:
+            from .combinations import promotion
+            title, spec, benchmark = promotion(job)
         if start not in calendar(data) or start < spec["source"]["end"]:
             raise ValueError("开始日须为已有交易日，且不早于最后一个筛选区间的结束日")
-        signal = signal_tracks._generate(data, spec, "candidate", start)
+        signal = signal_tracks._generate(data, spec, case_key, start)
         # Initialize the signal schema before attaching. Both files use SQLite's
         # rollback journal so the account and its first signal commit together.
         with archive_lock(), signal_tracks.database(), paper.database() as db:
@@ -57,9 +74,9 @@ def activate(candidate_id, body, active):
             label = name if name.startswith(title) else f"{title} · {name}"
             track_id = db.execute("""INSERT INTO signals.tracks(run_id,case_key,name,spec,start)
                                      VALUES (?,?,?,?,?)""",
-                                  ("tracking-" + uuid4().hex, "candidate", label, paper._json(spec), start)).lastrowid
+                                  ("tracking-" + uuid4().hex, case_key, label, paper._json(spec), start)).lastrowid
             signal_tracks._save(db, track_id, signal, attached=True)
-            track = dict(id=track_id, name=label, start=start, spec=spec, case_key="candidate")
+            track = dict(id=track_id, name=label, start=start, spec=spec, case_key=case_key)
             key = paper._open(db, data, track, name, spec["cash"], start, benchmark, body["auto"],
                               initial_signal=signal)
             db.execute("""INSERT INTO monitors(account_id,track_id,candidate_id,job,start,rules)

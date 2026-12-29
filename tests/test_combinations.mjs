@@ -1,0 +1,82 @@
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+import test from 'node:test';
+import vm from 'node:vm';
+
+const read = name=>readFile(new URL('../src/ashare_quant/web/static/'+name+'.js',import.meta.url),'utf8');
+const source=(await read('combinations')).replace('export async','async');
+const app=await read('app');
+const template={case:{portfolio:{universe:'csi300',interval:20,exposure:.95}},cash:60000,benchmark:'SH000300',trading:{}};
+const members=[1,2,3].map(id=>({id,title:'策略'+id,key:'custom_'+id,job:'job'+id,count:5,ref:'ref'+id,
+  end:'2025-01-01',expression:'Mean($close, 3)'}));
+const group={template,members};
+
+function context(){
+  const nodes={};
+  const $=id=>nodes[id]??={};
+  const ctx=vm.createContext({version:1,page:{},$,location:{},num:String,esc:String,fmt:String,money:String,
+    riskSummaryText:()=>'',pill:String,colored:String,pct:String,table:(_titles,rows)=>JSON.stringify(rows),
+    chart:()=>'<svg></svg>',opts:{first:'2024-01-02',last:'2026-01-02',snapshot:'s',universes:{},benchmarks:{}}});
+  vm.runInContext(app.slice(app.indexOf('const option='),app.indexOf('function modelOptions('))+source,ctx);
+  return ctx;
+}
+
+test('pool selection, dates, caps and percentage conversions are submitted as displayed',async()=>{
+  const ctx=context(), $=ctx.$;
+  assert.match(ctx.home([],[]),/暂时无法生成组合/);
+  assert.match(ctx.home([group],[]),/提交组合研究/);
+  const f={namedItem:key=>f[key]};
+  for(const [k,value] of Object.entries({name:'组合',group:'0',limit:'10',size:'2',method:'minimum_variance',
+    correlation:'.75',cap:'65',trainStart:'',trainEnd:'',testStart:'',testEnd:'2026-01-02',
+    min_return:'5',max_drawdown:'15'}))f[k]={value};
+  for(let i=0;i<3;i++)$('member'+i).checked=i!==1;
+  const button={};
+  const form=$('comboForm');
+  Object.assign(form,{elements:f,querySelector:()=>button});
+  ctx.bindForm(1,[group]);
+  assert.equal(button.disabled,false);
+  assert.ok(f.trainEnd.value<f.testStart.value);
+  assert.match($('comboHint').textContent,/30%/);
+  f.cap.value=50;
+  form.oninput({target:f.cap});
+  assert.equal(button.disabled,true);
+  f.cap.value=65;
+  form.oninput({target:f.cap});
+  let sent;
+  ctx.enqueue=async body=>{sent=body;return {id:'a'};};
+  await form.onsubmit({preventDefault(){}});
+  assert.deepEqual([...sent.members],['ref1','ref3']);
+  assert.equal(sent.rules.max_drawdown,.15);
+  assert.equal(sent.rules.min_return,.05);
+  assert.equal(ctx.location.hash,'combinations/a');
+});
+
+test('promotion requires successful validation and a completed job, and no client weight override',async()=>{
+  const ctx=context();
+  const metrics={net_return:.12,max_drawdown:-.03,sharpe_ratio:1,average_daily_turnover:.05};
+  const result={ranking:[{ids:[1,2],weights:[.5,.5],metrics,correlation:.7,score:100}],solo:[],excluded:[],
+    failed:[],pairs:[],validation:{passed:false,metrics,dates:['2025-01-01','2025-01-02']}};
+  const report={status:'success',plan:{...group,rules:{method:'equal',min_return:0,max_drawdown:.2},
+    windows:[{}, {actual_end:'2025-01-02'}]},result};
+  assert.doesNotMatch(ctx.reportView(report),/id="comboTrack"/);
+  result.validation.passed=true;
+  report.status='running';
+  assert.doesNotMatch(ctx.reportView(report),/id="comboTrack"/);
+  report.status='success';
+  assert.match(ctx.reportView(report),/name="confirm" required/);
+  let request;
+  ctx.api=async (url,body)=>{request={url,body};return {id:8};};
+  ctx.FormData=class {
+    get(k){return {name:'开户',start:'2025-02-05',window:'20',excess:'5',drawdown:'10',execution:'1000',fees:'100'}[k];}
+    has(k){return k==='confirm';}
+  };
+  const form=ctx.$('comboTrack');
+  form.querySelector=()=>({});
+  ctx.bindTracking(1,'report');
+  await form.onsubmit({preventDefault(){}});
+  assert.equal(request.url,'combinations/report/track');
+  assert.equal(request.body.rules.drawdown,.1);
+  assert.equal(request.body.auto,false);
+  assert.deepEqual(Object.keys(request.body).sort(),['auto','confirm','name','rules','snapshot','start']);
+  assert.equal(ctx.location.hash,'paper/8');
+});

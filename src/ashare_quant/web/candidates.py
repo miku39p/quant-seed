@@ -548,7 +548,7 @@ def find_by_factor_key(key):
     return _record_bridge(row)
 
 
-def listing(status=None, query="", *, include_archived=False):
+def listing(status=None, query="", *, include_archived=False, include_runs=False):
     if status not in (None, "", "all", *STATUSES):
         raise ValueError("筛选状态无效")
     if not DATABASE.is_file():
@@ -558,7 +558,8 @@ def listing(status=None, query="", *, include_archived=False):
     with database() as db:
         rows = db.execute("SELECT * FROM candidates ORDER BY id DESC").fetchall()
     archived = set() if include_archived else _archived_ids(screens)
-    items = [_hydrate(row, screens, live_factors) for row in rows if not _retired(row, archived)]
+    items = [_hydrate(row, screens, live_factors, include_runs=include_runs)
+             for row in rows if not _retired(row, archived)]
     if status and status != "all":
         items = [item for item in items if item["lifecycle"] == status]
     words = str(query or "").lower().split()

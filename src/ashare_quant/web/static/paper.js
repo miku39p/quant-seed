@@ -215,7 +215,10 @@ async function paperPage(current, mode, id){
       : reference.kind === 'periods' ? '#periods/' + reference.run_id
         : '#case/' + reference.run_id + '/' + reference.case_key
     : '';
-  const sourceButton = () => monitor
+  const combination=bound[0]?.spec?.source?.kind==='combination';
+  const sourceButton = () => combination&&monitor
+    ? `<a class="btn" href="#combinations/${esc(monitor.job)}">查看组合研究</a>`
+    : monitor
     ? `<a class="btn" href="#factor/screen/${esc(monitor.job)}">查看筛选方案</a>`
     : backtest?.available ? `<a class="btn" href="${backtestLink(backtest)}">查看回测记录</a>`
       : '<button class="btn" disabled>回测记录已删除</button>';
@@ -316,7 +319,7 @@ async function paperPage(current, mode, id){
     const {rules, alerts, observations, pending} = monitor;
     const last = observations[0];
     const spec = bound[0].spec, source = spec.source;
-    const record = spec.definitions[spec.strategies[0].name];
+    const records = spec.strategies.map(s=>spec.definitions[s.name]);
     const labels = {excess:'超额收益', drawdown:'最大回撤', execution:'成交偏差', fees:'费用偏差'};
     const display = (key, value) => value == null ? '—' :
       ['excess', 'drawdown'].includes(key) ? pct(value) : amount(value);
@@ -346,9 +349,11 @@ async function paperPage(current, mode, id){
       ${last?.comparison_snapshot?`<p>对照快照 ${esc(last.comparison_snapshot)} · 自开户起净值差 ${navGap(last.gap)}
         ${last.comparison_snapshot!==desk.snapshot?' · 行情已更新，可重新核对':''}</p>`:last?'<p>尚未完成成交和费用核对</p>':''}
       <details class="list" data-section="settings"><summary>锁定方案与预警口径</summary>
-        <p><a href="#factor/candidates/${monitor.candidate_id}">候选 #${monitor.candidate_id}</a> ·
-        <a href="#factor/screen/${esc(monitor.job)}">${esc(source.label)}</a> · ${source.holdout?'样本外通过':'仅样本内通过'} · 研究快照 ${esc(source.snapshot)}</p>
-        <p>${esc(record.title)} · ${esc(record.key)} · 版本 ${esc(record.updated)}<br><code>${esc(record.expression)}</code></p>
+        <p>${combination?`<a href="#combinations/${esc(monitor.job)}">${esc(source.label)}</a>`:
+          `<a href="#factor/candidates/${monitor.candidate_id}">候选 #${monitor.candidate_id}</a> ·
+          <a href="#factor/screen/${esc(monitor.job)}">${esc(source.label)}</a>`}
+          · ${source.holdout?'样本外通过':'仅样本内通过'} · 研究快照 ${esc(source.snapshot)}</p>
+        ${records.map(record=>`<p>${esc(record.title)} · ${esc(record.key)} · 版本 ${esc(record.updated)}<br><code>${esc(record.expression)}</code></p>`).join('')}
         <p>信号风控 · ${esc(riskSummaryText(spec.signal_risk))}<br>账户风控 · ${esc(riskSummaryText(spec.account_risk))}</p>
         <p>${Object.entries(spec.trading).map(([k,v])=>esc(costNames[k]||k)+' '+esc(v)).join(' · ')}</p>
         <p>超额收益为观察期内账户收益减基准收益。最大回撤从期初收盘开始计算。成交偏差按日、股票和买卖方向累加成交金额的绝对差，费用偏差累加每日总费用的绝对差。行情修订也可能引起执行偏差。</p>

@@ -294,14 +294,18 @@ def create_app(args):
         payload = dict(body) if isinstance(body, dict) else body
         return check(payload, active(payload))
 
-    def enqueue(body, token, screening=False):
+    def enqueue(body, token, kind):
         with manager.backtest_submission():
-            if screening:
+            if kind in ("/api/factor/screens", "/api/combinations"):
                 from . import candidates
-                from .screening import prepare
+                if kind == "/api/combinations":
+                    from .combinations import prepare
+                else:
+                    from .screening import prepare
                 # Candidate delete/admit must not interleave between resolving candidates and queueing the job.
                 with candidates.guard():
-                    request_hash = jobs.screen_request_hash(body) if token else None
+                    request = ["combination", body] if kind == "/api/combinations" else body
+                    request_hash = jobs.screen_request_hash(request) if token else None
                     prior = jobs.screen_replay(token, request_hash)
                     if prior:
                         return prior
@@ -343,6 +347,10 @@ def create_app(args):
             if request.method == "DELETE":
                 return JSONResponse(await run_in_threadpool(delete_candidate, cid))
             return JSONResponse(await run_in_threadpool(update_candidate, cid, body))
+        if "combo_id" in request.path_params:
+            from .tracking import activate_combination
+            return JSONResponse(await run_in_threadpool(
+                activate_combination, request.path_params["combo_id"], body, active), 201)
         if request.url.path == "/api/factor/screens/check":
             return JSONResponse(await run_in_threadpool(screen_check, body))
         if request.url.path == "/api/factor/run":
@@ -407,7 +415,7 @@ def create_app(args):
             updated = await run_in_threadpool(results.annotate, request.path_params["run_id"], body)
             return JSONResponse(updated)
         key = await run_in_threadpool(enqueue, body, request.headers.get("idempotency-key"),
-                                      request.url.path == "/api/factor/screens")
+                                      request.url.path)
         return JSONResponse(dict(id=key), 202)
 
     def cancel(request):
@@ -450,7 +458,7 @@ def create_app(args):
         name = request.path_params.get("name", "index.html")
         if name == "report.js":
             return FileResponse(STATIC.parents[1] / name)
-        if name not in ("index.html", "app.js", "benchmark.js", "batch.js", "robustness.js", "market.js", "quality.js", "attribution.js", "management.js", "factor.js", "factor-ai.js", "candidates.js", "regimes.js", "daily.js", "screening.js", "signals.js", "paper.js", "risk.js", "style.css"):
+        if name not in ("index.html", "app.js", "benchmark.js", "batch.js", "robustness.js", "market.js", "quality.js", "attribution.js", "management.js", "factor.js", "factor-ai.js", "candidates.js", "combinations.js", "regimes.js", "daily.js", "screening.js", "signals.js", "paper.js", "risk.js", "style.css"):
             raise FileNotFoundError
         return FileResponse(STATIC / name)
 
@@ -489,6 +497,12 @@ def create_app(args):
         params = request.query_params
         return JSONResponse(daily.overview(args.data, int(params.get("page", 1)), params.get("view", "current"),
                                            params.get("q", "").strip()))
+
+    def combinations(request):
+        from .combinations import catalog, records
+        if "combo_id" in request.path_params:
+            return JSONResponse(records(request.path_params["combo_id"]))
+        return JSONResponse(dict(groups=catalog(), reports=records()))
 
     def screens(request):
         from .screening import records
@@ -531,6 +545,10 @@ def create_app(args):
         Route("/api/regimes/classify", submit, methods=["POST"]),
         Route("/api/regimes/factors", submit, methods=["POST"]),
         Route("/api/regimes/backtests", submit, methods=["POST"]),
+        Route("/api/combinations", combinations),
+        Route("/api/combinations", submit, methods=["POST"]),
+        Route("/api/combinations/{combo_id}", combinations),
+        Route("/api/combinations/{combo_id}/track", submit, methods=["POST"]),
         Route("/api/factor/screens", screens),
         Route("/api/factor/screens/check", submit, methods=["POST"]),
         Route("/api/factor/screens/{job}", screens),

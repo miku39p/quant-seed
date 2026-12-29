@@ -120,3 +120,17 @@ test('automatic catch-up skips focused reviews and restores drafts by alert ID a
   assert.deepEqual(forms.map(f=>[f.dataset.review,f.elements.conclusion.value]), [['2',''],['1','复核草稿']]);
   assert.equal($('paperProgress').hidden,true);
 });
+
+test('combination monitoring shows its own report and every frozen definition',async()=>{
+  const {open,page,$,responses}=setup();
+  const spec=responses['paper/accounts/1'].bindings[0].spec;
+  spec.source={kind:'combination',label:'自动组合',holdout:true,snapshot:'s'};
+  spec.strategies[0].weight=.5;
+  spec.strategies.push({name:'custom_2',weight:.5,count:2});
+  spec.definitions.custom_2={title:'第二个锁定名称',expression:'Mean($close, 5)'};
+  responses['paper/accounts/1'].monitor.job='mix';
+  await open();
+  assert.match(page.innerHTML,/#combinations\/mix/);
+  assert.match($('strategyMonitor').innerHTML,/第二个锁定名称/);
+  assert.doesNotMatch($('strategyMonitor').innerHTML,/#factor\/candidates\/0/);
+});

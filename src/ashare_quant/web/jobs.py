@@ -59,6 +59,8 @@ def initialize():
         db.execute("CREATE TABLE IF NOT EXISTS requests (token TEXT PRIMARY KEY, job TEXT NOT NULL, screen_hash TEXT)")
         if "screen_hash" not in {r["name"] for r in db.execute("PRAGMA table_info(requests)")}:
             db.execute("ALTER TABLE requests ADD COLUMN screen_hash TEXT")
+        db.execute("""CREATE TABLE IF NOT EXISTS combinations (
+            job TEXT PRIMARY KEY REFERENCES jobs(id), result TEXT, done INTEGER DEFAULT 0)""")
         db.execute("""CREATE TABLE IF NOT EXISTS screens (
             job TEXT PRIMARY KEY REFERENCES jobs(id), result TEXT, active_run TEXT, done INTEGER DEFAULT 0)""")
         db.execute("""CREATE TABLE IF NOT EXISTS daily_plan (
@@ -138,6 +140,8 @@ def enqueue(db, payload, limit):
         db.execute("""INSERT INTO jobs(id,created,payload,label,status,stage)
                     VALUES(?,?,?,?,'queued','等待执行')""",
                    (key, int(time.time()), raw, payload.get("name") or " · ".join(payload["config"]["cases"])))
+        if "combination" in payload:
+            db.execute("INSERT INTO combinations(job) VALUES(?)", (key,))
         if "screen" in payload:
             db.execute("INSERT INTO screens(job) VALUES(?)", (key,))
     return key
@@ -163,6 +167,7 @@ def recent():
     with database() as db:
         return [dict(row) for row in db.execute("""
             SELECT id,created,label,status,stage,progress,run_id,error,started,seconds,peak_mb,last_stage,
+                EXISTS(SELECT 1 FROM combinations WHERE job=jobs.id) AS combination,
                 EXISTS(SELECT 1 FROM screens WHERE job=jobs.id) AS screening,
                 EXISTS(SELECT 1 FROM daily_runs WHERE job=jobs.id) AS daily FROM jobs
             ORDER BY status IN ('running','cancelling') DESC, status='queued' DESC,
@@ -234,11 +239,14 @@ def finish(key, reason, peak=0, seconds=None):
     """Handle corrupt archives independently, outside the SQLite write transaction."""
     with database() as db:
         row = db.execute("SELECT * FROM jobs WHERE id=?", (key,)).fetchone()
+        combo = db.execute("SELECT done FROM combinations WHERE job=?", (key,)).fetchone()
         screen = db.execute("SELECT * FROM screens WHERE job=?", (key,)).fetchone()
     cancelled = row["status"] == "cancelling"
     try:
         interruption = "已取消" if cancelled else reason
-        if screen:
+        if combo:
+            success, detail = bool(combo["done"]) and not cancelled, None
+        elif screen:
             if screen["active_run"]:
                 reconcile(screen["active_run"], interruption)
             success, detail = bool(screen["done"]), None
@@ -318,7 +326,8 @@ class Scheduler:
         # Only reconcile orphaned tasks while holding the lock inherited by workers.
         with database() as db:
             stale = db.execute("SELECT id FROM jobs WHERE status IN ('running','cancelling')").fetchall()
-            queue = db.execute("""SELECT id, (EXISTS(SELECT 1 FROM screens WHERE job=jobs.id) OR
+            queue = db.execute("""SELECT id, (EXISTS(SELECT 1 FROM combinations WHERE job=jobs.id) OR
+                                  EXISTS(SELECT 1 FROM screens WHERE job=jobs.id) OR
                                   EXISTS(SELECT 1 FROM daily_runs WHERE job=jobs.id)) AS screening
                                   FROM jobs WHERE status='queued' ORDER BY rowid LIMIT 1""").fetchone()
         for row in stale:
@@ -433,7 +442,10 @@ def worker(key):
         if "daily" in payload:
             from .daily import prepare_job
             prepare_job(key, payload, progress)
-        if "screen" in payload:
+        if "combination" in payload:
+            from .combinations import execute
+            execute(key, payload, progress)
+        elif "screen" in payload:
             from .screening import execute
             execute(key, payload, progress)
         else:

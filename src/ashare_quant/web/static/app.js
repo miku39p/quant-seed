@@ -70,13 +70,14 @@ function jobList(all){
       return `<div class="list"><div class="row"><b>${esc(j.label)}</b>${pill(j.status)}</div>
       <div class="row"><small>${fmt(j.created*1000)} · ${esc(j.stage)} ${j.status==='running'?j.progress+'%':''}</small>
       ${['running','queued'].includes(j.status)?`<button class="danger subtle" data-cancel="${j.id}">取消任务</button>`:
-        r?`<a href="#${r.batch?'batch':r.options.periods?'periods':'run'}/${r.id}">查看结果 →</a>`:!j.screening&&j.status==='success'?'<small>结果已清理</small>':''}</div>
+        r?`<a href="#${r.batch?'batch':r.options.periods?'periods':'run'}/${r.id}">查看结果 →</a>`:!j.screening&&!j.combination&&j.status==='success'?'<small>结果已清理</small>':''}</div>
       ${j.status==='running'?`<progress value="${j.progress}" max="100"></progress>`:''}
+      ${j.combination?`<a href="#combinations/${j.id}">查看组合研究 →</a>`:''}
       ${j.daily?'<a href="#factor/daily">查看研究日报 →</a>':''}
       ${j.screening?`<a href="#factor/screen/${j.id}">查看自动筛选 →</a>`:''}
       ${j.seconds!=null?`<small>用时 ${num(j.seconds)} 秒 · 峰值 ${num(j.peak_mb)} MiB${j.status==='running'&&j.progress>=5&&j.progress<99?' · 预计剩余约 '+Math.ceil(j.seconds*(100-j.progress)/j.progress/60)+' 分钟':''}</small>`:''}
       ${j.error?`<p class="error">${esc(j.last_stage)} · ${esc(j.error)}</p>`:''}
-      ${!j.daily&&!j.screening&&['failed','cancelled'].includes(j.status)?`<div class="tools">
+      ${!j.daily&&!j.screening&&!j.combination&&['failed','cancelled'].includes(j.status)?`<div class="tools">
         <a href="#retry/${j.id}">修改参数</a><button class="subtle" data-retry="${j.id}">重新运行</button></div>`:''}</div>`;
     }).join('')+'</section>';
 }
@@ -461,11 +462,11 @@ function periodPicker(c){
   return compact?`<div id="homePeriod" role="group" aria-label="切换回测区间">${items}</div>`:
     `<select id="homePeriod" aria-label="切换回测区间">${items}</select>`;
 }
-function chart(picker=''){
-  return `<section><div class="chart-title"><h2>收益走势</h2><div id="tabs">
+function chart(picker='',benchmarkControl=benchmarkPicker(),title='收益走势'){
+  return `<section><div class="chart-title"><h2>${esc(title)}</h2><div id="tabs">
   <button data-mode="nav" aria-pressed="true">累计收益</button><button data-mode="dd" aria-pressed="false">回撤</button></div></div>
   ${picker}
-  ${benchmarkPicker()}
+  ${benchmarkControl}
   <p id="fallback">正在读取曲线…</p><div id="live" hidden><div id="legend"></div>
   <svg id="graph" role="img" aria-label="累计收益曲线"></svg><input type="range" min="-1" step="1" id="timeline" aria-label="选择期初或交易日">
   <div class="row"><span id="stamp"></span><small>拖动查看 · 虚线为基准</small></div></div></section>`;
@@ -1405,7 +1406,7 @@ async function navigate(){
     else link.removeAttribute('aria-current');
   }
   page.innerHTML='正在加载…';
-  if(['data','factor','new','retry','split','study'].includes(route)){
+  if(['data','factor','combinations','new','retry','split','study'].includes(route)){
     const next=await api('options');
     if(current!==version)return;
     opts=next;
@@ -1423,6 +1424,11 @@ async function navigate(){
   }
   if(route==='trials')return trialPage(current,id);
   if(route==='risk')return riskPage(current);
+  if(route==='combinations'){
+    const module=await import('/static/combinations.js');
+    if(current===version)return module.combinationPage(current,id);
+    return;
+  }
   if(route==='factor')return factorPage(current);
   if(route==='paper')return paperPage(current,id,key);
   if(route==='signals')return signalsPage(current,id,key);
