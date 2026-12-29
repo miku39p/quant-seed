@@ -158,7 +158,7 @@ async function paperPage(current, mode, id){
         <div><dt>调仓周期</dt><dd>每 ${t.interval} 个交易日</dd></div>
         <div><dt>第一个信号日</dt><dd>${firstSignalHtml}</dd></div>
         <div><dt>首个调仓日</dt><dd>${firstExecHtml}</dd></div>
-        <div class="paper-summary-full"><dt>策略与参数</dt><dd>${t.allocation?esc(allocationLabel(t.allocation))+' · 基础权重':''}${strategiesHtml}</dd></div>
+        <div class="paper-summary-full"><dt>策略与参数</dt><dd>${t.allocation ? `<div>${esc(allocationLabel(t.allocation))} · 基础权重</div>` : ''}${strategiesHtml}</dd></div>
         ${t.signal_risk ? `<div class="paper-summary-full"><dt>信号风控</dt><dd>${esc(riskSummaryText(t.signal_risk))}</dd></div>` : ''}
       </dl>`;
     };

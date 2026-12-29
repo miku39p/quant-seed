@@ -31,7 +31,7 @@ def allocate(case, history):
     settings = case.allocation
     window = settings["window"]
     sample = history.tail(window)
-    valid = sample.dropna()
+    valid = sample.replace([np.inf, -np.inf], np.nan).dropna()
     base = np.array([s.weight for s in case.signals], dtype=float)
     event = dict(weights=base.tolist(), observations=len(valid),
                  start=str(valid.index[0].date()) if len(valid) else None,

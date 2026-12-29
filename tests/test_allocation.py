@@ -55,6 +55,23 @@ class AllocationTests(unittest.TestCase):
                 self.assertTrue(event["fallback"])
                 json.dumps(event, allow_nan=False)
 
+    def test_nonfinite_returns_exclude_the_entire_day(self):
+        frame = pd.DataFrame([[.01, .02], [-.01, -.02]] * 5, index=pd.bdate_range("2025-01-01", periods=10))
+        frame.iloc[0, 0] = np.inf
+        frame.iloc[-1, 1] = -np.inf
+        sparse = frame.copy()
+        sparse.iloc[1, 0] = np.nan
+        for method in ("inverse_volatility", "minimum_variance"):
+            case = parse_config(json.dumps(document(method)))[1]["mix"]
+            _, event = allocate(case, frame)
+            self.assertEqual(event["observations"], 8)
+            self.assertIsNone(event["fallback"])
+            self.assertEqual(event["weights"], allocate(case, frame.iloc[1:-1])[1]["weights"])
+            json.dumps(event, allow_nan=False)
+            unchanged, event = allocate(case, sparse)
+            self.assertIs(unchanged, case)
+            self.assertEqual(event["observations"], 7)
+
     def test_minimum_variance_uses_off_diagonal_covariance(self):
         doc = document("minimum_variance")
         strategies = doc["cases"]["mix"]["strategies"]

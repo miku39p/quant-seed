@@ -5,6 +5,7 @@ import test from 'node:test';
 import vm from 'node:vm';
 
 const source = await readFile(new URL('../src/ashare_quant/web/static/paper.js', import.meta.url), 'utf8');
+const attribution = await readFile(new URL('../src/ashare_quant/web/static/attribution.js', import.meta.url), 'utf8');
 
 function setup() {
   const trade = '2025-02-06', latest = '2025-02-07';
@@ -41,6 +42,7 @@ function setup() {
     esc:String, pct:String, money:String, num:String, choices:noop, riskSummaryText:noop, colored:noop,
     benchmarkName:String, mountChart:noop, MutationObserver:class{observe(){}}, Event, clearTimeout,
     notice:assert.fail});
+  vm.runInContext(attribution,ctx);
   vm.runInContext(source,ctx);
   const open = async (mode='1') => {
     await ctx.paperPage(1,mode);
@@ -76,16 +78,19 @@ test('new ordinary account previews the selected track’s frozen title and para
   const track = {id:1, start:trade, universe:'csi300', interval:2, exposure:1,
     strategies:[{name:'custom_1', count:1, params:{lookback:5}}],
     definitions:{custom_1:{title:'原始名称',parameters:{lookback:{title:'观察天数'}}}}};
-  responses.paper.tracks = [track, {...track, id:2, definitions:null}];
+  responses.paper.tracks = [track, {...track, id:2, definitions:null,
+    allocation:{method:'minimum_variance', window:60, strength:80},
+    strategies:[{...track.strategies[0], weight:.6}, {name:'momentum', count:2, weight:.4}]}];
   const select = {value:'1'};
   $('paperCreate').elements = {track_id:select, day:{value:trade}};
   const preview = {wait_days:0, first_signal:trade, first_execution:'2025-02-07'};
   for (const {id} of responses.paper.tracks) responses[`paper/preview?track_id=${id}&start=${trade}`] = preview;
   await open('new');
   assert.match($('paperTrackSummary').innerHTML, /原始名称 · 选 1 只 · 观察天数 5/);
+  assert.doesNotMatch($('paperTrackSummary').innerHTML, /基础权重/);
   select.value = '2';
   await select.onchange();
-  assert.match($('paperTrackSummary').innerHTML, /已改名/);
+  assert.ok($('paperTrackSummary').innerHTML.includes('<div>最小方差 · 回看 60 日 · 动态占比 80% · 基础权重</div><div>已改名'));
 });
 
 test('automatic catch-up skips focused reviews and restores drafts by alert ID after redraw', async () => {
