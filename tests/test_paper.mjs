@@ -6,7 +6,7 @@ import vm from 'node:vm';
 
 const source = await readFile(new URL('../src/ashare_quant/web/static/paper.js', import.meta.url), 'utf8');
 
-test('alert date opens visible daily fills, fees, actions and risk events under the frozen title', async () => {
+function setup() {
   const trade = '2025-02-06', latest = '2025-02-07';
   const spec = {portfolio:{universe:'csi300', exposure:1, interval:2}, trading:{}, source:{},
     strategies:[{name:'custom_1', count:1}], definitions:{custom_1:{title:'锁定名称'}}};
@@ -34,14 +34,24 @@ test('alert date opens visible daily fills, fees, actions and risk events under 
   $('accountTabs').querySelectorAll = () => tabs;
   $('accountTabs').querySelector = () => tabs[0];
   const page = {};
+  let tick;
   const ctx = vm.createContext({page, $, version:1, dispose:null, api:async path=>responses[path],
+    document:{hidden:false}, setInterval:fn=>{tick=fn;}, clearInterval:noop, riskSelectHtml:noop,
     opts:{models:{custom_1:{title:'已改名'}},universes:{}}, window:{addEventListener:noop},
     esc:String, pct:String, money:String, num:String, choices:noop, riskSummaryText:noop, colored:noop,
     benchmarkName:String, mountChart:noop, MutationObserver:class{observe(){}}, Event, clearTimeout,
     notice:assert.fail});
   vm.runInContext(source,ctx);
-  await ctx.paperPage(1,'1');
-  await new Promise(resolve=>setImmediate(resolve));
+  const open = async (mode='1') => {
+    await ctx.paperPage(1,mode);
+    await new Promise(resolve=>setImmediate(resolve));
+  };
+  return {open, page, $, tabs, trade, account, monitor, responses, poll:()=>tick()};
+}
+
+test('alert date opens visible daily fills, fees, actions and risk events under the frozen title', async () => {
+  const {open, page, $, tabs, trade} = setup();
+  await open();
   assert.match(page.innerHTML,/锁定名称/);
   assert.doesNotMatch(page.innerHTML,/已改名/);
   assert.match(page.innerHTML,/<div id="orders">/);
@@ -59,4 +69,49 @@ test('alert date opens visible daily fills, fees, actions and risk events under 
   }
   assert.match(html,/推算的分红送转/);
   assert.match(html,/风控触发记录.*个股止损/s);
+});
+
+test('new ordinary account previews the selected track’s frozen title and parameter labels', async () => {
+  const {open, $, responses, trade} = setup();
+  const track = {id:1, start:trade, universe:'csi300', interval:2, exposure:1,
+    strategies:[{name:'custom_1', count:1, params:{lookback:5}}],
+    definitions:{custom_1:{title:'原始名称',parameters:{lookback:{title:'观察天数'}}}}};
+  responses.paper.tracks = [track, {...track, id:2, definitions:null}];
+  const select = {value:'1'};
+  $('paperCreate').elements = {track_id:select, day:{value:trade}};
+  const preview = {wait_days:0, first_signal:trade, first_execution:'2025-02-07'};
+  for (const {id} of responses.paper.tracks) responses[`paper/preview?track_id=${id}&start=${trade}`] = preview;
+  await open('new');
+  assert.match($('paperTrackSummary').innerHTML, /原始名称 · 选 1 只 · 观察天数 5/);
+  select.value = '2';
+  await select.onchange();
+  assert.match($('paperTrackSummary').innerHTML, /已改名/);
+});
+
+test('automatic catch-up skips focused reviews and restores drafts by alert ID after redraw', async () => {
+  const {open, $, account, monitor, poll} = setup();
+  Object.assign(account, {auto:true, remaining:2});
+  $('paperProgress').hidden = $('analysis').hidden = true;
+  const panel = $('strategyMonitor');
+  let focused = false, forms = [];
+  panel.querySelector = selector => focused && selector.includes(':focus') ? forms[0].elements.conclusion : null;
+  panel.querySelectorAll = selector => selector === 'form[data-review]' ? forms : [];
+  // Replacing innerHTML discards the old inputs, just as in the browser.
+  Object.defineProperty(panel, 'innerHTML', {set(html) {
+    forms = [...html.matchAll(/data-review="(\d+)"/g)].map(([,review]) =>
+      ({dataset:{review}, elements:{conclusion:{value:''}}}));
+  }});
+  await open();
+  const initial = forms[0];
+  initial.elements.conclusion.value = '复核草稿';
+  focused = true;
+  await poll();
+  assert.equal(forms[0], initial);
+  focused = false;
+  monitor.alerts.unshift({...monitor.alerts[0], id:2});
+  monitor.pending++;
+  await poll();
+  assert.notEqual(forms[1], initial);
+  assert.deepEqual(forms.map(f=>[f.dataset.review,f.elements.conclusion.value]), [['2',''],['1','复核草稿']]);
+  assert.equal($('paperProgress').hidden,true);
 });

@@ -101,6 +101,7 @@ test('tracking requires a fresh confirmation and submits the selected screen wit
   });
   await openTrackingDialog(3);
   assert.match(dialog.innerHTML,/max="2025-03-05" value="2025-03-05"/);
+  assert.match(nodes['#trackingPreview'].innerHTML,/csi300 · 5 只/);
   assert.match(nodes['#trackingPreview'].innerHTML,/买入费率 0.0003 · 滑点（基点） 5/);
   fields.confirm.checked = true;
   fields.job.value = '1';

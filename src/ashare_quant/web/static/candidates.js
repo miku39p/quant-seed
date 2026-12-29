@@ -480,7 +480,7 @@ export async function openTrackingDialog(id) {
       const r = current(), t = r.template, p = t.case.portfolio;
       fields.start.min = r.windows.at(-1).actual_end;
       fields.confirm.checked = false;
-      q('#trackingPreview').innerHTML = `<p>${esc(universes[p.universe])} · ${t.count} 只 · 仓位 ${num(p.exposure*100)}% · 每 ${p.interval} 日调仓<br>
+      q('#trackingPreview').innerHTML = `<p>${esc(universes[p.universe] || p.universe)} · ${t.count} 只 · 仓位 ${num(p.exposure*100)}% · 每 ${p.interval} 日调仓<br>
         初始资金 ¥${money(t.cash)} · 基准 ${esc(benchmarks[t.benchmark] || t.benchmark)} · 筛选截至 ${esc(fields.start.min)}</p>
         <p>信号风控 · ${esc(riskSummaryText(t.case.signal_risk))}<br>账户风控 · ${esc(riskSummaryText(t.case.account_risk))}</p>
         <details><summary>查看锁定的交易成本与成交限制</summary>

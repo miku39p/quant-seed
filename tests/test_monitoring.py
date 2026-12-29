@@ -72,6 +72,8 @@ class TrackingTests(TrackingCase):
         self.request("paper", dict(action="risk", key=key, account_risk=None), 400)
         lab.delete_factor(self.admitted["factor_id"])
         candidates.delete(self.admitted["id"])
+        choice, = self.request("paper")["tracks"]
+        self.assertEqual(choice["definitions"][self.body["factor_key"]]["title"], self.admitted["title"])
         self.request("paper", dict(action="advance", key=key, until=self.days[27]))
         detail = self.request(f"paper/accounts/{key}")
         self.assertEqual(detail["bindings"][0]["spec"]["definitions"][self.body["factor_key"]]["expression"],
@@ -162,6 +164,8 @@ class FrozenRiskTests(TrackingCase):
         updated = lab.update_factor(self.admitted["factor_id"], dict(
             MEAN_SPEC, title="低价优先", direction="low", tree=dict(kind="field", name="$close")))
         self.assertNotEqual(updated["expression"], self.admitted["expression"])
+        choice, = self.request("paper")["tracks"]
+        self.assertEqual(choice["definitions"], original["definitions"])
         data = Path("snapshot")
         paper.advance(data, key, until=self.days[27])
         targets = paper.session(key, self.days[26])["signal"]["targets"]

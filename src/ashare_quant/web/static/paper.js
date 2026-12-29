@@ -132,7 +132,7 @@ async function paperPage(current, mode, id){
     const renderSummary = (t, preview, loading = false) => {
       if (!t) { $('paperTrackSummary').innerHTML = ''; return; }
       const multi = t.strategies.length > 1;
-      const strategiesHtml = t.strategies.map(m => `<div>${formatStrategy(m, multi)}</div>`).join('');
+      const strategiesHtml = t.strategies.map(m => `<div>${formatStrategy(m, multi, t.definitions)}</div>`).join('');
       let firstSignalHtml = '推算中…';
       let firstExecHtml = '推算中…';
       if (!loading) {
