@@ -104,7 +104,7 @@ def build():
         # 仅打包仓库自带的示例，避免将本地实验配置带入发布目录。
         examples = Path("configs/strategies")
         (bundle / examples).mkdir(parents=True)
-        for example in ("momentum", "reversal", "double_ma", "combined", "compare", "compare_universes"):
+        for example in ("momentum", "reversal", "double_ma", "combined", "allocation", "compare", "compare_universes"):
             shutil.copy(ROOT / examples / f"{example}.json", bundle / examples)
         shutil.copy(ROOT / "docs/config/config.schema.json", bundle)
 

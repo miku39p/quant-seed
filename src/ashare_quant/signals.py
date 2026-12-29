@@ -15,7 +15,8 @@ import qlib
 from qlib.constant import REG_CN
 from qlib.data import D
 
-from .backtest import load_signal_samples
+from .allocation import allocate
+from .backtest import load_inputs
 from .config import UNIVERSES, _unique, parse_config, trading_options
 from .portfolio import rank_portfolio
 from .risk import load_benchmark_ma, signal_risk_history
@@ -336,13 +337,17 @@ def generate_signals(data: Path, *, universe=None, requested_date=None, topk=Non
     if costs["max_participation"]:
         fields.append("$amount")
     qlib.init(provider_uri=str(data.resolve()), region=REG_CN, kernels=1, logging_level=40)
-    members, samples = load_signal_samples(case, [signal], fields)
+    members, samples, history = load_inputs(case, [signal], interval, fields)
     if signal not in samples.index:
         raise ValueError(f"{case.universe} 在 {signal.date()} 缺少成分行情")
     sample = samples.loc[signal]
     members = {code for code, spans in members.items() if any(start <= signal <= end for start, end in spans)}
     if not members.issuperset(sample.index):
         raise ValueError("行情包含股票池之外的证券")
+    allocation_info = {}
+    if history is not None:
+        case, event = allocate(case, history)
+        allocation_info = dict(allocation=case.allocation, allocation_detail=event)
     scores = []
     risk_log = []
     bm_ma = load_benchmark_ma(getattr(case, "signal_risk", None), [signal])
@@ -371,7 +376,7 @@ def generate_signals(data: Path, *, universe=None, requested_date=None, topk=Non
         return dict(snapshot=data.resolve().name, pure=True, universe=case.universe,
                     universe_label=UNIVERSES[case.universe], case_key=key, interval=interval,
                     exposure=case.exposure, topk=max(s.args.count for s in case.signals),
-                    multi_strategy=len(meta) > 1, strategies=meta, trading=costs, **dates, coverage=coverage,
+                    multi_strategy=len(meta) > 1, strategies=meta, trading=costs, **dates, coverage=coverage, **allocation_info,
                     signal_risk=getattr(case, "signal_risk", None),
                     signal_risk_detail=risk_log[0] if risk_log else None,
                     summary=dict(selected_count=len(rows)), targets=targets, candidates=candidates)
@@ -399,7 +404,7 @@ def generate_signals(data: Path, *, universe=None, requested_date=None, topk=Non
                  params={k: v for k, v in vars(s.args).items() if k != "count"}) for s in case.signals]
     return dict(snapshot=data.resolve().name, universe=case.universe, universe_label=UNIVERSES[case.universe],
                 case_key=key, interval=interval, exposure=case.exposure, topk=max(s.args.count for s in case.signals),
-                multi_strategy=len(meta) > 1, strategies=meta, trading=costs, **dates, coverage=coverage,
+                multi_strategy=len(meta) > 1, strategies=meta, trading=costs, **dates, coverage=coverage, **allocation_info,
                 signal_risk=getattr(case, "signal_risk", None),
                 signal_risk_detail=risk_log[0] if risk_log else None,
                 summary=summary, targets=targets, rebalance_orders=rebalance, unpriced_positions=unpriced,

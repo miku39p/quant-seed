@@ -304,10 +304,26 @@ def render_case(out, key, config, metrics, *, view=None):
     action_note = (f"分红和送转按复权因子推算，未核对公告，可能影响收益。"
                    f"共推算 {metrics['corporate_actions']} 次，含零碎股折现的现金合计 "
                    f"{metrics['corporate_action_cash']:,.2f} 元。")
+    allocation_view = ""
+    if portfolio.get("allocation"):
+        path = out / "allocations.json"
+        if path.is_symlink():
+            raise FileNotFoundError
+        events = json.loads(path.read_text(encoding="utf-8"))
+        records = responsive_table(
+            ["调仓日", "本期权重（策略顺序）", "共同有效日", "分配依据"],
+            ((escape(e["trade_date"]), " / ".join(f"{w:.2%}" for w in e["weights"]),
+              int(e["observations"]), escape(e["fallback"] or "动态分配")) for e in reversed(events)),
+        )
+        allocation_view = (f'<section><h2>策略资金分配</h2><p>共 {len(events)} 次调仓，'
+                           f'{sum(bool(e["fallback"]) for e in events)} 次沿用基础权重。'
+                           f'按历史选股的复权开盘到开盘收益估算，未扣交易成本。</p>'
+                           f'<div class="scroll">{records}</div></section>')
     body = f"""{performance_view(key, UNIVERSES[portfolio["universe"]], metrics, code)}
 {curves_view({key: out}, code, view)}
 {months_view({key: monthly}, code)}
 {stock_view(out, metrics, last, responsive_table)}
+{allocation_view}
 {risk_view(out, config, key, responsive_table)}
 <section><h2>各年区间收益</h2><div class="scroll">
 <table><tr><th>年份</th><th>净收益</th><th>{BENCHMARKS[code]}</th><th>差值（百分点）</th></tr>{years}</table></div>

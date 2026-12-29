@@ -1,5 +1,6 @@
 """Allocate one archived net account to its signals without simulating extra trades."""
 
+import json
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from decimal import Decimal
@@ -124,11 +125,38 @@ def closing_values(positions, holdings, expected):
     return values
 
 
+def _pnl_correlation(curves):
+    """Pearson correlation of daily changes in attributed net profit."""
+    import numpy as np
+
+    daily = np.diff(np.rint(np.asarray(curves) * 100), prepend=0, axis=1)
+    centered = daily - daily.mean(axis=1, keepdims=True)
+    norms = np.linalg.norm(centered, axis=1)
+    scaled = centered / np.where(norms > 0, norms, 1)[:, None]
+    values = np.clip(scaled @ scaled.T, -1, 1)
+    return [[float(v) if norms[i] and norms[j] else None for j, v in enumerate(row)]
+            for i, row in enumerate(values)]
+
+
+def _events(folder, filename):
+    path = folder / filename
+    if path.is_symlink():
+        raise FileNotFoundError
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
 def attribute(folder, case, metrics):
     """Reconstruct daily cumulative P&L, fees and dividend cash per strategy."""
     if "corporate_actions" not in metrics:
         raise ValueError("此归档缺少整数股与分红送转明细")
     strategies, portfolio = case["strategies"], case["portfolio"]
+    allocations = _events(folder, "allocations.json") if portfolio.get("allocation") else []
+    if portfolio.get("allocation") and len(allocations) != metrics["rebalances"]:
+        raise ValueError("动态权重记录不完整")
+    scales = {}
+    if case.get("signal_risk"):
+        events = _events(folder, "risk_events.json")["signal_risk_events"]
+        scales = {e["trade_date"]: (e["benchmark_ma"] or {}).get("exposure_scale", 1) for e in events}
     stocks = [defaultdict(Stock) for _ in strategies]
     curves = [[] for _ in strategies]
     cash = [0] * len(strategies)
@@ -146,7 +174,20 @@ def attribute(folder, case, metrics):
         entries, events, fills, positions = (ledger.take(day) for ledger in ledgers)
         picks = {}
         if day_index % portfolio["interval"] == 0:
-            picks = picks_for_day(entries, strategies, portfolio["exposure"], stocks)
+            specs = strategies
+            exposure = portfolio["exposure"] * scales.get(day, 1)
+            if allocations:
+                event = allocations[rebalances]
+                weights = event["weights"]
+                if (event["trade_date"] != day or len(weights) != len(strategies)
+                        or not isclose(sum(weights), 1) or any(not 0 < w <= 1 for w in weights)
+                        or not isclose(event["exposure"], exposure)):
+                    raise ValueError("动态权重与调仓记录不一致")
+                specs = [dict(s, weight=w) for s, w in zip(strategies, weights)]
+            if exposure:
+                picks = picks_for_day(entries, specs, exposure, stocks)
+            elif next(entries, None) is not None:
+                raise ValueError("空仓日出现选股记录")
             selections += len(picks)
             shared_picks += sum(len(w) > 1 for w in picks.values())
             rebalances += 1
@@ -237,4 +278,5 @@ def attribute(folder, case, metrics):
             or fees != cents(metrics["fees"]) or income != cents(metrics["corporate_action_cash"])):
         raise ValueError("策略盈亏、费用或分红与账户汇总不符")
     return dict(total=total / 100, dates=dates, strategies=result, held_days=held_days,
+                allocations=allocations, pnl_correlation=_pnl_correlation(curves),
                 shared_days=shared_days, selections=selections, shared_picks=shared_picks)

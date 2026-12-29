@@ -28,6 +28,23 @@
           "portfolio",
           "strategies"
         ],
+        "if": {
+          "properties": {
+            "portfolio": {
+              "required": [
+                "allocation"
+              ]
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "strategies": {
+              "minItems": 2,
+              "maxItems": 8
+            }
+          }
+        },
         "properties": {
           "portfolio": {
             "type": "object",
@@ -55,6 +72,33 @@
               "interval": {
                 "type": "integer",
                 "minimum": 1
+              },
+              "allocation": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "method",
+                  "window",
+                  "strength"
+                ],
+                "properties": {
+                  "method": {
+                    "enum": [
+                      "inverse_volatility",
+                      "minimum_variance"
+                    ]
+                  },
+                  "window": {
+                    "type": "integer",
+                    "minimum": 10,
+                    "maximum": 252
+                  },
+                  "strength": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 95
+                  }
+                }
               }
             }
           },

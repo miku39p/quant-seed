@@ -195,7 +195,7 @@ def _signal_record(binding, day, result):
     return dict(track_id=binding["track_id"], track_name=binding["track_name"], **{
         k: result[k] for k in ("signal_date", "execution_date", "execution_date_estimated", "snapshot",
                                "universe", "universe_label", "interval", "exposure", "strategies", "targets",
-                               "signal_risk", "signal_risk_detail")
+                               "signal_risk", "signal_risk_detail", "allocation", "allocation_detail")
         if k in result})
 
 
@@ -724,9 +724,7 @@ def compare(data, key):
     curve = history(key)["curve"]
     if len(curve) < 2:
         raise ValueError("至少推进一个交易日才能对照回测")
-    portfolio = spec["portfolio"]
-    config = dict(portfolio={k: portfolio[k] for k in ("universe", "interval", "exposure")},
-                  strategies=spec["strategies"])
+    config = dict(portfolio=spec["portfolio"], strategies=spec["strategies"])
     if spec.get("signal_risk"):
         config["signal_risk"] = spec["signal_risk"]
     if account.get("account_risk"):

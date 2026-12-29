@@ -8,6 +8,7 @@ import pandas as pd
 from qlib.backtest.decision import Order, TradeDecisionWO
 from qlib.strategy.base import BaseStrategy
 
+from .strategies._base import InsufficientCandidates
 from .exchange import ACTION_THRESHOLD, corporate_action, infer_action, rule_for
 from .risk import AccountRiskTracker, apply_liquidity_filter, apply_weight_cap
 
@@ -37,7 +38,8 @@ def rank_portfolio(case, sample, signal_date, trade_date, *, scores_out=None,
             picks = signal.model.rank_targets(frame, signal.args, **options)
         except ValueError as exc:
             suffix = f"（流动性过滤后剩余 {liq_info['after']} 只）" if liq_info else ""
-            raise ValueError(f"{signal_date.date()} strategies[{i}] {signal.name}  {exc}{suffix}") from exc
+            error = InsufficientCandidates if isinstance(exc, InsufficientCandidates) else ValueError
+            raise error(f"{signal_date.date()} strategies[{i}] {signal.name}  {exc}{suffix}") from exc
         share = effective_base * signal.weight / signal.args.count
         for rank, (code, row) in enumerate(picks.iterrows(), 1):
             weights[code].append(share)

@@ -692,7 +692,8 @@ class CustomFactor:
         scores = self.score(valid, args).reindex(valid.index)
         ranked = valid.assign(score=scores).loc[np.isfinite(scores)]
         if len(ranked) < args.count:
-            raise ValueError(f"有效成分仅 {len(ranked)} 只，不足以选出 {args.count} 只")
+            from ..strategies._base import InsufficientCandidates
+            raise InsufficientCandidates(f"有效成分仅 {len(ranked)} 只，不足以选出 {args.count} 只")
         if scores_out is not None:
             scores_out.append(ranked["score"].astype(float))
         return ranked.sort_index().nlargest(args.count, "score")

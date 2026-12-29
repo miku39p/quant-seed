@@ -10,6 +10,7 @@ from qlib.constant import REG_CN
 from qlib.contrib.evaluate import backtest_daily
 from qlib.data import D
 
+from .allocation import allocate, allocation_history
 from .config import BENCHMARKS, benchmark_code
 from .exchange import OpenExchange
 from .portfolio import PortfolioStrategy, rank_portfolio
@@ -76,14 +77,29 @@ def load_signal_samples(case, signals, extra_fields=()):
     return members, samples
 
 
-def make_plan(case, period, *, plan_dates_out=None, signal_risk_out=None):
+def load_inputs(case, signals, interval, extra_fields=()):
+    """Load ranking inputs once, extending the grid backwards for dynamic allocation."""
+    if not getattr(case, "allocation", None):
+        return *load_signal_samples(case, signals, extra_fields), None
+    calendar = pd.DatetimeIndex(D.calendar(freq="day"))
+    first = calendar.get_loc(signals[0])
+    warmup = max(signal_risk_history(case.signal_risk), *(s.history for s in case.signals))
+    periods = (case.allocation["window"] + interval) // interval
+    prior = [i for i in range(first - periods * interval, first, interval) if i >= warmup]
+    grid = calendar[prior].append(pd.DatetimeIndex(signals))
+    members, samples = load_signal_samples(case, grid, extra_fields)
+    history = allocation_history(case, calendar, grid, samples, first, interval)
+    return members, samples, history
+
+
+def make_plan(case, period, *, plan_dates_out=None, signal_risk_out=None, allocations_out=None):
     """Load signal-day samples in bounded batches, retaining historical membership."""
     trade_dates = period.days[::case.interval]
     signals = period.days.insert(0, period.previous)[:-1:case.interval]
     required_history = max([*(s.history for s in case.signals), signal_risk_history(getattr(case, "signal_risk", None))])
     if required_history > period.history:
         raise ValueError(f"{period.previous.date()} 之前没有足够的历史交易日预热")
-    members, samples = load_signal_samples(case, signals)
+    members, samples, history = load_inputs(case, signals, case.interval)
     bm_ma = load_benchmark_ma(getattr(case, "signal_risk", None), signals)
     plan, contributions, coverage = {}, [], []
     for signal_date, trade_date in zip(signals, trade_dates, strict=True):
@@ -99,8 +115,16 @@ def make_plan(case, period, *, plan_dates_out=None, signal_risk_out=None):
         coverage.append(dict(signal_date=signal_date, trade_date=trade_date, members=len(members_today),
                              valid_close=int(valid_close.sum()), missing_close=len(missing),
                              missing_codes=" ".join(missing)))
+        current = case
+        if history is not None:
+            current, event = allocate(case, history.loc[:signal_date])
+            event.update(signal_date=str(signal_date.date()), trade_date=str(trade_date.date()),
+                         exposure=case.exposure * bm_ma.get(signal_date, {}).get("exposure_scale", 1.0))
+            coverage[-1]["allocation_sha256"] = event["sample_sha256"]
+            if allocations_out is not None:
+                allocations_out.append(event)
         rows, parts = rank_portfolio(
-            case, sample, signal_date, trade_date,
+            current, sample, signal_date, trade_date,
             benchmark_ma_info=bm_ma.get(signal_date),
             risk_out=signal_risk_out,
         )
@@ -118,8 +142,9 @@ def simulate(args, case, period, progress=None):
         raise ValueError(f"股票池缺失，找不到 instruments/{case.universe}.txt")
     plan_dates = {}
     signal_risk_events = []
+    allocations = []
     plan, contributions, coverage, samples = make_plan(
-        case, period, plan_dates_out=plan_dates, signal_risk_out=signal_risk_events
+        case, period, plan_dates_out=plan_dates, signal_risk_out=signal_risk_events, allocations_out=allocations
     )
     # 所有曾经入选的证券都保留完整成交行情，包括调出股票池后的持仓。
     codes = sorted({row["instrument"] for rows in plan.values() for row in rows})
@@ -134,6 +159,7 @@ def simulate(args, case, period, progress=None):
         initial_cash=args.cash,
         last_close_date=period.previous,
     )
+    strategy.allocations = allocations
     strategy.signal_risk_events = signal_risk_events
     exchange = OpenExchange(
         start_time=days[0], end_time=days[-1], codes=codes,

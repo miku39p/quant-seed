@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "cases": {
+    "fixed": {
+      "portfolio": { "universe": "csi300", "exposure": 0.95, "interval": 20 },
+      "strategies": [
+        { "name": "momentum", "weight": 0.6, "count": 10, "params": { "lookback": 20 } },
+        { "name": "double_ma", "weight": 0.4, "count": 10, "params": { "fast": 5, "slow": 20 } }
+      ]
+    },
+    "inverse_volatility": {
+      "portfolio": { "universe": "csi300", "exposure": 0.95, "interval": 20,
+        "allocation": { "method": "inverse_volatility", "window": 60, "strength": 80 }
+      },
+      "strategies": [
+        { "name": "momentum", "weight": 0.6, "count": 10, "params": { "lookback": 20 } },
+        { "name": "double_ma", "weight": 0.4, "count": 10, "params": { "fast": 5, "slow": 20 } }
+      ]
+    },
+    "minimum_variance": {
+      "portfolio": { "universe": "csi300", "exposure": 0.95, "interval": 20,
+        "allocation": { "method": "minimum_variance", "window": 60, "strength": 80 }
+      },
+      "strategies": [
+        { "name": "momentum", "weight": 0.6, "count": 10, "params": { "lookback": 20 } },
+        { "name": "double_ma", "weight": 0.4, "count": 10, "params": { "fast": 5, "slow": 20 } }
+      ]
+    }
+  }
+}

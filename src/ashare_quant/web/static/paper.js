@@ -31,7 +31,7 @@ async function paperPage(current, mode, id){
     const p = spec.portfolio;
     const multi = spec.strategies.length > 1;
     const models = spec.strategies.map(m => formatStrategy(m, multi, spec.definitions)).join(' ＋ ');
-    return `${esc(opts.universes[p.universe]||p.universe)} · 仓位 ${money(p.exposure*100)}% · 每 ${p.interval} 个交易日调仓<br>${models}`;
+    return `${esc(opts.universes[p.universe]||p.universe)} · 仓位 ${money(p.exposure*100)}% · 每 ${p.interval} 个交易日调仓${p.allocation?' · '+esc(allocationLabel(p.allocation))+' · 基础权重':''}<br>${models}`;
   };
   const trackLabel = t => esc(t.name);
   const send = (action, values) => api('paper',{action,...values,...(action==='auto'||action==='bind'||action==='risk'?{}:{snapshot:desk.snapshot})});
@@ -158,7 +158,7 @@ async function paperPage(current, mode, id){
         <div><dt>调仓周期</dt><dd>每 ${t.interval} 个交易日</dd></div>
         <div><dt>第一个信号日</dt><dd>${firstSignalHtml}</dd></div>
         <div><dt>首个调仓日</dt><dd>${firstExecHtml}</dd></div>
-        <div class="paper-summary-full"><dt>策略与参数</dt><dd>${strategiesHtml}</dd></div>
+        <div class="paper-summary-full"><dt>策略与参数</dt><dd>${t.allocation?esc(allocationLabel(t.allocation))+' · 基础权重':''}${strategiesHtml}</dd></div>
         ${t.signal_risk ? `<div class="paper-summary-full"><dt>信号风控</dt><dd>${esc(riskSummaryText(t.signal_risk))}</dd></div>` : ''}
       </dl>`;
     };
@@ -555,8 +555,9 @@ async function paperPage(current, mode, id){
     if(!sig) return '<p class="empty">无</p>';
     return `<div class="panel">
       <p>${esc(sig.track_name || '')} · 计划执行日 ${esc(sig.execution_date || '待日历更新')}${sig.execution_date_estimated?'（估算）':''}${
-        sig.strategies?.length ? ' · ' + sig.strategies.map(m=>`${esc(m.name)} ${m.count} 只`).join(' ＋ ') : ''}${
+        sig.strategies?.length ? ' · ' + sig.strategies.map(m=>`${esc(m.name)} ${m.count} 只${sig.allocation?' · '+weight(m.weight):''}`).join(' ＋ ') : ''}${
         row.cancelled ? ' · <span class="error">该信号在切换信号记录后已取消，未执行</span>' : ''}</p>
+      ${sig.allocation?allocationNote(sig):''}
       ${table(['排名','证券','目标权重','参考价','打分','状态'], (sig.targets||[]).map(t=>[
         t.rank ?? '—', esc(t.instrument), weight(t.target_weight), money(t.reference_price),
         t.score == null ? '—' : Number(t.score).toFixed(2), esc(t.status)]), '本次信号没有入选股票')}

@@ -6,7 +6,7 @@ function signalName(s,i){
 
 // Run each signal at full account scale, using the same stock pool, risk controls, and costs.
 function independentCases(c){
-  const {portfolio,strategies,signal_risk,account_risk}=c.config;
+  const {portfolio:{allocation,...portfolio},strategies,signal_risk,account_risk}=c.config;
   const risk={...(signal_risk?{signal_risk}:{}),...(account_risk?{account_risk}:{})};
   return [{key:'combined',config:c.config},...strategies.map((s,i)=>({
     key:'solo_'+(i+1),config:{portfolio,strategies:[{...s,weight:1}],...risk}
@@ -37,7 +37,7 @@ function independentForm(c,number){
 function independentResults(c,expected){
   const same=(a,b)=>Object.keys(a).length===Object.keys(b).length&&Object.keys(a).every(k=>a[k]===b[k]);
   const sameRisk=(a,b)=>canonicalRiskJson(a?.config??null)===canonicalRiskJson(b?.config??null);
-  const match=(a,b)=>same(a.portfolio,b.portfolio)&&sameRisk(a.signal_risk,b.signal_risk)&&sameRisk(a.account_risk,b.account_risk)&&
+  const match=(a,b)=>canonicalRiskJson(a.portfolio)===canonicalRiskJson(b.portfolio)&&sameRisk(a.signal_risk,b.signal_risk)&&sameRisk(a.account_risk,b.account_risk)&&
     a.strategies.length===b.strategies.length&&
     a.strategies.every((s,i)=>{
       const t=b.strategies[i];
@@ -77,6 +77,57 @@ function comparisonPanel(c){
     ${groups.map(groupPanel).join('')}</div>`;
 }
 
+const allocationMethods={fixed:'固定权重',inverse_volatility:'波动率倒数',minimum_variance:'最小方差'};
+
+function allocationLabel(a){
+  return a?`${allocationMethods[a.method]} · 回看 ${a.window} 日 · 动态占比 ${a.strength}%`:'固定权重';
+}
+
+function allocationNote(signal){
+  const event=signal.allocation_detail;
+  return `<p>${esc(allocationLabel(signal.allocation))} · 有效样本 ${num(event.observations)} 日
+    ${event.fallback?' · '+esc(event.fallback)+'，沿用基础权重':''}</p>`;
+}
+
+function allocationForm(c){
+  const {allocation,...portfolio}=c.config.portfolio;
+  const cases=Object.keys(allocationMethods).map(key=>{
+    const p={...portfolio};
+    if(key!=='fixed')p.allocation={method:key,window:allocation?.window??60,strength:allocation?.strength??80};
+    return {key,config:{...c.config,portfolio:p}};
+  });
+  const o=c.run.options, dates=c.period?c.metrics:o;
+  buildForm({retryName:'资金分配对比 · '+c.key,cases,options:{...o,periods:null,start:dates.start,end:dates.end}});
+}
+
+function allocationMatrix(values,specs){
+  const labels=specs.map((s,i)=>esc(signalName(s,i)));
+  return `<div class="scroll"><table class="corrTable"><thead><tr><th>策略</th>
+    ${labels.map(label=>`<th>${label}</th>`).join('')}</tr></thead><tbody>
+    ${values.map((row,i)=>`<tr><th>${labels[i]}</th>${row.map((v,j)=>
+      `<td style="${i===j?'':corrColor(v)}">${v==null?'—':v.toFixed(2)}</td>`).join('')}</tr>`).join('')}
+    </tbody></table></div>`;
+}
+
+function allocationDetail(e,specs){
+  const percent=x=>x==null?'—':(x*100).toFixed(2)+'%';
+  const rows=specs.map((s,i)=>[esc(signalName(s,i)),percent(s.weight),percent(e.weights[i]),percent(e.volatility?.[i])]);
+  return `<p>信号日 ${esc(e.signal_date)} · 目标仓位 ${percent(e.exposure)} · 共同有效 ${num(e.observations)} 日
+      ${e.start?'（'+esc(e.start)+' 至 '+esc(e.end)+'）':''}</p>
+    ${e.fallback?`<div class="corrWarning">${esc(e.fallback)}，沿用基础权重。</div>`:''}
+    ${table(['策略','基础权重','本期权重','估算年化波动率'],rows)}
+    ${e.correlation?`<h3 class="title">历史选股收益相关性</h3>${allocationMatrix(e.correlation,specs)}`:''}`;
+}
+
+function allocationPanel(events,specs){
+  const fallback=events.filter(e=>e.fallback).length;
+  return `<div class="row"><label>调仓日<select name="allocationDay">
+    ${events.map((e,i)=>option(String(i),e.trade_date+(e.fallback?' · 沿用基础权重':''),String(events.length-1))).reverse().join('')}
+    </select></label><small>共 ${events.length} 次调仓 · 回退 ${fallback} 次</small></div>
+    <div class="allocationDetail" aria-live="polite">${allocationDetail(events.at(-1),specs)}</div>
+    <p>按历史各期入选股票的复权开盘到开盘等权日收益估算，未计费用、滑点和成交限制。本期权重用于合并选股，实际仓位还受风控和成交影响。</p>`;
+}
+
 function showAttribution(c,data,box){
   const specs=c.config.strategies;
   const ratio=(a,b)=>b?money(a/b*100)+'%':'—';
@@ -87,7 +138,7 @@ function showAttribution(c,data,box){
     const params=Object.entries(spec.params).map(([k,v])=>(opts.models[spec.name]?.parameters[k]?.title||k)+' '+v);
     const stocks=s.stocks;
     return `<details class="signalPnl"><summary>
-      <span>${esc(name(s.index))}<small>配置权重 ${num(spec.weight*100)}%</small></span>
+      <span>${esc(name(s.index))}<small>基础权重 ${num(spec.weight*100)}%</small></span>
       <span>${pnlAmount(s.total)}<small>贡献 ${pct(s.contribution)}</small></span></summary>
       <p>选 ${num(spec.count)} 只 · ${esc(params.join(' · '))}</p>
       ${pnlMetrics([['分摊手续费',money(s.fees)],['分红及折现',money(s.income)]])}
@@ -99,6 +150,11 @@ function showAttribution(c,data,box){
   box.innerHTML=`<div class="row"><h2>策略贡献</h2><small>全区间 · 人民币元</small></div>
     <div class="pnlSummary"><small>组合净盈亏</small><div class="stockTotal">${pnlAmount(data.total)}</div>
     ${pnlMetrics([['累计净收益',pct(c.metrics.net_return)],['持仓重合度',overlap]])}</div>
+    <div class="list"><div class="row"><h3>策略资金分配</h3>
+      <a class="btn" href="#split/${c.id}/allocation">对比三种分配方式 →</a></div>
+      <p>${esc(allocationLabel(c.config.portfolio.allocation))}</p>
+      ${data.allocations.length?allocationPanel(data.allocations,specs):''}
+    </div>
     <p>点击策略查看选股与盈亏。收益贡献等于该策略的净盈亏除以组合初始资金。</p>
     ${data.strategies.map(stockPanel).join('')}
     <div class="list"><h3>累计盈亏走势</h3>
@@ -106,6 +162,9 @@ function showAttribution(c,data,box){
       <div id="attr-legend"></div><svg id="attr-graph" role="img" aria-label="累计盈亏曲线"></svg>
       <input id="attr-timeline" type="range" min="-1" step="1" aria-label="查看策略累计盈亏日期">
       <div class="row"><b id="attr-stamp"></b><small>拖动查看 · 虚线为组合</small></div></div></div>
+    <div class="list"><h3>策略每日净盈亏相关性</h3>
+      <p>按实际成交分摊后的每日净盈亏计算 Pearson 相关系数，含费用和分红。共 ${num(data.dates.length)} 个交易日，盈亏无变化时显示「—」。</p>
+      ${allocationMatrix(data.pnl_correlation,specs)}</div>
     <div class="list"><h3>重合度</h3>
       ${pnlMetrics([['实际持仓重合',overlap],['调仓选股重合',ratio(data.shared_picks,data.selections)]])}
       <p>每天持有一只股票计一次。共 ${num(data.held_days)} 次，其中 ${num(data.shared_days)} 次由多个策略共同持有。</p>
@@ -114,6 +173,10 @@ function showAttribution(c,data,box){
       <p>每次买入按各策略对该股的目标权重分摊实际成交和手续费。目标权重与策略权重成正比，与该策略选股数成反比。加仓时把新买的份额与原持仓合并。</p>
       <p>卖出、卖出费用、分红送转及零碎股折现按原持仓比例分摊。没有成交时，即使选股变化也不转移持仓。每天按收盘持仓市值和累计净现金流计算盈亏，分摊到分。分红送转沿用归档推算值。</p></details>
     ${comparisonPanel(c)}`;
+  const picker=box.querySelector('[name=allocationDay]');
+  if(picker)picker.onchange=()=>{
+    box.querySelector('.allocationDetail').innerHTML=allocationDetail(data.allocations[+picker.value],specs);
+  };
   box.querySelectorAll('.signalPnl').forEach((panel,i)=>{
     const input=panel.querySelector('input'),more=panel.querySelector('button');
     let limit=20;

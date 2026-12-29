@@ -6,6 +6,7 @@
 | --- | ---: | --- |
 | [单策略](../../configs/strategies/momentum.json) | 1 | 一份动量报告 |
 | [组合策略](../../configs/strategies/combined.json) | 1 | 一份动量与双均线的组合报告 |
+| [资金分配对比](../../configs/strategies/allocation.json) | 3 | 固定权重、波动率倒数、最小方差 |
 | [方案对比](../../configs/strategies/compare.json) | 3 | 三份独立报告和一份对比报告 |
 | [股票池对比](../../configs/strategies/compare_universes.json) | 2 | 同一套 20 日动量参数分别用于沪深 300 和中证 500 |
 
@@ -20,9 +21,13 @@
 | `portfolio.universe` | 本方案内所有策略共用的历史股票池。可选 `csi300`、`csi500`、`csi800`、`csi1000`、`csiall` |
 | `portfolio.exposure` | 该方案的目标股票仓位，取值大于 0 且不超过 1，0.95 表示 95% |
 | `portfolio.interval` | 首个交易日调仓，此后每隔指定数量的交易日调仓。方案内共用，方案间可不同 |
+| `portfolio.allocation` | 可选，省略时固定权重。启用时需要 2 至 8 个策略，以下三个字段均必填 |
+| `portfolio.allocation.method` | `inverse_volatility` 按波动率倒数分配，`minimum_variance` 估计多头最小方差权重 |
+| `portfolio.allocation.window` | 回看交易日数，整数 10 至 252 |
+| `portfolio.allocation.strength` | 动态比例的整数百分数，1 至 95。填 80 时，最终权重为 80% 模型权重加 20% 基础权重 |
 | `strategies` | 非空数组。同一模块可使用多组参数，按方案键和数组下标追踪各项贡献 |
 | `name` | 策略模块名。程序只从已发现的模块中选择，方案键中的数字没有参数含义 |
-| `weight` | 占目标股票仓位的比例。单策略填 1，多策略各项为正且总和为 1 |
+| `weight` | 占目标股票仓位的基础比例。单策略填 1，多策略各项为正且总和为 1 |
 | `count` | 该策略选股数，正整数。每次调仓检查有效候选数是否足够。股票重合时合并，最终持股数受成交影响 |
 | `params` | 动量与反转使用 `lookback`，低波动和多因子均衡的 `lookback` 至少为 2。量价动量另需 `short_window`，不超过 `lookback`。双均线使用 `fast` 和 `slow`。单位均为交易日 |
 

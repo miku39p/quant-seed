@@ -319,7 +319,7 @@ function renderPureSignalResult(res, name){
       <div class="row">
         <div>
           <h2>${esc(name || res.universe_label)}</h2>
-          <p>快照 ${esc(res.snapshot)} · ${res.strategies.map(s => res.multi_strategy ? `${esc(s.name)} ${Math.round(s.weight * 100)}%` : esc(s.name)).join(' + ')}</p>
+          <p>快照 ${esc(res.snapshot)} · ${res.strategies.map(s => res.multi_strategy ? `${esc(s.name)} ${num(s.weight * 100)}%` : esc(s.name)).join(' + ')}</p>
         </div>
         <span class="pill">执行日 ${esc(res.execution_date)}${res.execution_date_estimated ? "（估算）" : ""}</span>
       </div>
@@ -330,6 +330,7 @@ function renderPureSignalResult(res, name){
         <div><small>样本覆盖率</small><strong>${covPct}</strong><small>有效 ${cov.valid_score_count}/${cov.universe_count} · 缺价 ${cov.missing_price_count} 只</small></div>
       </div>
     </section>
+    ${res.allocation?allocationNote(res):''}
     ${res.signal_risk ? (() => {
       const d = res.signal_risk_detail || {};
       const notes = [];

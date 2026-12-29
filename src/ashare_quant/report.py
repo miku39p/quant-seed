@@ -49,6 +49,10 @@ def signal_summary(case):
 
         title = display_signal(s.name, s.model.parameters)["title"]
         parts.append(f"{title} {s.weight:.2%}（{s.model.description(s.args)}选 {s.args.count} 只）")
+    if getattr(case, "allocation", None):
+        a = case.allocation
+        method = "波动率倒数" if a["method"] == "inverse_volatility" else "最小方差"
+        return f"{method}（{a['window']} 日，动态占比 {a['strength']}%），基础权重 " + "，".join(parts)
     return "，".join(parts)
 
 
@@ -180,7 +184,12 @@ def save_report(out, key, case, cash, costs, daily, positions, strategy, contrib
     summary = json.dumps(metrics, indent=2, allow_nan=False)
     monthly.to_csv(out / "monthly.csv", index_label="month")
     yearly.to_csv(out / "yearly.csv", index_label="year")
-    pd.DataFrame(contributions).to_csv(out / "contributions.csv", index=False)
+    if getattr(case, "allocation", None):
+        (out / "allocations.json").write_text(
+            json.dumps(strategy.allocations, ensure_ascii=False, allow_nan=False), encoding="utf-8")
+    pd.DataFrame(contributions, columns=["signal_date", "trade_date", "instrument", "strategy_index",
+                                         "strategy", "rank", "score", "contribution"]).to_csv(
+        out / "contributions.csv", index=False)
     for name, frame in dict(coverage=coverage, targets=targets, orders=orders, fills=fills,
                             positions=holdings, actions=actions, equity=daily.reset_index()).items():
         frame.to_csv(out / f"{name}.csv", index=False)

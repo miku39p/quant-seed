@@ -439,6 +439,7 @@ def track_choices():
             choices.append(dict(id=row["id"], name=name, status=status, start=row["start"],
                                 universe=spec["portfolio"]["universe"], exposure=spec["portfolio"]["exposure"],
                                 interval=spec["portfolio"]["interval"], strategies=spec["strategies"],
+                                allocation=spec["portfolio"].get("allocation"),
                                 definitions=spec.get("definitions"),
                                 signal_risk=spec.get("signal_risk"), account_risk=spec.get("account_risk")))
         return choices

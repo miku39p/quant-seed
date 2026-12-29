@@ -603,11 +603,11 @@ function comparisonResults(list,picker=''){
   const parameters=list.map(c=>{
     const {portfolio,strategies,signal_risk,account_risk}=c.config;
     const data={'股票池':opts.universes[portfolio.universe],'目标仓位':portfolio.exposure*100+'%','调仓间隔':portfolio.interval,
-      '信号风控':riskSummaryText(signal_risk),'账户风控':riskSummaryText(account_risk)};
+      '资金分配':allocationLabel(portfolio.allocation),'信号风控':riskSummaryText(signal_risk),'账户风控':riskSummaryText(account_risk)};
     strategies.forEach((item,i)=>{
       const label=`策略 ${i+1} · `;
       data[label+'类型']=opts.models[item.name]?.title||item.name;
-      data[label+'权重']=num(item.weight*100)+'%';
+      data[label+'基础权重']=num(item.weight*100)+'%';
       data[label+'持股数']=item.count;
       for(const [k,v] of Object.entries(item.params))data[label+(opts.models[item.name]?.parameters[k]?.title||k)]=v;
     });
@@ -688,7 +688,7 @@ function signal(s){
     ${modelOptions(s.name)}</select>
     ${button('deleteSignal','移除')}</div>
     <p class="strategyHint">${strategyMeta(s.name)}</p><div class="fields">
-    ${input('weight','权重（0 至 1）',s.weight,ratio)}${input('count','持股数',s.count)}
+    ${input('weight','基础权重（0 至 1）',s.weight,ratio)}${input('count','持股数',s.count)}
     <div class="params">${params(s.name,s.params)}</div></div></div>`;
 }
 function updateSignal(select,values){
@@ -735,8 +735,16 @@ function portfolio(k,c){
     ${input('exposure','仓位（0 至 1）',p.exposure,ratio)}
     <label>信号风控<select name="signal_risk">${riskSelectHtml('signal',c.signal_risk,opts.risk_presets)}</select></label>
     <label>账户风控<select name="account_risk">${riskSelectHtml('account',c.account_risk,opts.risk_presets)}</select></label></div>
+    <div class="allocation" hidden>
+      <div class="fields">
+        <label>资金分配<select name="allocation">${choices(allocationMethods,p.allocation?.method||'fixed')}</select></label>
+        ${input('allocationWindow','回看交易日（10–252）',p.allocation?.window??60,'type="number" min="10" max="252"')}
+        ${input('strength','动态占比（1–95%）',p.allocation?.strength??80,'type="number" min="1" max="95"')}
+      </div>
+      <p class="allocationHint"></p>
+    </div>
     <div class="signals">${c.strategies.map(signal).join('')}</div>
-    <div class="row">${button('addSignal','＋ 添加策略')}<small class="sum"></small></div></section>`;
+    <div class="row"><div class="tools">${button('addSignal','＋ 添加策略')}${button('equalWeights','平分权重')}</div><small class="sum"></small></div></section>`;
 }
 function totals(){
   const configs=[...document.querySelectorAll('.case')].map(el=>({
@@ -751,6 +759,20 @@ function totals(){
     const addSignal=el.querySelector('[data-edit=addSignal]');
     addSignal.disabled=configs[i].strategies.length>=opts.max_strategies;
     addSignal.textContent=addSignal.disabled?`已达 ${opts.max_strategies} 个策略上限`:'＋ 添加策略';
+    const multi=configs[i].strategies.length>1;
+    el.querySelector('[data-edit=equalWeights]').hidden=!multi;
+    const controls=el.querySelector('.allocation');
+    controls.hidden=!multi;
+    const method=controls.querySelector('select').value;
+    const dynamic=multi&&method!=='fixed';
+    for(const field of controls.querySelectorAll('input')){
+      field.disabled=!dynamic;
+      field.closest('label').hidden=!dynamic;
+    }
+    const hint=controls.querySelector('.allocationHint');
+    hint.hidden=!dynamic;
+    hint.textContent=(method==='minimum_variance'?'用历史波动和相关性估算组合方差，选择方差最小的多头权重。':'按历史波动率的倒数分配，波动越低的策略占比越高。')+
+      '动态占比以外的部分按下方基础权重分配。共同有效样本不足 80% 或波动接近零时，全部使用基础权重。';
     const sum=[...el.querySelectorAll('[name=weight]')].reduce((s,i)=>s+Number(i.value),0);
     const label=el.querySelector('.sum');
     label.textContent='权重合计 '+(sum*100).toFixed(2)+'%';
@@ -932,6 +954,11 @@ function edit(b){
     case 'deleteCase':
       if(group.length===1)throw Error('至少保留一个方案');
       el.remove();break;
+    case 'equalWeights':{
+      const fields=el.querySelectorAll('[name=weight]');
+      for(const field of fields)field.value=1/fields.length;
+      break;
+    }
     case 'addSignal':{
       el.querySelector('.signals').insertAdjacentHTML('beforeend',signal({name:defaultModel(),weight:0,count:10}));
       break;
@@ -986,6 +1013,9 @@ async function postForm(event){
         const params=readParams(s);
         return {name:val('model'),weight:+val('weight'),count:+val('count'),params};
       });
+      if(strategies.length>1&&value('allocation')!=='fixed'){
+        portfolio.allocation={method:value('allocation'),window:+value('allocationWindow'),strength:+value('strength')};
+      }
       const caseObj={portfolio,strategies};
       const sigVal=value('signal_risk');
       if(sigVal==='__snapshot__' && el.dataset.signalRisk) caseObj.signal_risk=JSON.parse(el.dataset.signalRisk);
@@ -1411,6 +1441,7 @@ async function navigate(){
   if(route==='split'){
     const c=find(id+'/'+key);
     if(!c||c.config.strategies.length<2)throw Error('找不到组合方案，请重新选择');
+    if(group==='allocation')return allocationForm(c);
     return independentForm(c,Number(group||1));
   }
   if(route==='study'||route==='new'){

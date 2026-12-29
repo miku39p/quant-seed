@@ -49,6 +49,11 @@ def schema(*, include_modules=True):
     if variants:
         entry["oneOf"] = variants
     portfolio = _object(universe={"enum": list(UNIVERSES)}, exposure=fraction, interval=positive)
+    portfolio["properties"]["allocation"] = _object(
+        method={"enum": ["inverse_volatility", "minimum_variance"]},
+        window={"type": "integer", "minimum": 10, "maximum": 252},
+        strength={"type": "integer", "minimum": 1, "maximum": 95},
+    )
     items = {
         "type": "array", "minItems": 1, "items": entry,
         "if": {"maxItems": 1},
@@ -60,6 +65,8 @@ def schema(*, include_modules=True):
         "type": "object",
         "additionalProperties": False,
         "required": ["portfolio", "strategies"],
+        "if": {"properties": {"portfolio": {"required": ["allocation"]}}},
+        "then": {"properties": {"strategies": {"minItems": 2, "maxItems": 8}}},
         "properties": {
             "portfolio": portfolio,
             "strategies": items,
@@ -167,6 +174,7 @@ class Case:
     signals: tuple[Signal, ...]
     signal_risk: dict | None = None
     account_risk: dict | None = None
+    allocation: dict | None = None
 
 
 def parse_config(raw):
@@ -177,6 +185,8 @@ def parse_config(raw):
     validator = Draft202012Validator(schema(include_modules=False))
     error = next(validator.iter_errors(doc), None)
     if error:
+        if error.validator in ("minItems", "maxItems") and "then" in error.absolute_schema_path:
+            raise ValueError(f"{_path(error.absolute_path)} 动态分配需要 2 到 8 个策略")
         raise ValueError(f"{_path(error.absolute_path)}  {error.message}")
     cases = {}
     for key, case in doc["cases"].items():

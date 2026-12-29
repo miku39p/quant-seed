@@ -9,7 +9,7 @@
 
 ## 当前状态
 
-v1.4.0。使用 Python 3.11 或 3.12，Qlib 以 `refs/qlib` 子模块的固定提交接入（开发环境 editable 安装，发布环境安装编译好的 wheel）。
+v1.8.0。使用 Python 3.11 或 3.12，Qlib 以 `refs/qlib` 子模块的固定提交接入（开发环境 editable 安装，发布环境安装编译好的 wheel）。
 
 ## 快速开始
 
@@ -39,6 +39,7 @@ uv run --locked quant-seed serve
 - **[稳健性分析](docs/web.md#稳健性分析)** 从已完成方案的「•••」菜单发起。可单独比较多个时间区间，也可组合参数敏感性与压力测试，查看收益分布、个股盈利集中度和调整后夏普比率，锁定选参依据后查看样本外表现。实验记录独立于回测明细保存。
 - **因子管理**：单因子检验、多因子相关性、因子实验、[AI 选因子](docs/web.md#ai-选因子)、[候选管理](docs/web.md#候选管理)、[自动筛选](docs/web.md#自动筛选)、[每日研究](docs/web.md#每日研究)、[市场状态](docs/web.md#市场状态与分阶段分析)和策略库说明；在「AI 选因子」中可配置接口和密钥、获取模型列表或手填模型名。AI 生成的新公式先进入候选管理，经自动筛选追溯和人工确认后才入库用于回测、每日选股和模拟盘，并可按上涨/下跌/震荡/恐慌等市场状态分阶段对比因子与回测表现。可在网页上拼接自定义因子，检验完成后自动归档，可筛选、收藏、复用参数并跨区间对比。自定义因子也可以收藏。
 - **风控管理**：保存账户风控和信号风控预设，供回测和模拟盘选用。
+- **[组合资金分配](docs/web.md#组合资金分配)** 在一个方案内添加多个策略后可选固定权重、波动率倒数或最小方差。在「策略贡献」按调仓日查看权重、样本与相关性，或生成三种方式的对比回测。每日选股和模拟盘沿用分配设置。
 - **分析**：个股盈亏、组合策略贡献。
 - **每日选股**：基于已完成的回测生成信号记录，可手动或按间隔自动生成。
 - **模拟盘**：绑定信号记录的独立空仓账户，逐日推进，对照基准，并可按同区间重跑回测。
@@ -92,6 +93,7 @@ uv run --locked quant-seed backtest --config configs/strategies/compare.json --s
 | [reversal.json](configs/strategies/reversal.json) | 10 日反转 |
 | [double_ma.json](configs/strategies/double_ma.json) | 5 日和 20 日双均线强度 |
 | [combined.json](configs/strategies/combined.json) | 一个账户内合并 60% 动量和 40% 双均线强度 |
+| [allocation.json](configs/strategies/allocation.json) | 同一组动量和双均线策略，对比固定 60/40、波动率倒数和最小方差 |
 | [compare.json](configs/strategies/compare.json) | 分别回测动量、双均线强度和两者的组合 |
 | [compare_universes.json](configs/strategies/compare_universes.json) | 在沪深 300、中证 500 对比同一动量策略 |
 

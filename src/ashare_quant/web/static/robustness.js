@@ -21,7 +21,7 @@ function studyForm(r,key){
   page.innerHTML=`<a class="back" href="#history/${historyTab(r)}">← 返回回测管理</a>
     <section class="hero"><h1>稳健性分析</h1><p>${esc(runTitle(r))} · 每户初始资金 ¥${money(o.cash)}</p>
     ${items.map(({config:c,key})=>`<p>${multiple?esc(key)+' · ':''}${esc(opts.universes[c.portfolio.universe])} ·
-      ${c.strategies.map(s=>esc(opts.models[s.name]?.title||s.name)+' '+shareText(s.weight)).join(' · ')} · 目标仓位 ${num(c.portfolio.exposure*100)}% · 每 ${c.portfolio.interval} 日调仓</p>`).join('')}</section>
+      ${c.portfolio.allocation?esc(allocationLabel(c.portfolio.allocation))+' · 基础权重 ':''}${c.strategies.map(s=>esc(opts.models[s.name]?.title||s.name)+' '+shareText(s.weight)).join(' · ')} · 目标仓位 ${num(c.portfolio.exposure*100)}% · 每 ${c.portfolio.interval} 日调仓</p>`).join('')}</section>
     <form id="form" novalidate data-portfolios="${items.length}">
     <section class="runSettings"><h2>分析设置</h2>
     <div class="fields studyNames"><label>报告名称<input id="runName" maxlength="80" required value="${esc(name.slice(0,80))}"></label>
