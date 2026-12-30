@@ -499,10 +499,15 @@ def create_app(args):
                                            params.get("q", "").strip()))
 
     def combinations(request):
+        from ..quality import calendar
         from .combinations import catalog, records
         if "combo_id" in request.path_params:
             return JSONResponse(records(request.path_params["combo_id"]))
-        return JSONResponse(dict(groups=catalog(), reports=records()))
+        groups = catalog()
+        data = active()
+        ready = any(len(g["members"]) >= 2 for g in groups)
+        days = calendar(data) if ready and (data / "calendars/day.txt").is_file() else []
+        return JSONResponse(dict(groups=groups, reports=records(), days=days))
 
     def screens(request):
         from .screening import records
