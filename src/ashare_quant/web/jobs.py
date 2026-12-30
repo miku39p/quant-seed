@@ -149,14 +149,22 @@ def retry_options(key):
 
 def recent():
     with database() as db:
+        # Every unfinished job is shown. The newest seven rows always contain
+        # enough finished jobs to fill any remaining slots, even with overlap.
         return [dict(row) for row in db.execute("""
+            WITH active AS (
+                SELECT rowid AS seq FROM jobs WHERE status IN ('queued','running','cancelling')
+            ), latest AS (
+                SELECT rowid AS seq FROM jobs ORDER BY rowid DESC LIMIT 7
+            )
             SELECT id,created,label,status,stage,progress,run_id,error,started,seconds,peak_mb,last_stage,
                 EXISTS(SELECT 1 FROM combinations WHERE job=jobs.id) AS combination,
                 EXISTS(SELECT 1 FROM screens WHERE job=jobs.id) AS screening,
                 EXISTS(SELECT 1 FROM daily_runs WHERE job=jobs.id) AS daily FROM jobs
+            WHERE rowid IN (SELECT seq FROM active UNION ALL SELECT seq FROM latest)
             ORDER BY status IN ('running','cancelling') DESC, status='queued' DESC,
             CASE WHEN status='queued' THEN rowid ELSE -rowid END
-            LIMIT (SELECT max(7,count(*)) FROM jobs WHERE status IN ('queued','running','cancelling'))""")]
+            LIMIT (SELECT max(7,count(*)) FROM active)""")]
 
 
 def cancel(key):

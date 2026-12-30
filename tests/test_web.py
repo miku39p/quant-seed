@@ -421,6 +421,16 @@ class WebTests(unittest.TestCase):
         self.assertEqual([j["id"] for j in jobs.recent()], keys[::-1][:7])
         self.assertEqual(jobs.retry_options(keys[0])["name"], "0")
 
+    def test_recent_queue_includes_old_active_jobs_without_duplicates(self):
+        with jobs.database() as db:
+            statuses = ["queued", "running", "cancelling", *["success"] * 10, "queued", "failed"]
+            db.executemany("INSERT INTO jobs(id,status) VALUES(?,?)",
+                           [(str(i), status) for i, status in enumerate(statuses)])
+            db.execute("INSERT INTO screens(job) VALUES('1')")
+        rows = jobs.recent()
+        self.assertEqual([row["id"] for row in rows], ["2", "1", "0", "13", "14", "12", "11"])
+        self.assertEqual([row["id"] for row in rows if row["screening"]], ["1"])
+
     def test_strategy_metadata_refresh_and_fallback(self):
         from ashare_quant import strategies
 
