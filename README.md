@@ -125,6 +125,8 @@ uv run --locked quant-seed backtest --config configs/strategies/compare.json --s
 4. 同名的展示 JSON（如 [momentum.json](src/ashare_quant/strategies/momentum.json)）控制网页参数表单和说明，计算仍由 Python 的 `score()` 完成。新增或修改策略文件无需重启服务，修改共用基类后需要重启。只在策略目录放置可信代码，加载时会导入 Python 模块。
 5. 修改 Schema 后运行 `uv run python -m ashare_quant.config > docs/config/config.schema.json` 同步编辑器配置。
 
+因子研究默认逐日调用 `score()`。只有当每行分数仅依赖该行字段和策略参数时，才可在 `@staticmethod` 下方加 `@rowwise`，允许研究引擎一次传入多个交易日。复制 `momentum.py` 编写截面排名、标准化或依赖股票代码的策略时，请移除该标记，参见 `multi_factor.py`。
+
 所有策略共用调仓、成交、账户和报告流程。改变权重或下单规则时，需相应扩展[交易逻辑](src/ashare_quant/portfolio.py)。
 
 ## 开发与发布
@@ -139,6 +141,14 @@ node --test tests/*.mjs
 ```
 
 [持续集成](.github/workflows/ci.yml)在推送分支和提交拉取请求时，仅使用 Python 3.12 运行 Ruff 和 Python 单元测试。Ruff 检查导入、语法、未定义名称、未使用变量和部分常见逻辑错误，跳过 Qlib 子模块及运行目录。单独验证一个模块可运行 `uv run --locked python -m unittest tests.test_market -v`。
+
+复测性能时，用同一份行情快照和依赖环境运行[基准脚本](scripts/benchmark.py)。脚本在临时目录中测量沪深 300 单因子检验、三因子相关性、每日调仓的动量回测和 5 万条合成任务的队列查询。输出为耗时中位数和结果摘要，计时不含生成测试任务和计算摘要的时间。
+
+```bash
+PYTHONHASHSEED=0 uv run --locked python scripts/benchmark.py --data data/qlib/2026-12-14 --start 2025-01-01 --end 2025-12-31
+```
+
+跨进程对比时固定 `PYTHONHASHSEED`。Qlib 用集合遍历持仓，求和顺序变化可能使账户浮点数末位不同，导致摘要变化。
 
 发布前先提交主仓库和子模块的改动，确保两个工作区干净，再执行 `uv run --locked python scripts/build_release.py`。发布包的构建和验证可在本地手动执行。普通 `uv build` 不会锁定定制的 Qlib。构建产物为 `dist/quant-seed-版本-提交号/`，详见[发布安装与验证](docs/references/qlib.md#发布安装与验证)。
 
