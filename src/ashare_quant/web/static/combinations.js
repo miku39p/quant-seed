@@ -52,28 +52,42 @@ function home(groups,reports){
       <p>${fmt(r.created*1000)} · 快照 ${esc(r.snapshot)} · ${esc(r.stage)}</p></div>${pill(r.status)}</div>`).join('')||'<p>暂无组合研究。</p>'}</section>`;
 }
 
-function bindForm(current,groups){
+function defaultPeriods(days,members){
+  if(!members.length||!days.length)return null;
+  // The first trade uses the previous session's signal, after all required history.
+  const first=1+Math.max(...members.map(m=>m.warmup));
+  const cutoff=members.map(m=>m.end).sort().at(-1);
+  const earliest=days.findIndex((d,i)=>i>=first+3&&d>cutoff);
+  if(earliest<0||earliest>days.length-2)return null;
+  const target=offset(days.at(-1),-90);
+  const split=Math.max(earliest,Math.min(days.length-2,days.findIndex(d=>d>=target)));
+  const yearAgo=offset(days[split],-365);
+  const start=Math.max(first,Math.min(split-3,days.findIndex(d=>d>=yearAgo)));
+  return {trainStart:days[start],trainEnd:days[split-1],testStart:days[split],testEnd:days.at(-1)};
+}
+
+function bindForm(current,groups,days){
   const form=$('comboForm');
   if(!form)return;
   const f=form.elements, ready=groups.filter(g=>g.members.length>=2);
   const group=()=>ready[Number(f.group.value)];
   const selected=()=>group().members.filter((m,i)=>$('member'+i).checked);
   const cutoff=()=>selected().map(m=>m.end).sort().at(-1);
+  let suggested,edited=false;
   function draw(){
     const g=group();
     $('pool').innerHTML=templateInfo(g.template)+`<div class="row list"><b id="selectedCount"></b><small>按候选编号从新到旧预选，最多 12 个</small></div>
       <div class="comboMembers">${g.members.map((m,i)=>`<label class="corrChoice">
         <input type="checkbox" id="member${i}" ${i<12?'checked':''}>
         <span><b>${esc(m.title)}</b> · ${m.count} 只<br><small>${m.holdout?'样本外通过':'样本内通过'} · 截至 ${esc(m.end)}</small></span></label>`).join('')}</div>`;
+    edited=false;
     dates();
   }
   function dates(){
-    const end=cutoff();
-    if(end){
-      const test=[offset(opts.last,-90),offset(end,1)].sort().at(-1);
-      f.testStart.value=test<=opts.last?test:'';
-      f.trainEnd.value=offset(test,-1);
-      f.trainStart.value=[opts.first,offset(test,-365)].sort().at(-1);
+    suggested=defaultPeriods(days,selected());
+    f.trainStart.min=days[1]||opts.first;
+    if(!edited){
+      for(const key of ['trainStart','trainEnd','testStart','testEnd'])f[key].value=suggested?.[key]||'';
     }
     refresh();
   }
@@ -86,13 +100,17 @@ function bindForm(current,groups){
     const error=n<2||n>12?'请选择 2 至 12 个候选':k>n?'每组策略数不能超过候选数':
       cap*k<100||dynamic&&strength<1?'请提高单策略权重上限':
       end>=opts.last?'原筛选截至 '+end+'，暂无后续行情，可取消选择该候选或等待更新':
+      !suggested?'行情不足，请为信号预热、样本内 3 个交易日和样本外 2 个交易日预留数据，或调整候选。':
       f.testStart.value&&f.testStart.value<=[end,f.trainEnd.value].sort().at(-1)?'样本外开始日须晚于 '+[end,f.trainEnd.value].sort().at(-1):'';
     $('comboIssue').textContent=error;
     form.querySelector('button').disabled=!!error;
   }
   f.group.onchange=draw;
-  form.oninput=event=>{if(event.target!==f.group)refresh();};
-  $('pool').onchange=()=>{if(!f.testStart.value)dates();else refresh();};
+  form.oninput=event=>{
+    if(event.target.type==='date')edited=true;
+    if(event.target!==f.group)refresh();
+  };
+  $('pool').onchange=dates;
   draw();
   form.onsubmit=async event=>{
     event.preventDefault();
@@ -199,10 +217,10 @@ function reportView(report){
 
 export async function combinationPage(current,id){
   if(!id){
-    const {groups,reports}=await api(endpoint);
+    const {groups,reports,days}=await api(endpoint);
     if(current!==version)return;
     page.innerHTML=home(groups,reports);
-    bindForm(current,groups);
+    bindForm(current,groups,days);
     return;
   }
   let timer,removeChart;

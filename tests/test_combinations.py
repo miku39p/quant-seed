@@ -11,7 +11,7 @@ import numpy as np
 from ashare_quant import paper
 from ashare_quant.cli import parse_args
 from ashare_quant.research import lab
-from ashare_quant.web import candidates, combinations as combo, jobs
+from ashare_quant.web import candidates, combinations as combo, jobs, screening
 from ashare_quant.web.app import create_app
 from test_candidates import MEAN_IDEA, MEAN_SPEC, MOMENTUM_SPEC
 from test_factor_lab import call
@@ -19,6 +19,28 @@ from test_screening import fixture
 
 
 class SearchTests(unittest.TestCase):
+    def test_template_groups_match_numbers_but_keep_execution_conditions_distinct(self):
+        source = screening.resolve_source(screening.STANDARD_SOURCE)
+        standard = dict(source["template"], case=source["spec"], count=5)
+        archived = dict(standard, cash=60000.0, count=2,
+                        case=dict(portfolio=dict(source["spec"]["portfolio"], exposure=1.0)))
+        risk = dict(config=dict(benchmark_ma=dict(enabled=True, window=20)))
+        templates = [standard, archived, dict(archived, cash=60000.01),
+                     dict(archived, case=dict(archived["case"], signal_risk=risk)),
+                     dict(archived, trading=dict(archived["trading"], min_cost=6))]
+        pool = []
+        for i, template in enumerate(templates, 1):
+            run = dict(job=str(i), job_status="success", status="passed", expression=str(i),
+                       windows=[dict(actual_end="2025-01-02")], template=template, holdout=False)
+            pool.append(dict(id=i, title=str(i), factor_key=f"custom_{i}", expression=str(i),
+                             warmup=2, runs=[run]))
+        pool[0]["runs"].append(dict(pool[0]["runs"][0], job="older", template=archived))
+        with patch.object(candidates, "listing", return_value=pool):
+            groups = combo.catalog()
+        self.assertEqual([[m["id"] for m in g["members"]] for g in groups], [[1, 2], [3], [4], [5]])
+        self.assertEqual([m["count"] for m in groups[0]["members"]], [5, 2])
+        self.assertEqual(groups[2]["members"][0]["warmup"], 19)
+
     def test_grid_and_dynamic_cap(self):
         rules = combo.settings(dict(size=3, cap=40, method="grid"), 5)
         weights = list(combo._weights(rules))
@@ -71,7 +93,10 @@ class CombinationFlow(unittest.TestCase):
             key = self.req("factor/screens", body, 202)["id"]
             self.run_job(key)
             self.factors.append(candidates.admit(cand["id"], dict(screen_job=key)))
-        group, = self.req("combinations")["groups"]
+        catalog = self.req("combinations")
+        self.assertEqual(catalog["days"], self.days)
+        group, = catalog["groups"]
+        self.assertTrue(all(m["warmup"] > 0 for m in group["members"]))
         self.body = dict(name="自动组合", members=[m["ref"] for m in group["members"]], snapshot="snapshot",
                          periods=[dict(start=d[8], end=d[24]), dict(start=d[25], end=d[37])],
                          rules=dict(correlation=1, limit=3, method="grid", cap=60))
@@ -135,6 +160,15 @@ class CombinationFlow(unittest.TestCase):
         self.assertEqual((tracked["id"], tracked["job"], tracked["candidate_id"]), (account, key, 0))
         self.assertEqual(tracked["day"], self.days[41])
         self.assertNotIn("spec", tracked)
+
+    def test_validation_through_last_close_without_future_calendar(self):
+        self.assertFalse(Path("snapshot/calendars/day_future.txt").exists())
+        self.body["periods"][1]["end"] = self.days[-1]
+        key = self.req("combinations", self.body, 202)["id"]
+        self.run_job(key)
+        validation = self.req("combinations/"+key)["result"]["validation"]
+        self.assertEqual(validation["dates"], self.days[25:])
+        self.assertEqual(len(validation["nav"]), len(self.days[25:]))
 
     def test_holdout_failure_never_reselects(self):
         d = self.days

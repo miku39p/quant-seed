@@ -175,12 +175,17 @@ class ReplayCalendarProvider(LocalCalendarProvider):
         return days
 
 
+def prepare_replay_period(args):
+    """Allow a replay through the snapshot's last session without a future calendar."""
+    return prepare_period(args, calendar_provider={"module_path": __name__, "class": "ReplayCalendarProvider"})
+
+
 def replay(data, account, case, costs, curve, orders):
     """Recalculate selections and fills independently with today's snapshot, aligned by trade date."""
     args = SimpleNamespace(data=data, start=date.fromisoformat(curve[1]["day"]),
                            end=date.fromisoformat(curve[-1]["day"]), cash=account["initial"],
                            benchmark=account["benchmark"], **costs)
-    period = prepare_period(args, calendar_provider={"module_path": __name__, "class": "ReplayCalendarProvider"})
+    period = prepare_replay_period(args)
     if period.previous.date().isoformat() != account["start"] or list(period.days.strftime("%Y-%m-%d")) != [
             row["day"] for row in curve[1:]]:
         raise ValueError("当前行情交易日与账户记录不一致，无法逐日对照")

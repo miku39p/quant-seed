@@ -12,6 +12,7 @@ from ..config import parse_config
 from ..periods import resolve_periods
 from ..quality import benchmark_windows
 from ..research import lab
+from ..risk import signal_risk_history
 from . import candidates, jobs
 
 MAX_POOL = 12
@@ -25,6 +26,17 @@ def _json(obj):
     return json.dumps(obj, sort_keys=True, ensure_ascii=False, allow_nan=False)
 
 
+def _template_key(value):
+    """Match equivalent numbers from standard and archived templates without rounding."""
+    if isinstance(value, dict):
+        return frozenset((k, _template_key(v)) for k, v in value.items())
+    if isinstance(value, list):
+        return tuple(map(_template_key, value))
+    if isinstance(value, bool):
+        return (bool, value)  # Keep flags distinct from numeric 0 and 1.
+    return value
+
+
 def catalog():
     """Only expose the most recent matching pass per candidate and execution template."""
     groups = {}
@@ -36,7 +48,7 @@ def catalog():
                 continue
             template = dict(r["template"])
             count = template.pop("count")
-            key = _json(template)
+            key = _template_key(template)
             if key in seen:
                 continue
             seen.add(key)
@@ -44,6 +56,7 @@ def catalog():
             member = dict(id=c["id"], title=c["title"], key=c["factor_key"], expression=c["expression"],
                           job=r["job"], count=count, end=r["windows"][-1]["actual_end"], holdout=r["holdout"])
             member["ref"] = jobs.screen_request_hash([template, member])
+            member["warmup"] = max(c["warmup"], signal_risk_history(template["case"].get("signal_risk")))
             group["members"].append(member)
     return sorted(groups.values(), key=lambda g: -len(g["members"]))
 
@@ -147,7 +160,7 @@ def _case(plan, members, weights):
 
 
 def _period(payload, index):
-    from ..backtest import prepare_period
+    from ..paper_engine import prepare_replay_period
 
     plan = payload["combination"]
     window = plan["windows"][index]
@@ -155,7 +168,7 @@ def _period(payload, index):
     args = SimpleNamespace(data=Path(payload["data"]), cash=template["cash"], benchmark=template["benchmark"],
                            start=date.fromisoformat(window["actual_start"]),
                            end=date.fromisoformat(window["actual_end"]), **template["trading"])
-    return args, prepare_period(args)
+    return args, prepare_replay_period(args)
 
 
 def _run(context, spec):

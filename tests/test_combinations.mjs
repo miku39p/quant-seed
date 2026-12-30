@@ -8,8 +8,10 @@ const source=(await read('combinations')).replace('export async','async');
 const app=await read('app');
 const template={case:{portfolio:{universe:'csi300',interval:20,exposure:.95}},cash:60000,benchmark:'SH000300',trading:{}};
 const members=[1,2,3].map(id=>({id,title:'策略'+id,key:'custom_'+id,job:'job'+id,count:5,ref:'ref'+id,
-  end:'2025-01-01',expression:'Mean($close, 3)'}));
+  end:'2025-01-01',warmup:2,expression:'Mean($close, 3)'}));
 const group={template,members};
+const days=['2024-12-25','2024-12-26','2024-12-27','2024-12-30','2024-12-31','2025-01-02',
+  '2025-01-03','2025-01-06','2025-01-07','2025-01-08'];
 
 function context(){
   const nodes={};
@@ -20,6 +22,20 @@ function context(){
   vm.runInContext(app.slice(app.indexOf('const option='),app.indexOf('function modelOptions('))+source,ctx);
   return ctx;
 }
+
+test('short snapshots reserve warmup, prior signal, three training and two validation sessions',()=>{
+  const ctx=context();
+  const p=ctx.defaultPeriods(days,members);
+  assert.deepEqual({...p},{trainStart:days[3],trainEnd:days[5],testStart:days[6],testEnd:days[9]});
+  const longer=[members[0],{...members[1],warmup:4}];
+  assert.equal(ctx.defaultPeriods(days,longer).trainStart,days[5]);
+  assert.equal(ctx.defaultPeriods(days.slice(0,-1),longer),null);
+  assert.equal(ctx.defaultPeriods(days,[members[0],{...members[1],end:days[8]}]),null);
+  const late=ctx.defaultPeriods(days,[members[0],{...members[1],end:days[6]}]);
+  assert.equal(late.testStart,days[7]);
+  assert.equal(late.trainEnd,days[6]);
+  assert.equal(ctx.defaultPeriods(days,members.map(m=>({...m,warmup:0}))).trainStart,days[1]);
+});
 
 test('pool selection, dates, caps and percentage conversions are submitted as displayed',async()=>{
   const ctx=context(), $=ctx.$;
@@ -33,9 +49,14 @@ test('pool selection, dates, caps and percentage conversions are submitted as di
   const button={};
   const form=$('comboForm');
   Object.assign(form,{elements:f,querySelector:()=>button});
-  ctx.bindForm(1,[group]);
+  ctx.bindForm(1,[group],days);
   assert.equal(button.disabled,false);
-  assert.ok(f.trainEnd.value<f.testStart.value);
+  assert.equal(f.trainStart.value,days[3]);
+  assert.equal(f.trainStart.min,days[1]);
+  f.testEnd.value=days[8];
+  form.oninput({target:{type:'date'}});
+  $('pool').onchange();
+  assert.equal(f.testEnd.value,days[8]);
   assert.match($('comboHint').textContent,/30%/);
   f.cap.value=50;
   form.oninput({target:f.cap});
@@ -46,6 +67,8 @@ test('pool selection, dates, caps and percentage conversions are submitted as di
   ctx.enqueue=async body=>{sent=body;return {id:'a'};};
   await form.onsubmit({preventDefault(){}});
   assert.deepEqual([...sent.members],['ref1','ref3']);
+  assert.equal(sent.periods[0].start,days[3]);
+  assert.equal(sent.periods[1].end,days[8]);
   assert.equal(sent.rules.max_drawdown,.15);
   assert.equal(sent.rules.min_return,.05);
   assert.equal(ctx.location.hash,'combinations/a');
