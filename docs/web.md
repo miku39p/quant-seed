@@ -2,7 +2,7 @@
 
 ## 本机使用
 
-使用 Linux、Python 3.11 和项目的开发环境。在仓库根目录运行以下命令。
+使用 Linux 和已安装项目依赖的 Python 3.11 或 3.12 环境。在仓库根目录运行以下命令。
 
 ```bash
 uv run --locked quant-seed serve
@@ -310,7 +310,7 @@ quant-seed factor --corr momentum,multi_factor --start 2025-01-01 --end 2025-12-
 
 | 配置项 | 用途 |
 | --- | --- |
-| `AI_BASE_URL` | 兼容 Chat Completions 的 HTTPS 地址。可填以 `/v1` 结尾的基础路径或完整的 `/chat/completions` 地址。网页可设置公网 HTTPS 地址。本机测试的 HTTP 回环地址需先在服务端设置。 |
+| `AI_BASE_URL` | 兼容 Chat Completions 的 HTTPS 地址。可填以 `/v1` 结尾的基础路径或完整的 `/chat/completions` 地址。网页新增或更换地址时仅允许公网 HTTPS 的 443 端口。其他 HTTPS 端口和本机测试的 HTTP 回环地址需先在服务端配置。 |
 | `AI_API_KEY` | 服务端请求使用的 Bearer 密钥。不要提交到版本库。 |
 | `AI_MODEL` | 服务商提供的模型标识，模型需支持返回 JSON 文本。 |
 

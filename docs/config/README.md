@@ -69,7 +69,7 @@ uv run --locked quant-seed backtest --config configs/strategies/momentum.json \
 
 ## 组合如何下单
 
-每个方案建立独立的 Qlib 账户。方案内各策略按前一交易日可见的数据排名，各自等权选股。单只股票的目标权重等于 `exposure × Σ(weight / count)`，只对选中它的策略求和。先合并目标，再减去实际持仓，每只股票最多生成一笔差额订单。
+每个方案建立独立的 Qlib 账户。方案内各策略按前一交易日可见的数据排名，各自等权选股。按 `有效仓位 × Σ(weight / count)` 合并单只股票的权重，只对选中它的策略求和。有效仓位为 `exposure` 乘以择时系数，未启用择时时系数为 1。若启用单股上限，合并后再限权，超额部分按设置留作现金或重新分配。下单时结合账户风控和实际持仓，每只股票最多生成一笔差额订单。
 
 固定分配直接使用配置中的 `weight`。动态分配按每次调仓的实际权重代入上式。模型只使用窗口内所有策略收益均为有限数的共同交易日。有效天数不足窗口的 80%、任一策略波动率接近零或最小方差求解未收敛时，回退到基础权重并记录原因。
 
@@ -91,4 +91,4 @@ uv run --locked quant-seed backtest --config configs/strategies/momentum.json \
 
 ## 运行产物
 
-常规单区间回测在 `runs/<运行编号>/` 保存原始输入、实际配置和 `manifest.json`。每个独立账户的产物在 `cases/<方案键>/`。核对组合时，按交易日和代码汇总 `contributions.csv` 的 `contribution` 列，结果应与 `targets.csv` 的 `target_weight` 一致。再用 `orders.csv` 和 `fills.csv` 核对交易。
+常规单区间回测在 `runs/<运行编号>/` 保存原始输入、实际配置和 `manifest.json`。每个独立账户的产物在 `cases/<方案键>/`。按交易日和代码汇总 `contributions.csv` 的 `contribution` 列，可得到限权前的合并权重。未触发单股上限时，该值应与 `targets.csv` 的 `target_weight` 一致。触发上限时应按限权和再分配规则核对差额。实际委托与成交见 `orders.csv` 和 `fills.csv`。

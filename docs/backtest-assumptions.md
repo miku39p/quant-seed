@@ -1,10 +1,10 @@
-# 开盘成交与数据质量评审
+# 回测假设与绩效口径
 
 对应规则版本 `cn-open-v5`，实现见 [exchange.py](../src/ashare_quant/exchange.py)。适用场景为日频、只做多、每个证券每日最多一笔净委托。规则用于普通交易日的近似回测。缺少逐日证券状态的数据不能验证所有历史交易限制。
 
 ## Qlib 能力与项目分工
 
-核对版本为 [Qlib 8a165037](https://github.com/microsoft/qlib/tree/8a165037314818e6d6b93dc165841e5582063a74/qlib/backtest)。本轮保留子模块原样。
+核对版本为 [Qlib 8a165037](https://github.com/microsoft/qlib/tree/8a165037314818e6d6b93dc165841e5582063a74/qlib/backtest)。
 
 | 环节 | 复用的能力 | 项目适配与原因 |
 | --- | --- | --- |
@@ -56,7 +56,7 @@
 ## 如何检查异常
 
 - `coverage.csv` 每行对应一个信号日。检查 `members = valid_close + missing_close`，再按 `missing_codes` 查行情。有效收盘数不等于有完整因子窗口的候选数。
-- `orders.csv` 中的 `status` 为 `filled`、`reduced` 或 `unfilled`。委托在生成时已取整，正常情况下不再因数量取整缩量。主要原因 `reason` 区分足额成交、数量取整、可用资金不足、开盘上限或下限、行情缺行、无效开盘、前收和因子。`capacity` 表示容量限制减少了可成交股数，`invalid_amount` 表示无法估计额度。若现金使容量限制后的可成交数量继续减少，主因标为 `cash`。用 `previous_amount_cny`、`capacity_cny` 查前日成交额和限额。用 `cash_before`、`cash_after` 核对余额，用 `reference_cny`、`price_cny` 和 `slippage_cost` 核对滑点。`orders.csv`、`fills.csv` 和 `positions.csv` 不再导出带 `_adj` 的列，股数和价格以 `requested_shares`、`filled_shares`、`shares`、`price_cny` 为准。成交记录的 `price_cny` 以元为单位保留两位小数，未成交时为空。
+- `orders.csv` 中的 `status` 为 `filled`、`reduced` 或 `unfilled`。委托在生成时已取整，正常情况下不再因数量取整缩量。主要原因 `reason` 区分足额成交、数量取整、可用资金不足、开盘上限或下限、行情缺行、无效开盘、前收和因子。`capacity` 表示容量限制减少了可成交股数，`invalid_amount` 表示无法估计额度。若现金使容量限制后的可成交数量继续减少，主因标为 `cash`。用 `previous_amount_cny`、`capacity_cny` 查前日成交额和限额。用 `cash_before`、`cash_after` 核对余额，用 `reference_cny`、`price_cny` 和 `slippage_cost` 核对滑点。股数和价格以 `requested_shares`、`filled_shares`、`shares`、`price_cny` 为准。成交记录的 `price_cny` 以元为单位保留两位小数，未成交时为空。
 - `actions.csv` 每行是一次根据复权因子推断的公司行动，记录前后复权因子、比值、前一日原价、推断类型（`cash_dividend` 现金分红、`bonus` 送转、`bonus_and_dividend` 送转加分红、`proportional` 按比值缩放）、送转倍数、每 10 股送转股数、每股税前分红、前后股数、除权参考价、分红现金、零碎股折现现金和合计现金。合计现金在当日开盘前入账，计入逐笔余额核对。
 - `positions.csv` 中 `stale=True` 表示当日持仓缺有效收盘。按证券与日期核对。报告的累计缺价数按证券和交易日组合计数，同一证券连续缺价两日会计两次。
 
@@ -86,15 +86,15 @@
 
 ## 回测输出与绩效口径
 
-每次回测会记录主仓库提交和工作区状态、项目源码与依赖锁摘要。每个成功方案的 `manifest.json` 条目含输入数据摘要；加 `--hash-snapshot` 可额外核对完整快照，耗时随文件数量增加。
+常规单区间回测的方案明细位于 `runs/<运行编号>/cases/<方案键>/`。批量参数测试仅保留汇总，需要明细时可复跑选定方案。
 
 | 文件 | 内容 |
 | --- | --- |
 | `coverage.csv` | 每个信号日的成分数、有效收盘数、缺价数和缺价证券代码 |
-| `targets.csv` | 合并后的目标证券、前收参考价和目标权重 |
+| `targets.csv` | 合并策略并应用信号风控后的目标证券、前收参考价和目标权重 |
 | `allocations.json` | 仅动态组合生成。记录每期日期、择时后仓位、策略权重、样本范围与天数、波动率、相关矩阵、回退原因和收益样本摘要。摘要也计入 `coverage.csv` 与实验输入指纹 |
-| `contributions.csv` | 合并前各策略的数组下标、名称、排名、分数和权重贡献 |
-| `orders.csv`、`fills.csv` | 全部委托与有成交的委托。`reference_cny` 是滑点前的开盘参考价，`price_cny` 是实际模拟成交价。`requested_shares` 是按板块规则取整后的委托股数，`filled_shares` 是成交股数，均为整数股，成交金额 `value` 等于成交股数乘以 `price_cny`。`cost` 是该笔费用，已四舍五入到分，现金按它扣除。这些文件不含带 `_adj` 的列（自规则 `cn-open-v5` 起删除），`factor` 列为当日复权因子。`status` 标记足额、缩量或未成交，`reason` 说明原因。记录成交前后现金、滑点成本、前日成交额和本次限额 |
+| `contributions.csv` | 各策略的数组下标、名称、排名、分数和应用单股上限前的权重贡献 |
+| `orders.csv`、`fills.csv` | 全部委托与有成交的委托。`reference_cny` 是滑点前的开盘参考价，`price_cny` 是实际模拟成交价。`requested_shares` 是按板块规则取整后的委托股数，`filled_shares` 是成交股数，均为整数股，成交金额 `value` 等于成交股数乘以 `price_cny`。`cost` 是该笔费用，已四舍五入到分，现金按它扣除。`factor` 列为当日复权因子。`status` 标记足额、缩量或未成交，`reason` 说明原因。记录成交前后现金、滑点成本、前日成交额和本次限额 |
 | `positions.csv` | 每日持仓股数 `shares`（整数股）、收盘估值价 `price_cny`、含买入费用的每股成本 `cost_per_share`、市值及占总资产的比例。`stale` 标记当日缺有效收盘价 |
 | `actions.csv` | 根据复权因子变化推断的公司行动：送转倍数、每股税前分红、前后股数、参考价、分红现金和零碎股折现现金。未与公告核对，配股无法区分，不扣红利税 |
 | `equity.csv` | 每日账户、净值、回撤和超额收益。`return` 为费用前收益率，`cost` 为当日费用率，`net_return` 与 `nav` 已扣费 |

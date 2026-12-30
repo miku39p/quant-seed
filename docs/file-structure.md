@@ -1,6 +1,6 @@
 # 文件结构与维护入口
 
-以下路径对应 v2.0 系列。首次安装见 [README](../README.md#快速开始)，流程与进程边界见[架构说明](architecture.md)，后续工作见 [TODO](../TODO.md)。
+首次安装见 [README](../README.md#快速开始)，流程与进程边界见[架构说明](architecture.md)，后续工作见 [TODO](../TODO.md)。
 
 ## 从问题找到代码
 
