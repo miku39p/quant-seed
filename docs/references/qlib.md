@@ -1,12 +1,16 @@
 # Qlib 开发笔记
 
-2026-12-16 更新。[本地开发](../../README.md#快速开始)直接使用 `refs/qlib` 中的 Qlib 源码，发布时从同一个子模块构建 wheel。初始基线取自上游 `main` 的 [8a1650373148](https://github.com/microsoft/qlib/tree/8a165037314818e6d6b93dc165841e5582063a74)，本地开发版本为 `0.9.9.dev1`。
+[本地开发](../../README.md#快速开始)直接使用 `refs/qlib` 中的 Qlib 源码，发布时从同一个子模块构建 wheel。初始基线取自上游 `main` 的 [8a1650373148](https://github.com/microsoft/qlib/tree/8a165037314818e6d6b93dc165841e5582063a74)，本地开发版本为 `0.9.9.dev1`。
 
 ## 1. 在本项目中的用途
 
 [Microsoft Qlib](https://github.com/microsoft/qlib) 提供数据接口、历史股票池、交易日历、策略基类、模拟执行与账户管理。本项目用 `BaseStrategy` 生成按前收定量的订单，继承 `Exchange` 适配开盘跳空限制，用 `backtest_daily` 运行回测。实验记录先写入本地目录。
 
-本项目以单机、日频、只做多的简单基线起步。是否采用模型训练、自动化研究等功能，由实际研究问题决定。
+### 研究和交易的计算边界
+
+- [qlib_ops.py](../../src/ashare_quant/qlib_ops.py) 在初始化时注册项目的 `Delta` 和 `EMA`。前者取 N 日差值需额外读取前 N 个交易日，后者从当前快照日历起点递推后截取请求区间。相同快照上的单日选股和分段研究应使用一致的历史起点。
+- [因子实验](../../src/ashare_quant/research/lab.py) 计算 `Corr` 和 `Cov` 的预热期时，取两个输入所需历史的最大值，再加窗口长度减一。使用过上述算子的旧归档保留原值，比较新旧策略前建议按相同快照重跑。
+- [开盘成交适配](../../src/ashare_quant/exchange.py) 与[组合下单](../../src/ashare_quant/portfolio.py) 在回测中对接 Qlib。模拟盘另由 [paper_engine.py](../../src/ashare_quant/paper_engine.py) 按日推进，可通过 `paper compare` 核对符合条件的账户。
 
 ### 本地阅读源码
 
@@ -22,7 +26,7 @@
 
 ### 本地开发
 
-新环境中从项目根目录初始化子模块。uv 读取 `pyproject.toml` 中的本地路径并以 editable 模式安装 Qlib。首次编译需要 C++ 编译器和匹配的 Python 3.11 开发头文件。
+新环境中从项目根目录初始化子模块。uv 读取 `pyproject.toml` 中的本地路径并以 editable 模式安装 Qlib。首次编译需要 C++ 编译器和与所选 Python 3.11 或 3.12 匹配的开发头文件。
 
 ```bash
 git submodule update --init refs/qlib
@@ -45,9 +49,9 @@ uv sync --locked --reinstall-package pyqlib
 ### 发布安装与验证
 
 1. 将要发布的 Qlib 源码提交到子模块，在主项目核对后用 `git add refs/qlib` 记录新指针。若改动了依赖，更新 `uv.lock`。正式发行前还要提交主项目改动并更新项目版本号。
-2. 在已完成开发安装的根目录执行 `uv run --frozen python scripts/build_release.py`。脚本检查 Qlib 工作区是否干净、提交是否与主项目索引一致，并校验锁文件。主程序从当前 `src/` 构建，Qlib 从提交归档重新编译。已有同名产物时请先归档。
-3. 构建输出在 `dist/quant-seed-版本-提交号/`。主程序 wheel 精确依赖 `pyqlib==上游版本+quantseed.g完整提交号`。主程序包含构建时的 Git 和源码记录。发布目录的 `configs/runtime.json` 保留构建时的交易参数，自动清理默认关闭。另有六份示例配置、配置 Schema、Qlib wheel、许可证和带 SHA-256 的 `requirements.txt`。在开发机可用 `RELEASE_DIR=实际发布目录 uv run --frozen python -m unittest discover -s tests -v` 验证产物。
-4. 将整个输出目录复制到目标机。Qlib 包含原生扩展，构建机和目标机需使用兼容的操作系统、CPU 架构和 Python 3.11 环境。当前验证平台为 Linux x86-64。其他第三方依赖仍需从包索引下载，行情数据单独准备。
+2. 在已完成开发安装的根目录执行 `uv run --frozen python scripts/build_release.py`。脚本要求主仓库与 Qlib 子模块工作区均干净，包括未跟踪且未被忽略的文件。Qlib 提交必须与主仓库索引一致，锁文件也需通过校验。主程序从当前 `src/` 构建，Qlib 从提交归档重新编译。已有同名产物时请先归档。
+3. 构建输出在 `dist/quant-seed-版本-提交号/`。主程序 wheel 精确依赖 `pyqlib==上游版本+quantseed.g完整提交号`。主程序包含构建时的 Git 和源码记录。发布目录的 `configs/runtime.json` 保留构建时的交易参数，自动清理和行情自动更新默认关闭。另有七份示例配置、配置 Schema、Qlib wheel、许可证和带 SHA-256 的 `requirements.txt`。在开发机可用 `RELEASE_DIR=实际发布目录 uv run --frozen python -m unittest discover -s tests -v` 验证产物。
+4. 将整个输出目录复制到目标机。Qlib 包含原生扩展，构建机和目标机需使用兼容的操作系统、CPU 架构和 Python 小版本。当前验证平台为 Linux x86-64。其他第三方依赖仍需从包索引下载，行情数据单独准备。
 
 在目标机进入复制好的目录，使用独立虚拟环境安装。下面的示例将行情快照放在 `/data/qlib/2026-12-14`。
 
@@ -89,7 +93,7 @@ Qlib 的工作流示例展示了成交价格、费用和价格限制等配置。
 ## 4. 对应 TODO
 
 - [x] 使用默认参数对比 [v0.9.7](https://github.com/microsoft/qlib/tree/v0.9.7) 和上述 `main` 提交。956 个交易日的选股结果一致，898 笔委托、888 笔成交、持仓与净值明细在浮点误差范围内一致。
-- [ ] 对照数据层、策略和实验记录接口，标明可直接复用、需要适配及需自行实现的范围。
+- [x] 记录 Qlib 数据、回测与项目自有策略、实验记录、模拟盘之间的职责边界。
 - [ ] 在实现评估阶段，用小型可手工核对的数据验证决策时点、价格口径、卖出失败后的余额和公司行动。
 - [ ] 比较运行产物，确认目标仓位、订单、成交、账本和净值能够追溯。
 - [x] 采用 Qlib 作为首版研究框架，记录基线的职责划分。

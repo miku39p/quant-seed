@@ -9,7 +9,7 @@
 
 ## 当前状态
 
-v2.0.0。使用 Python 3.11 或 3.12，Qlib 以 `refs/qlib` 子模块的固定提交接入（开发环境 editable 安装，发布环境安装编译好的 wheel）。
+v2.0.1。使用 Python 3.11 或 3.12，Qlib 以 `refs/qlib` 子模块的固定提交接入（开发环境 editable 安装，发布环境安装编译好的 wheel）。
 
 ## 快速开始
 
@@ -50,7 +50,7 @@ uv run --locked quant-seed serve
 
 ## 回测
 
-回测统一使用 `backtest`，必填配置文件、开始日期和结束日期。输出到 `runs/<运行编号>/`，包括原始配置 `input.json`、生效参数 `config.json` 和执行状态 `manifest.json`。
+回测统一使用 `backtest`，指定配置文件和回测区间（起止日期或重复的 `--period`）。输出到 `runs/<运行编号>/`，包括原始配置 `input.json`、生效参数 `config.json` 和执行状态 `manifest.json`。
 
 ```bash
 uv run --locked quant-seed backtest --config configs/strategies/compare.json --start 2025-01-01 --end 2025-12-31 --cash 1000000 --benchmark SH000905 --data data/qlib/2026-12-14
@@ -154,7 +154,7 @@ uv run --frozen python scripts/build_release.py
 - [回测假设与口径](docs/backtest-assumptions.md)：开盘成交近似、动量基线规则、输出文件与绩效指标。
 - [策略配置 v1](docs/config/README.md)：单策略、组合与多方案对比的配置格式。
 - [Qlib 开发笔记](docs/references/qlib.md)：源码版本、本地开发和发布方式。
-- [开发 TODO](TODO.md)、[架构草案](docs/architecture.md)、[文件结构](docs/file-structure.md)。
+- [开发 TODO](TODO.md)、[系统架构](docs/architecture.md)、[文件结构](docs/file-structure.md)。
 
 ## 研究记录
 
