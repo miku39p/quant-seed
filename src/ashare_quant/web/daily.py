@@ -261,7 +261,7 @@ def _report(row, states):
                 failed=sum(i["status"] == "failed" for i in entries))
 
 
-def overview(pinned, page=1, view="current", query=""):
+def overview(pinned, page=1, view="current", query="", *, job=None):
     from . import candidates
 
     if not 1 <= page <= 100000:
@@ -280,14 +280,16 @@ def overview(pinned, page=1, view="current", query=""):
                             (version, plan["fingerprint"] if plan else "")).fetchone()
         counts = dict(db.execute("""SELECT count(*) AS total, coalesce(sum(archived),0) AS archived,
                                     count(*)-count(reviewed) AS pending FROM daily_history""").fetchone())
+        condition = "job=?" if job is not None else filters[view]
+        args = (job,) if job is not None else ()
         rows = db.execute(f"""SELECT job,attempt,fingerprint,snapshot,reviewed,archived,created,status,stage,
                              progress,error,payload,result FROM daily_history JOIN jobs ON id=job
-                             LEFT JOIN screens USING(job) WHERE {filters[view]}
+                             LEFT JOIN screens USING(job) WHERE {condition}
                              AND (?='' OR instr(snapshot, ?) OR instr(json_extract(payload,'$.daily.prompt'), ?)
                                   OR instr(json_extract(payload,'$.suggestions.topic'), ?)
                                   OR EXISTS (SELECT 1 FROM json_each(result) WHERE instr(json_extract(value,'$.title'), ?)))
                              ORDER BY sequence DESC LIMIT 11 OFFSET ?""",
-                          (query, query, query, query, query, (page - 1) * 10)).fetchall()
+                          (*args, query, query, query, query, query, (page - 1) * 10)).fetchall()
     reports = [dict(row) for row in rows[:10]]
     for report in reports:
         report["result"] = json.loads(report["result"] or "[]")

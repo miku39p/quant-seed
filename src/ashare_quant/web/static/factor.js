@@ -1835,6 +1835,11 @@ async function factorPage(current) {
     return;
   }
   const parts = location.hash.slice(1).split('/');
+  if (parts[1] === 'daily' && parts[2]) {
+    const module = await import('/static/daily.js');
+    if (current === version) return module.dailyPage(current, page, parts[2]);
+    return;
+  }
   if (parts[1] === 'screen' && parts[2]) {
     const module = await import('/static/screening.js');
     if (current === version) return module.screenPage(current, parts[2], parts[3]);

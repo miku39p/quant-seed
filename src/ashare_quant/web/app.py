@@ -458,7 +458,7 @@ def create_app(args):
         name = request.path_params.get("name", "index.html")
         if name == "report.js":
             return FileResponse(STATIC.parents[1] / name)
-        if name not in ("index.html", "app.js", "benchmark.js", "batch.js", "robustness.js", "market.js", "quality.js", "attribution.js", "management.js", "factor.js", "factor-ai.js", "candidates.js", "combinations.js", "regimes.js", "daily.js", "screening.js", "signals.js", "paper.js", "risk.js", "style.css"):
+        if name not in ("index.html", "app.js", "benchmark.js", "batch.js", "robustness.js", "market.js", "quality.js", "attribution.js", "management.js", "factor.js", "factor-ai.js", "candidates.js", "combinations.js", "overview.js", "regimes.js", "daily.js", "screening.js", "signals.js", "paper.js", "risk.js", "style.css"):
             raise FileNotFoundError
         return FileResponse(STATIC / name)
 
@@ -496,7 +496,11 @@ def create_app(args):
     def daily_overview(request):
         params = request.query_params
         return JSONResponse(daily.overview(args.data, int(params.get("page", 1)), params.get("view", "current"),
-                                           params.get("q", "").strip()))
+                                           params.get("q", "").strip(), job=params.get("job")))
+
+    def research_overview(request):
+        from .research_overview import overview
+        return JSONResponse(overview())
 
     def combinations(request):
         from .combinations import catalog, records
@@ -526,6 +530,7 @@ def create_app(args):
         Route("/api/market", submit, methods=["POST"]),
         Route("/api/quality", submit, methods=["POST"]),
         Route("/api/factor/catalog", factor_meta),
+        Route("/api/research/overview", research_overview),
         Route("/api/factor/daily", daily_overview),
         Route("/api/factor/daily", submit, methods=["POST"]),
         Route("/api/factor/ai", submit, methods=["POST"]),

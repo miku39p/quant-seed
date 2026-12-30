@@ -1,0 +1,86 @@
+"""Compact projections for the research dashboard. Review state lives in the source records."""
+
+import json
+import time
+from collections import Counter
+
+from .. import paper
+from ..storage import sqlite_database
+from . import candidates, jobs
+
+
+def _tracking():
+    if not paper.DATABASE.is_file():
+        return [], []
+    # Reading the dashboard must not initialize or upgrade a legacy paper database.
+    with sqlite_database(paper.DATABASE) as db:
+        db.execute("BEGIN")
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='monitors'").fetchone():
+            return [], []
+        alerts = [dict(r, kind="alert") for r in db.execute("""
+            SELECT x.id,x.account_id,a.name AS title,x.day,x.start,x.metric,x.value,x.threshold,
+                   x.day<=a.opened_on AS replay
+            FROM alerts x JOIN accounts a ON a.id=x.account_id
+            WHERE x.reviewed IS NULL ORDER BY x.day DESC,x.id DESC""")]
+        pending = Counter(a["account_id"] for a in alerts)
+        accounts = []
+        for row in db.execute("""
+            SELECT a.id,a.name AS title,a.auto,a.start,a.error,m.error AS comparison_error,
+                   m.candidate_id,m.job,json_extract(m.rules,'$.window') AS window,
+                   s.day,s.equity/a.initial-1 AS net_return,s.day<=a.opened_on AS replay,
+                   o.days,o.excess,o.drawdown
+            FROM monitors m JOIN accounts a ON a.id=m.account_id
+            JOIN sessions s ON s.account_id=a.id AND s.day=(
+                SELECT max(day) FROM sessions WHERE account_id=a.id)
+            LEFT JOIN observations o ON o.account_id=a.id AND o.day=s.day
+            ORDER BY s.day DESC,a.id DESC"""):
+            accounts.append(dict(row, pending=pending[row["id"]]))
+    return accounts, alerts
+
+
+def _research():
+    if not (jobs.STATE / "jobs.db").is_file():
+        return [], []
+    with jobs.database() as db:
+        db.execute("BEGIN")
+        reports = [dict(row, kind="daily") for row in db.execute("""
+            SELECT job,snapshot,attempt,status,created,
+                   coalesce(json_extract(payload,'$.suggestions.topic'),
+                            json_extract(payload,'$.daily.prompt'),label) AS title
+            FROM daily_history JOIN jobs ON job=id
+            WHERE reviewed IS NULL AND archived=0 AND status IN ('success','failed','cancelled')
+            ORDER BY sequence DESC""")]
+        combinations = []
+        # Skip the full ranking, curves, strategy definitions and account settings.
+        for row in db.execute("""
+            SELECT job,label AS title,created,status,stage,progress,done,
+                   json_extract(payload,'$.combination.snapshot') AS snapshot,
+                   json_extract(payload,'$.combination.members') AS members,
+                   json_extract(result,'$.ranking[0].ids') AS winners,
+                   json_extract(result,'$.validation.passed') AS passed,
+                   json_extract(result,'$.validation.metrics.net_return') AS net_return,
+                   json_extract(result,'$.validation.metrics.max_drawdown') AS drawdown
+            FROM combinations JOIN jobs ON job=id ORDER BY jobs.rowid DESC"""):
+            item = dict(row)
+            names = {m["id"]: m["title"] for m in json.loads(item.pop("members"))}
+            ids = json.loads(item.pop("winners") or "[]")
+            item["winners"] = [names[i] for i in ids]
+            item["pool_size"] = len(names)
+            done, passed = item.pop("done"), item.pop("passed")
+            if item["status"] == "success" and done:
+                item["status"] = "empty" if not ids else "passed" if passed else "rejected"
+            combinations.append(item)
+    return combinations, reports
+
+
+def overview():
+    accounts, alerts = _tracking()
+    combinations, reports = _research()
+    pool = []
+    for c in candidates.listing():
+        item = {k: c[k] for k in ("id", "title", "source", "created", "lifecycle", "screen_count")}
+        latest = c["latest_screen"]
+        item["job"] = latest["job"] if latest else None
+        pool.append(item)
+    return dict(created=int(time.time()), reviews=alerts + reports, candidates=pool,
+                combinations=combinations, accounts=accounts)

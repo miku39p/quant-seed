@@ -50,6 +50,37 @@ class DailyTests(unittest.TestCase):
         manager.save(data / "source.json", info)
         manager.save(snapshot.ROOT / "current.json", info)
 
+    def test_overview_reviews_and_direct_access_across_pages(self):
+        def reports():
+            status, raw = asyncio.run(http(self.app, "/api/research/overview"))
+            self.assertEqual(status, 200)
+            return json.loads(raw)["reviews"]
+
+        self.request(self.plan)
+        self.publish()
+        key = daily.tick(10)["id"]
+        self.assertEqual(reports(), [])
+        with jobs.database() as db:
+            db.execute("UPDATE jobs SET status='failed' WHERE id=?", (key,))
+            for i in range(11):
+                db.execute("""INSERT INTO jobs(id,created,payload,label,status,stage)
+                              SELECT ?,created,payload,label,'cancelled',stage FROM jobs WHERE id=?""",
+                           (str(i), key))
+                db.execute("""INSERT INTO daily_runs(job,fingerprint,snapshot,attempt)
+                              SELECT ?,fingerprint,snapshot,? FROM daily_runs WHERE job=?""",
+                           (str(i), i+2, key))
+        self.assertEqual(len(reports()), 12)
+        self.assertEqual(reports()[-1]["job"], key)
+        self.assertNotIn("payload", reports()[-1])
+        self.assertEqual(self.request(query="?job="+key)["reports"][0]["job"], key)
+        self.request(dict(action="review", job=key, reviewed=True))
+        self.assertEqual(len(reports()), 11)
+        self.request(dict(action="archive", job=key, archived=True))
+        self.assertTrue(self.request(query="?job="+key)["reports"][0]["archived"])
+        self.assertEqual(len(reports()), 11)
+        self.request(dict(action="review", job=key, reviewed=False))
+        self.assertEqual(len(reports()), 12)
+
     def test_only_current_shanghai_session_triggers_automatic_study(self):
         self.request(self.plan)
         self.publish()

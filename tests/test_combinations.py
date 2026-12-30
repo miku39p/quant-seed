@@ -94,6 +94,9 @@ class CombinationFlow(unittest.TestCase):
         url = "combinations/" + key
         self.req(url + "/track", self.track, 400)
         self.assertEqual(self.req("combinations", self.body, 202)["id"], key)
+        overview = self.req("research/overview")
+        self.assertEqual(overview["combinations"][0]["status"], "queued")
+        self.assertEqual([c["lifecycle"] for c in overview["candidates"]], ["admitted"] * 2)
         lab.delete_factor(self.factors[0]["factor_id"])
         periods = []
         original = combo._period
@@ -122,6 +125,16 @@ class CombinationFlow(unittest.TestCase):
         info = paper.detail(account)
         self.assertEqual(info["monitor"]["job"], key)
         self.assertEqual(len(info["bindings"][0]["spec"]["definitions"]), 2)
+        overview = self.req("research/overview")
+        study, = overview["combinations"]
+        self.assertEqual(study["status"], "passed")
+        self.assertEqual(len(study["winners"]), 2)
+        self.assertEqual(study["net_return"], v["metrics"]["net_return"])
+        self.assertNotIn("members", study)
+        tracked, = overview["accounts"]
+        self.assertEqual((tracked["id"], tracked["job"], tracked["candidate_id"]), (account, key, 0))
+        self.assertEqual(tracked["day"], self.days[41])
+        self.assertNotIn("spec", tracked)
 
     def test_holdout_failure_never_reselects(self):
         d = self.days
@@ -141,3 +154,5 @@ class CombinationFlow(unittest.TestCase):
         self.run_job(key)
         self.assertIsNone(combo.records(key)["result"]["validation"])
         self.assertEqual(combo.records(key)["result"]["available"], 0)
+        self.assertEqual([c["status"] for c in self.req("research/overview")["combinations"]],
+                         ["empty", "rejected"])

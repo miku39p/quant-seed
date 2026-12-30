@@ -111,7 +111,7 @@ function reportCard(report, retryable, expanded) {
     </div></section>`;
 }
 
-export function dailyPage(current, container) {
+export function dailyPage(current, container, job = null) {
   let view = 'current', query = '';
   let state, timer, stopped = false, saving = false, editing = false, pageNumber = 1, sequence = 0;
   const mounted = () => !stopped && current === version && container.isConnected;
@@ -126,6 +126,7 @@ export function dailyPage(current, container) {
     clearTimeout(timer);
     try {
       const params = new URLSearchParams({page:pageNumber, view, q:query});
+      if (job) params.set('job',job);
       const data = await api(endpoint + '?' + params);
       if (!mounted() || sequence !== request || editing) return;
       const open = new Set([...container.querySelectorAll('[data-report][open]')].map(node => node.dataset.report));
@@ -133,6 +134,14 @@ export function dailyPage(current, container) {
       state = data;
       const {plan, market, enabled, reports, pinned} = data;
       const {latest, counts} = data;
+      if (job) {
+        const report = reports[0];
+        container.innerHTML = `<div class="row"><a href="#research">← 研究总览</a><a href="#factor/daily">全部日报 →</a></div>
+          <h1 class="title">研究日报</h1>` + (report ? reportCard(report, false, firstLoad || open.has(job)) :
+          '<section class="empty">找不到这份日报。</section>');
+        if (report && active(report)) timer = setTimeout(refresh, 3000);
+        return;
+      }
       const automatic = enabled && !pinned;
       const changed = plan && (plan.provider.url !== opts.factor_ai.url || plan.provider.model !== opts.factor_ai.model);
       container.innerHTML = `<section class="aiResearch">

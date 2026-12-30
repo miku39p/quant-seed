@@ -1008,3 +1008,36 @@ dialog::backdrop{overflow:hidden;overscroll-behavior:contain}
 @media(max-width:680px){
   .fields.comboSetup,.comboMembers{grid-template-columns:minmax(0,1fr)}
 }
+
+/* Research summary and links back to the original review forms */
+.overviewLink{margin:0 0 16px}
+.overviewCards{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-top:20px}
+.overviewCards a{display:grid;gap:5px;padding:18px 20px;border:1px solid var(--line);border-radius:14px;background:#fff;color:var(--ink)}
+.overviewCards a>span{display:flex;justify-content:space-between;align-items:center}
+.overviewCards a>span span{color:var(--quiet)}
+.overviewCards strong{font-size:30px;line-height:1.2;letter-spacing:-.6px}
+.overviewCards a:hover{border-color:var(--green)}
+.overviewCards a.highlight{background:#103d36;color:white}
+.overviewCards a.highlight :is(small,span span){color:#c2e1d5}
+.overviewSummary{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:16px}
+.overviewItem{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:12px}
+.overviewItem>a,.overviewSources{font-size:13px}
+.overviewItem p{margin-top:4px}
+.overviewSources{display:flex;flex-wrap:wrap;gap:4px 12px;margin-top:5px}
+.overviewFilters{margin:14px 0}
+.overviewFilters input,.overviewFilters select{width:auto;margin:0}
+.overviewFilters input{flex:1 1 190px;min-width:0}
+.focusedAlert{outline:2px solid var(--green);outline-offset:6px;border-radius:4px;scroll-margin:30px}
+@media(max-width:930px){
+  .overviewSummary{display:block}
+}
+@media(max-width:700px){
+  .overviewCards{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  .overviewCards a{padding:13px;gap:4px}
+  .overviewCards small{font-size:12px}
+  .overviewCards strong{font-size:25px}
+  .overviewItem{grid-template-columns:minmax(0,1fr);gap:5px}
+  .overviewItem>a{justify-self:end;padding:5px 0}
+  .overviewLink{gap:4px}
+  .overviewFilters select{flex:1 1 130px}
+}

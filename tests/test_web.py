@@ -114,6 +114,16 @@ class WebTests(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(struct.pack(f"<{len(values)+1}f", 0, *values))
 
+    def test_research_overview_without_accounts_or_candidates(self):
+        self.assertEqual(self.request("/static/overview.js")[0], 200)
+        status, body = self.request("/api/research/overview")
+        self.assertEqual(status, 200)
+        result = json.loads(body)
+        for field in ("reviews", "accounts", "candidates", "combinations"):
+            self.assertEqual(result[field], [])
+        self.assertFalse(Path("state/paper.db").exists())
+        self.assertFalse(Path("state/factor-candidates.db").exists())
+
     def test_benchmark_options_validation_and_retry(self):
         self.closes("sh000905", [100, 101, 102])
         options = json.loads(self.request("/api/options")[1])

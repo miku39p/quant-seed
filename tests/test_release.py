@@ -72,14 +72,14 @@ class ReleaseTests(unittest.TestCase):
                     self.assertIn("ashare_quant/_build_info.json", archive.namelist())
                     self.assertIn("ashare_quant/report.css", archive.namelist())
                     self.assertIn("ashare_quant/report.js", archive.namelist())
-                    for module in ("allocation.py", "signals.py", "paper.py", "paper_engine.py", "monitoring.py", "web/tracking.py", "web/combinations.py", "web/paper.py", "web/factor_ai.py", "web/ai_config.py", "web/candidates.py", "web/regimes.py", "web/daily.py", "web/research_memory.py",
+                    for module in ("allocation.py", "signals.py", "paper.py", "paper_engine.py", "monitoring.py", "web/tracking.py", "web/combinations.py", "web/research_overview.py", "web/paper.py", "web/factor_ai.py", "web/ai_config.py", "web/candidates.py", "web/regimes.py", "web/daily.py", "web/research_memory.py",
                                    "research/factor.py", "research/labels.py", "research/regime.py", "strategies/_expressions.py"):
                         self.assertIn(f"ashare_quant/{module}", archive.namelist())
                     for name in ("low_volatility", "multi_factor", "volume_momentum", "amplitude", "ma_deviation",
                                  "volume_ratio", "rsv", "rank", "corr", "sump", "beta", "kmid"):
                         for ext in ("json", "py"):
                             self.assertIn(f"ashare_quant/strategies/{name}.{ext}", archive.namelist())
-                    for asset in ("index.html", "app.js", "benchmark.js", "batch.js", "market.js", "quality.js", "attribution.js", "factor.js", "factor-ai.js", "candidates.js", "combinations.js", "regimes.js", "screening.js", "daily.js", "signals.js", "paper.js", "style.css"):
+                    for asset in ("index.html", "app.js", "benchmark.js", "batch.js", "market.js", "quality.js", "attribution.js", "factor.js", "factor-ai.js", "candidates.js", "combinations.js", "overview.js", "regimes.js", "screening.js", "daily.js", "signals.js", "paper.js", "style.css"):
                         self.assertIn(f"ashare_quant/web/static/{asset}", archive.namelist())
         self.assertEqual(set(packages), {"pyqlib", "quant-seed"})
         version = packages["pyqlib"]["Version"]

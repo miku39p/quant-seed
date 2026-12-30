@@ -326,7 +326,7 @@ async function paperPage(current, mode, id){
     const ready = last?.days === rules.window;
     const navGap = v => pct(v != null && Math.abs(v) < 1e-12 ? 0 : v);
     const dailyLink = day => `<button class="subtle" data-settlement="${esc(day)}">${esc(day)} ↗</button>`;
-    const reviewCard = a => `<article class="monitorAlert list">
+    const reviewCard = a => `<article class="monitorAlert list" id="alert-${a.id}">
       <div class="row"><div class="tools">
         <span class="pill ${a.reviewed?'cancelled':'failed'}">${a.category==='performance'?'策略表现':'执行偏差'}</span>
         <b>${labels[a.metric]} ${display(a.metric,a.value)}</b>
@@ -858,4 +858,12 @@ async function paperPage(current, mode, id){
     if(draggingGraph) selectDay(Math.max(0, +$('timeline').value), false, {debounce: true});
   });
   selectDay(curve.length-1);
+  if (id && /^alert-\d+$/.test(id)) {
+    const alert = $(id);
+    if (alert) {
+      alert.closest('details').open = true;
+      alert.classList.add('focusedAlert');
+      alert.scrollIntoView({block:'center'});
+    } else notice('这条预警已不存在，请返回研究总览刷新。');
+  }
 }

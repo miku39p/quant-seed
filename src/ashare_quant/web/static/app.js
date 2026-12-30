@@ -1424,6 +1424,11 @@ async function navigate(){
   }
   if(route==='trials')return trialPage(current,id);
   if(route==='risk')return riskPage(current);
+  if(route==='research'){
+    const module=await import('/static/overview.js');
+    if(current===version)return module.researchPage(current,id);
+    return;
+  }
   if(route==='combinations'){
     const module=await import('/static/combinations.js');
     if(current===version)return module.combinationPage(current,id);
@@ -1504,7 +1509,7 @@ async function navigate(){
   }
   const c=list.find(item=>item.id===remembered)||
     list.sort((a,b)=>(b.metrics.actual_end||'').localeCompare(a.metrics.actual_end||''))[0];
-  page.innerHTML=`<div id="queue">${jobList(false)}</div>`+
+  page.innerHTML=`<div class="row overviewLink"><a href="#research">研究总览 →</a><small>候选、组合、模拟跟踪与待复核事项</small></div><div id="queue">${jobList(false)}</div>`+
     (c?hero(c)+chart(periodPicker(c)):runs[0]?.batch?'':'<section class="empty"><h2>开始第一次回测</h2><p>设置策略和时间区间，即可生成一份报告。</p><p><a class="btn primary" href="#new">＋ 新建回测</a></p></section>')+
     `<div class="row title"><h2>最近回测</h2><a href="#history">全部 →</a></div>`+
     historyCards(runs.slice(0,2));

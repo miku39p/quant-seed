@@ -125,6 +125,10 @@ class TrackingTests(TrackingCase):
         monitor = self.request(path)["monitor"]
         self.assertIsNone(monitor["error"])
         self.assertEqual(monitor["pending"], 4)
+        dashboard = self.request("research/overview")
+        self.assertEqual(dashboard["accounts"][0]["pending"], 4)
+        self.assertEqual({a["id"] for a in dashboard["reviews"]}, {a["id"] for a in monitor["alerts"]})
+        self.assertTrue(all(a["replay"] for a in dashboard["reviews"]))
         self.assertEqual({a["category"] for a in monitor["alerts"]}, {"performance", "execution"})
         for alert in monitor["alerts"]:
             self.assertEqual((alert["start"], alert["day"]), (self.days[24], self.days[26]))
@@ -141,6 +145,9 @@ class TrackingTests(TrackingCase):
         self.request("paper", dict(action="compare", key=key))
         monitor = self.request(path)["monitor"]
         self.assertEqual(monitor["pending"], 3)
+        dashboard = self.request("research/overview")
+        self.assertEqual(dashboard["accounts"][0]["pending"], 3)
+        self.assertNotIn(alert["id"], [a["id"] for a in dashboard["reviews"]])
         self.assertEqual(monitor["alerts"][-1]["conclusion"], review["conclusion"])
         self.assertFalse(self.request("paper")["accounts"][0]["auto"])
 

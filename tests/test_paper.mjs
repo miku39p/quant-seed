@@ -44,12 +44,30 @@ function setup() {
     notice:assert.fail});
   vm.runInContext(attribution,ctx);
   vm.runInContext(source,ctx);
-  const open = async (mode='1') => {
-    await ctx.paperPage(1,mode);
+  const open = async (mode='1', focus) => {
+    await ctx.paperPage(1,mode,focus);
     await new Promise(resolve=>setImmediate(resolve));
   };
   return {open, page, $, tabs, trade, account, monitor, responses, poll:()=>tick()};
 }
+
+test('a dashboard link expands and locates an alert even after review', async () => {
+  const {open, $, monitor} = setup();
+  monitor.pending = 0;
+  monitor.alerts[0].reviewed = '2025-02-08';
+  const details = {open:false};
+  let focused, scrolled;
+  Object.assign($('alert-1'), {
+    closest: () => details,
+    classList:{add: name=>{focused=name;}},
+    scrollIntoView: options=>{scrolled=options.block;}
+  });
+  await open('1', 'alert-1');
+  assert.match($('strategyMonitor').innerHTML,/id="alert-1"/);
+  assert.ok(details.open);
+  assert.equal(focused,'focusedAlert');
+  assert.equal(scrolled,'center');
+});
 
 test('alert date opens visible daily fills, fees, actions and risk events under the frozen title', async () => {
   const {open, page, $, tabs, trade} = setup();
