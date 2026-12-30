@@ -1,6 +1,6 @@
 """Rank by the recent close slope scaled by the current close."""
 
-from ._base import EqualWeightStrategy
+from ._base import EqualWeightStrategy, rowwise
 
 
 class Strategy(EqualWeightStrategy):
@@ -19,6 +19,7 @@ class Strategy(EqualWeightStrategy):
         }
 
     @staticmethod
+    @rowwise
     def score(sample, args):
         import numpy as np
 

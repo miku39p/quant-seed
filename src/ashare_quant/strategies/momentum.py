@@ -1,6 +1,6 @@
 """按回看期内涨幅从高到低选股。"""
 
-from ._base import EqualWeightStrategy
+from ._base import EqualWeightStrategy, rowwise
 
 
 class Strategy(EqualWeightStrategy):
@@ -9,6 +9,7 @@ class Strategy(EqualWeightStrategy):
         return {"previous": f"Ref($close, {args.lookback})"}
 
     @staticmethod
+    @rowwise
     def score(sample, args):
         import numpy as np
 

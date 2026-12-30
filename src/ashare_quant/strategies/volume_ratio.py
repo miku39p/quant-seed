@@ -1,6 +1,6 @@
 """Rank by recent trading volume relative to its longer average."""
 
-from ._base import EqualWeightStrategy
+from ._base import EqualWeightStrategy, rowwise
 
 SHORT_WINDOW = 5
 
@@ -23,6 +23,7 @@ class Strategy(EqualWeightStrategy):
         }
 
     @staticmethod
+    @rowwise
     def score(sample, args):
         import numpy as np
 

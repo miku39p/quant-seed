@@ -1,6 +1,6 @@
 """按短期均线相对长期均线的强度排名。"""
 
-from ._base import EqualWeightStrategy
+from ._base import EqualWeightStrategy, rowwise
 
 
 class Strategy(EqualWeightStrategy):
@@ -24,6 +24,7 @@ class Strategy(EqualWeightStrategy):
         }
 
     @staticmethod
+    @rowwise
     def score(sample, args):
         # Qlib Mean 允许不完整窗口，只使用长窗口内收盘价齐全的证券。
         valid = (sample.observations == args.slow) & (sample.fast > 0) & (sample.slow > 0)

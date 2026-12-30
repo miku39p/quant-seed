@@ -1,6 +1,7 @@
 """Factor catalog, cross-sectional evaluation and pairwise correlations."""
 
 from bisect import bisect_left, bisect_right
+from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
@@ -11,7 +12,7 @@ from ..config import UNIVERSES
 from ..quality import calendar, membership
 from ..strategy_display import strategy_catalog
 from ..strategies._expressions import validate_expressions
-from .lab import display_signal, known_signal, load_signal
+from .lab import display_signal, load_signal
 from .labels import DEFAULT_HORIZONS, MAX_HORIZON, ENTRY_RULE, forward_returns, parse_horizons
 from .params import resolve_parameters
 
@@ -23,6 +24,8 @@ MIN_CROSS_SECTION = 3
 
 # Bound the dense price, score and forward-return arrays on long, broad universes.
 BLOCK_CELLS = 500_000
+# Share reads without making a panel wider than the largest built-in strategy.
+BATCH_FIELDS = 6
 
 
 def factor_catalog():
@@ -70,10 +73,16 @@ def _member_matrix(spans, codes, signal_left, signal_right):
     return mask
 
 
-def _score_matrix(data, days, codes, spans, signal_left, signal_right, name, params):
-    from ..qlib_ops import initialize
-    from qlib.data import D
+@dataclass(frozen=True)
+class _Scorer:
+    model: object
+    args: SimpleNamespace
+    fields: dict
+    meta: dict
 
+
+def _prepare_scorer(days, signal_left, item):
+    name, params = item["key"], item["params"]
     cls = load_signal(name)
     meta_disp = display_signal(name, cls.parameters)
     resolved = _validate_params(meta_disp["parameters"], params)
@@ -82,8 +91,71 @@ def _score_matrix(data, days, codes, spans, signal_left, signal_right, name, par
     if signal_left < warmup:
         raise ValueError(f"信号起始日 {days[signal_left]} 之前不足 {warmup} 个交易日预热，请延后开始日期或减小窗口参数")
     field_map = cls.fields(args)
-    initialize(provider_uri=str(Path(data).resolve()))
     validate_expressions(field_map.values())
+    desc = cls.description(args) if hasattr(cls, "description") else meta_disp.get("description", "")
+    meta = {
+        "key": name,
+        "title": meta_disp.get("title", name),
+        "description": desc,
+        "direction": "分数越高表示策略买入优先级越高",
+        "expression": "; ".join(f"{k}={v}" for k, v in field_map.items()) if field_map else "$close",
+        "params": resolved,
+    }
+    return _Scorer(cls, args, field_map, meta)
+
+
+def _field_batches(scorers):
+    """Group consecutive signals while preserving request order and custom fields."""
+    batch, fields = [], {"$close": None}
+    for scorer in scorers:
+        extra = dict.fromkeys(scorer.fields.values())
+        if batch and len(fields | extra) > BATCH_FIELDS:
+            yield batch, list(fields)
+            batch, fields = [], {"$close": None}
+        batch.append(scorer)
+        fields.update(extra)
+    if batch:
+        yield batch, list(fields)
+
+
+def _load_samples(members, signal_dates, qlib_fields):
+    from qlib.data import D
+
+    chunks = []
+    member_codes = sorted(members)
+    for offset in range(0, len(member_codes), 500):
+        batch = {c: members[c] for c in member_codes[offset:offset + 500]}
+        df = D.features(batch, qlib_fields, signal_dates[0], signal_dates[-1], freq="day")
+        if not df.empty:
+            chunks.append(df.loc[df.index.get_level_values("datetime").isin(signal_dates)])
+
+    if not chunks:
+        return None
+    samples = pd.concat(chunks)
+    return samples.loc[~samples.index.duplicated()]
+
+
+def _score_samples(samples, signal_dates, codes, field_map, score, args):
+    """Batch independent rows only. Other strategies always see one sorted cross-section."""
+    fields = {"close": "$close", **field_map}
+    samples = samples[list(fields.values())]
+    samples.columns = list(fields)
+    valid = samples.loc[np.isfinite(samples.close) & (samples.close > 0)]
+    if not valid.empty and getattr(score, "rowwise", False) is True:
+        values = score(valid, args).reindex(valid.index)
+        panel = values.unstack("instrument").reindex(index=signal_dates, columns=codes)
+        scores = panel.to_numpy(dtype=np.float64, copy=True)
+    else:
+        scores = np.full((len(signal_dates), len(codes)), np.nan)
+        for day, group in valid.swaplevel().sort_index().groupby(level="datetime", sort=False):
+            sample = group.droplevel("datetime")
+            values = score(sample, args).reindex(sample.index)
+            scores[signal_dates.get_loc(day)] = values.reindex(codes).to_numpy()
+    scores[~np.isfinite(scores)] = np.nan
+    return scores
+
+
+def _block_scores(days, codes, spans, signal_left, signal_right, scorers):
     signal_dates = pd.DatetimeIndex(days[signal_left:signal_right])
     # Reuse the validated membership intervals for coverage and scoring. Pass
     # explicit spans so Qlib does not parse the stock list a second time.
@@ -95,49 +167,23 @@ def _score_matrix(data, days, codes, spans, signal_left, signal_right, name, par
         if window:
             members[code] = window
 
-    qlib_fields = list(dict.fromkeys(["$close", *field_map.values()]))
-    chunks = []
-    member_codes = sorted(members)
-    for offset in range(0, len(member_codes), 500):
-        batch = {c: members[c] for c in member_codes[offset:offset + 500]}
-        df = D.features(batch, qlib_fields, signal_dates[0], signal_dates[-1], freq="day")
-        if not df.empty:
-            chunks.append(df.loc[df.index.get_level_values("datetime").isin(signal_dates)])
+    for batch, fields in _field_batches(scorers):
+        samples = _load_samples(members, signal_dates, fields)
+        for scorer in batch:
+            if samples is None:
+                scores = np.full((len(signal_dates), len(codes)), np.nan)
+            else:
+                scores = _score_samples(samples, signal_dates, codes, scorer.fields, scorer.model.score, scorer.args)
+            yield scores, scorer.meta
+        del samples
 
-    t_count = signal_right - signal_left
-    scores = np.full((t_count, len(codes)), np.nan, dtype=np.float64)
-    if chunks:
-        samples = pd.concat(chunks)
-        samples = samples.loc[~samples.index.duplicated()].swaplevel().sort_index()
-        code_to_col = {code: idx for idx, code in enumerate(codes)}
-        for row_idx, ts in enumerate(signal_dates):
-            if ts not in samples.index:
-                continue
-            day_raw = samples.loc[ts]
-            if isinstance(day_raw, pd.Series):
-                day_raw = day_raw.to_frame().T
-            day_df = pd.DataFrame({"close": day_raw["$close"]}, index=day_raw.index)
-            for col_name, expr in field_map.items():
-                day_df[col_name] = day_raw[expr]
-            valid = day_df.loc[np.isfinite(day_df["close"]) & (day_df["close"] > 0)]
-            if valid.empty:
-                continue
-            day_scores = cls.score(valid, args).reindex(valid.index)
-            for inst, val in day_scores.items():
-                col = code_to_col.get(inst)
-                if col is not None and np.isfinite(val):
-                    scores[row_idx, col] = float(val)
 
-    desc = cls.description(args) if hasattr(cls, "description") else meta_disp.get("description", "")
-    meta = {
-        "key": name,
-        "title": meta_disp.get("title", name),
-        "description": desc,
-        "direction": "分数越高表示策略买入优先级越高",
-        "expression": "; ".join(f"{k}={v}" for k, v in field_map.items()) if field_map else "$close",
-        "params": resolved,
-    }
-    return scores, meta
+def _score_matrix(data, days, codes, spans, signal_left, signal_right, name, params):
+    from ..qlib_ops import initialize
+
+    initialize(provider_uri=str(Path(data).resolve()))
+    scorer = _prepare_scorer(days, signal_left, dict(key=name, params=params))
+    return next(_block_scores(days, codes, spans, signal_left, signal_right, [scorer]))
 
 
 def _rank_average(values):
@@ -373,10 +419,9 @@ def evaluate_factor(
     samples = {h: _Horizon(groups) for h in horizons}
     from .. import qlib_ops
 
-    item = dict(key=key, params=params)
     with qlib_ops.session(provider_uri=str(data.resolve())):
         for a, b, members in _blocks(spans, codes, left, right):
-            factor_mat, meta = _item_scores(data, days, codes, spans, a, b, item)
+            factor_mat, meta = _score_matrix(data, days, codes, spans, a, b, key, params)
             labels = forward_returns(data, days, codes, a, b, horizons)
             total_constituent_days += int(members.sum())
             factor_valid_days += int((members & np.isfinite(factor_mat)).sum())
@@ -428,13 +473,6 @@ def _parse_corr_item(item):
     raise ValueError("相关性项目格式无效")
 
 
-def _item_scores(data, days, codes, spans, left, right, item):
-    key = item["key"]
-    if not known_signal(key):
-        raise ValueError(f"未知评分信号：{key}")
-    return _score_matrix(data, days, codes, spans, left, right, key, item["params"])
-
-
 def evaluate_correlation(data, *, items, universe="csi300", start, end, threshold=DEFAULT_CORR_THRESHOLD):
     """Average daily cross-sectional correlations between several factor or strategy scores."""
     data = Path(data)
@@ -464,11 +502,11 @@ def evaluate_correlation(data, *, items, universe="csi300", start, end, threshol
     overlap_sum = np.zeros((n, n), dtype=int)
     metas = []
     with qlib_ops.session(provider_uri=str(data.resolve())):
+        scorers = [_prepare_scorer(days, left, item) for item in parsed]
         for a, b, members in _blocks(spans, codes, left, right):
             total += int(members.sum())
             matrices = []
-            for i, item in enumerate(parsed):
-                scores, meta = _item_scores(data, days, codes, spans, a, b, item)
+            for i, (scores, meta) in enumerate(_block_scores(days, codes, spans, a, b, scorers)):
                 scores[~members] = np.nan
                 matrices.append(scores)
                 valid_counts[i] += np.isfinite(scores).sum()

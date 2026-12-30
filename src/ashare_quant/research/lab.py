@@ -2,8 +2,7 @@
 
 from __future__ import annotations
 
-import numpy as np
-
+from ..strategies._base import rank_scores, rowwise
 from .lab_catalog import (
     ALLOWED_SPEC,
     DIRECTIONS,
@@ -100,19 +99,12 @@ class CustomFactor:
     def fields(self, args):
         return {"score": self._compiled(args)["expression"]}
 
+    @rowwise
     def score(self, sample, args):
         return sample.score
 
     def rank_targets(self, sample, args, *, scores_out=None):
-        valid = sample.loc[np.isfinite(sample.close) & (sample.close > 0)]
-        scores = self.score(valid, args).reindex(valid.index)
-        ranked = valid.assign(score=scores).loc[np.isfinite(scores)]
-        if len(ranked) < args.count:
-            from ..strategies._base import InsufficientCandidates
-            raise InsufficientCandidates(f"有效成分仅 {len(ranked)} 只，不足以选出 {args.count} 只")
-        if scores_out is not None:
-            scores_out.append(ranked["score"].astype(float))
-        return ranked.sort_index().nlargest(args.count, "score")
+        return rank_scores(sample, args, self.score, scores_out=scores_out)
 
     def description(self, args):
         compiled = self._compiled(args)

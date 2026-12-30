@@ -24,8 +24,8 @@ def rank_portfolio(case, sample, signal_date, trade_date, *, scores_out=None,
     contributions = []
     for i, signal in enumerate(case.signals):
         fields = {"close": "$close", **signal.model.fields(signal.args)}
-        frame = working[list(fields.values())].copy()
-        frame.columns = list(fields)
+        frame = pd.DataFrame({name: working[expr].to_numpy() for name, expr in fields.items()},
+                             index=working.index)
         if effective_base <= 0:
             if scores_out is not None:
                 try:
@@ -41,11 +41,11 @@ def rank_portfolio(case, sample, signal_date, trade_date, *, scores_out=None,
             error = InsufficientCandidates if isinstance(exc, InsufficientCandidates) else ValueError
             raise error(f"{signal_date.date()} strategies[{i}] {signal.name}  {exc}{suffix}") from exc
         share = effective_base * signal.weight / signal.args.count
-        for rank, (code, row) in enumerate(picks.iterrows(), 1):
+        for rank, (code, score) in enumerate(zip(picks.index, picks["score"].to_numpy(), strict=True), 1):
             weights[code].append(share)
             contributions.append(dict(
                 signal_date=signal_date, trade_date=trade_date, instrument=code,
-                strategy_index=i, strategy=signal.name, rank=rank, score=row.score,
+                strategy_index=i, strategy=signal.name, rank=rank, score=score,
                 contribution=share,
             ))
 

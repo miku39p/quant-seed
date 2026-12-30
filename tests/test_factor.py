@@ -4,7 +4,7 @@ import io
 import json
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import chdir, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -25,6 +25,7 @@ from ashare_quant.research import (
 class FactorResearchTests(unittest.TestCase):
     def setUp(self):
         self.data = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(chdir(self.data))
         (self.data / "calendars").mkdir(parents=True)
         (self.data / "instruments").mkdir(parents=True)
         # 40 trading days in 2025 (valid monotonically increasing ISO dates)
@@ -220,6 +221,48 @@ class FactorResearchTests(unittest.TestCase):
                                          horizons=(1, 5), groups=5, params=params)
                 self.assertEqual(result["factor"]["key"], key)
                 self.assertEqual(result["results"]["1"]["evaluated_days"], 16)
+                score = factor.load_signal(key).score
+                if getattr(score, "rowwise", False):
+                    with patch.object(score, "rowwise", False):
+                        daily = evaluate_factor(self.data, key=key, start=self.days[10], end=self.days[25],
+                                                horizons=(1, 5), groups=5, params=params)
+                    self.assertEqual(result, daily)
+
+    def test_shared_fields_match_separate_reads_with_missing_data_and_membership_changes(self):
+        self._write_field(self.codes[0], "close", [10.0] * 21 + [np.nan, 0, np.inf] + [11.0] * 16)
+        listing = self.data / "instruments/csi300.txt"
+        listing.write_text(listing.read_text().replace(self.codes[-1] + "\t" + self.days[0],
+                                                        self.codes[-1] + "\t" + self.days[23]))
+        items = [dict(key=name, params={"lookback": 5}) for name in ("momentum", "reversal")]
+        items.extend(["double_ma", "multi_factor"])
+        options = dict(items=items, start=self.days[20], end=self.days[33])
+        with patch.object(factor, "BATCH_FIELDS", 1):
+            separate = evaluate_correlation(self.data, **options)
+        with patch.object(factor, "_load_samples", wraps=factor._load_samples) as load:
+            shared = evaluate_correlation(self.data, **options)
+        self.assertEqual(shared, separate)
+        self.assertEqual(load.call_count, 2)
+        self.assertEqual(load.call_args_list[0].args[2].count("Ref($close, 5)"), 1)
+
+    def test_overridden_score_defaults_to_independent_daily_cross_sections(self):
+        from ashare_quant.quality import membership
+        from ashare_quant.strategies.momentum import Strategy
+
+        seen = []
+
+        class CrossSection(Strategy):
+            @staticmethod
+            def score(sample, args):
+                seen.append(sample.index.tolist())
+                return sample.close.rank(pct=True)
+
+        self._write_field(self.codes[0], "close", [10.0] * 12 + [np.nan] + [10.0] * 27)
+        spans = membership(self.data, "csi300", self.days)
+        with patch.object(factor, "load_signal", return_value=CrossSection):
+            scores, _ = factor._score_matrix(self.data, self.days, self.codes, spans,
+                                             11, 14, "momentum", {"lookback": 5})
+        self.assertEqual(seen, [self.codes, self.codes[1:], self.codes])
+        np.testing.assert_array_equal(scores[:, 0], [0.1, np.nan, 0.1])
 
     def test_research_and_backtest_use_the_same_scores(self):
         import pandas as pd

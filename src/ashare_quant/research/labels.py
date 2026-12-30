@@ -80,20 +80,19 @@ def forward_returns(data, days, codes, signal_left, signal_right, horizons=DEFAU
     for col, code in enumerate(codes):
         opens[:, col] = quotes(data, code, "open", entry_left, exit_right, len(days))
 
-    valid_open = np.isfinite(opens) & (opens > 0)
-    clean_opens = np.where(valid_open, opens, np.nan)
+    # Invalid entries and exits propagate as NaN without a separate mask per horizon.
+    opens[~np.isfinite(opens) | (opens <= 0)] = np.nan
 
     returns = {}
     for h in horizons:
         mat = np.full((t_count, s_count), np.nan, dtype=np.float64)
         usable = min(t_count, max(0, open_len - h))
         if usable > 0:
-            entry = clean_opens[:usable, :]
-            exit_px = clean_opens[h:h + usable, :]
-            both = np.isfinite(entry) & np.isfinite(exit_px)
-            with np.errstate(divide="ignore", invalid="ignore"):
-                ratio = np.where(both, exit_px / entry - 1.0, np.nan)
-            mat[:usable, :] = np.where(np.isfinite(ratio), ratio, np.nan)
+            target = mat[:usable]
+            with np.errstate(over="ignore", invalid="ignore"):
+                np.divide(opens[h:h + usable], opens[:usable], out=target)
+                target -= 1.0
+            target[~np.isfinite(target)] = np.nan
         returns[h] = mat
 
     return ForwardLabels(

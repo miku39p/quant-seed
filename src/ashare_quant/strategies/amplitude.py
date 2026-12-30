@@ -1,6 +1,6 @@
 """Rank by the mean intraday range relative to the previous close."""
 
-from ._base import EqualWeightStrategy
+from ._base import EqualWeightStrategy, rowwise
 
 DAILY_RANGE = "($high - $low) / Ref($close, 1)"
 
@@ -20,6 +20,7 @@ class Strategy(EqualWeightStrategy):
         }
 
     @staticmethod
+    @rowwise
     def score(sample, args):
         import numpy as np
 

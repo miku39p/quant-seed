@@ -5,6 +5,35 @@ class InsufficientCandidates(ValueError):
     """Not enough eligible instruments to form this selection."""
 
 
+def rowwise(score):
+    """Opt in only when each output depends exclusively on the same input row."""
+    score.rowwise = True
+    return score
+
+
+def rank_scores(sample, args, score, *, scores_out=None):
+    """Rank a single signal day, keeping all valid scores in input order for display."""
+    import numpy as np
+
+    close = sample.close.to_numpy()
+    valid = sample.loc[np.isfinite(close) & (close > 0)]
+    scores = score(valid, args)
+    if not scores.index.equals(valid.index):
+        scores = scores.reindex(valid.index)
+    finite = np.isfinite(scores.to_numpy())
+    if not finite.all():
+        scores = scores.loc[finite]
+    if len(scores) < args.count:
+        raise InsufficientCandidates(f"有效成分仅 {len(scores)} 只，不足以选出 {args.count} 只")
+    if scores_out is not None:
+        scores_out.append(scores.rename("score").astype(float))
+    # Keep code order for ties, including when every eligible stock is selected.
+    if not scores.index.is_monotonic_increasing:
+        scores = scores.sort_index()
+    picks = scores.sort_values(ascending=False, kind="stable").head(args.count)
+    return valid.loc[picks.index].assign(score=picks)
+
+
 class EqualWeightStrategy:
     """子类提供行情字段和逐股分数。分数越高，买入优先级越高。"""
 
@@ -20,14 +49,4 @@ class EqualWeightStrategy:
 
     @classmethod
     def rank_targets(cls, sample, args, *, scores_out=None):
-        import numpy as np
-
-        valid = sample.loc[np.isfinite(sample.close) & (sample.close > 0)]
-        scores = cls.score(valid, args).reindex(valid.index)
-        ranked = valid.assign(score=scores).loc[np.isfinite(scores)]
-        if len(ranked) < args.count:
-            raise InsufficientCandidates(f"有效成分仅 {len(ranked)} 只，不足以选出 {args.count} 只")
-        if scores_out is not None:
-            scores_out.append(ranked["score"].astype(float))
-        # 先按代码排序，让并列的排序结果可复现。
-        return ranked.sort_index().nlargest(args.count, "score")
+        return rank_scores(sample, args, cls.score, scores_out=scores_out)

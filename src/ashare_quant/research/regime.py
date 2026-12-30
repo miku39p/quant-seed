@@ -13,10 +13,11 @@ from .factor import (
     MAX_GROUPS,
     MIN_GROUPS,
     _Horizon,
+    _block_scores,
     _blocks,
     _evaluate_horizon,
-    _item_scores,
     _parse_iso_date,
+    _prepare_scorer,
     _safe_float,
     _window,
 )
@@ -367,6 +368,7 @@ def evaluate_factor_regimes(
     from .. import qlib_ops
 
     with qlib_ops.session(provider_uri=str(data.resolve())):
+        scorers = [_prepare_scorer(days, left, item) for item in parsed]
         for a, b, members in _blocks(spans, codes, left, right):
             labels = forward_returns(data, days, codes, a, b, (horizon_val,))
             entry_rule = labels.entry_rule
@@ -378,8 +380,7 @@ def evaluate_factor_regimes(
                 if r_idx:
                     total_const_state[s] += int(members[r_idx].sum())
 
-            for k, item in enumerate(parsed):
-                scores, meta = _item_scores(data, days, codes, spans, a, b, item)
+            for k, (scores, meta) in enumerate(_block_scores(days, codes, spans, a, b, scorers)):
                 if a == left:
                     label = meta["title"]
                     if any(m["label"] == label for m in metas):

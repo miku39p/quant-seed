@@ -1,6 +1,6 @@
 """Rank by the same-day candle body relative to the open."""
 
-from ._base import EqualWeightStrategy
+from ._base import EqualWeightStrategy, rowwise
 
 
 class Strategy(EqualWeightStrategy):
@@ -15,6 +15,7 @@ class Strategy(EqualWeightStrategy):
         return {"open": "$open"}
 
     @staticmethod
+    @rowwise
     def score(sample, args):
         import numpy as np
 

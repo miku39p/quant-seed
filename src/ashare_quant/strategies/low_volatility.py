@@ -1,6 +1,6 @@
 """按回看期内日收益率波动率从低到高选股。"""
 
-from ._base import EqualWeightStrategy
+from ._base import EqualWeightStrategy, rowwise
 
 
 class Strategy(EqualWeightStrategy):
@@ -14,6 +14,7 @@ class Strategy(EqualWeightStrategy):
         }
 
     @staticmethod
+    @rowwise
     def score(sample, args):
         import numpy as np
 

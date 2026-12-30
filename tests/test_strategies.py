@@ -2,6 +2,7 @@
 
 import tempfile
 import unittest
+from contextlib import chdir
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -13,6 +14,9 @@ from ashare_quant import strategies
 
 
 class StrategyTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(chdir(self.enterContext(tempfile.TemporaryDirectory())))
+
     def test_discover_new_file(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(strategies, "__path__", [tmp]):
             Path(tmp, "_helper.py").touch()
@@ -58,6 +62,17 @@ class StrategyTests(unittest.TestCase):
         picks = strategies.load("double_ma").rank_targets(sample, SimpleNamespace(slow=20, count=2))
         self.assertEqual(picks.index.tolist(), [0, 2])
         self.assertAlmostEqual(picks.score.iloc[0], 0.2)
+
+    def test_ties_respect_code_order_at_cutoff_and_with_full_selection(self):
+        codes = [f"SH{600000 + i}" for i in reversed(range(60))]
+        sample = pd.DataFrame({"close": [10 + i % 3 for i in range(60)], "previous": 10}, index=codes)
+        expected = sorted(codes, key=lambda code: (-sample.at[code, "close"], code))
+        for count in (7, 60):
+            all_scores = []
+            picks = strategies.load("momentum").rank_targets(
+                sample, SimpleNamespace(count=count), scores_out=all_scores)
+            self.assertEqual(picks.index.tolist(), expected[:count])
+            self.assertEqual(all_scores[0].index.tolist(), codes)
 
     def test_strategy_library_metadata_and_scores(self):
         from ashare_quant.research import validate_expressions

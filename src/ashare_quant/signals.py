@@ -8,6 +8,7 @@ from bisect import bisect_right
 from collections import defaultdict
 from datetime import date, timedelta
 from decimal import Decimal
+from itertools import repeat
 from pathlib import Path
 
 import pandas as pd
@@ -176,15 +177,17 @@ def _limit_status(code: str, signal_day: date, raw_close: float, prev_adj: float
 
 def _quotes(sample, day):
     quotes = {}
-    for code, row in sample.iterrows():
-        close, factor, prev = map(float, (row["$close"], row["$factor"], row[PREVIOUS]))
+    amounts = sample.get("$amount", repeat(0.0, len(sample)))
+    rows = zip(sample.index, sample["$close"], sample["$factor"], sample[PREVIOUS], amounts, strict=True)
+    for code, close, factor, prev, amount in rows:
+        close, factor, prev = float(close), float(factor), float(prev)
         if not all(math.isfinite(x) and x > 0 for x in (close, factor)):
             continue
         cents = math.floor(close / factor * 100 + 0.5)
         if cents < 1:
             continue
         change = round(close / prev - 1, 6) if math.isfinite(prev) and prev > 0 else None
-        quotes[code] = dict(cents=cents, amount=float(row.get("$amount", 0)), daily_change=change,
+        quotes[code] = dict(cents=cents, amount=float(amount), daily_change=change,
                             status=_limit_status(code, day, cents / 100, prev, factor))
     return quotes
 
