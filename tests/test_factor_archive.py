@@ -1,8 +1,5 @@
 """Factor research archive: auto-archiving, listing, editing, deletion and comparison."""
 
-import asyncio
-import http.client as http_client
-import json
 import sqlite3
 import tempfile
 import unittest
@@ -12,31 +9,12 @@ from urllib.parse import quote
 from pathlib import Path
 
 import numpy as np
-import uvicorn
 
 from ashare_quant.cli import parse_args
 from ashare_quant.web import factor_archive
 from ashare_quant.web.app import create_app
 
-from test_web import LOCAL, _server_for
-
-
-async def call(app, method, path, body=None):
-    port = _server_for(app)
-    conn = http_client.HTTPConnection("127.0.0.1", port, timeout=20)
-    try:
-        headers = {"host": LOCAL, "origin": "http://" + LOCAL, "content-type": "application/json",
-                   "x-quant-seed": "1"}
-        raw = None if body is None and method == "GET" else json.dumps(body if body is not None else {}).encode()
-        conn.request(method, path, raw, headers)
-        response = conn.getresponse()
-        data = response.read()
-        try:
-            return response.status, json.loads(data)
-        except ValueError:
-            return response.status, data.decode(errors="replace")
-    finally:
-        conn.close()
+from tests.web_client import call
 
 
 class FactorArchiveTests(unittest.TestCase):
@@ -67,7 +45,7 @@ class FactorArchiveTests(unittest.TestCase):
         self.app = create_app(parse_args(["serve", "--data", "."]))
 
     def request(self, method, path, body=None):
-        return asyncio.run(call(self.app, method, path, body))
+        return call(self.app, method, path, body)
 
     def single(self, **extra):
         days = self.days

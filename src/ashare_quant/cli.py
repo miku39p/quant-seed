@@ -328,7 +328,7 @@ def _execute(args, progress, raw, run_id, name, batch):
                     actual.start = date.fromisoformat(change["start"])
                     active_period = prepare_period(actual)
 
-                def step(day, total):
+                def step(day, total, display=display, account=account):
                     stage = f"模拟第 {day}/{total} 日" if day else "准备行情"
                     progress(run_id, f"{display} · {stage}", int(99 * (account + day / total) / total_accounts))
 

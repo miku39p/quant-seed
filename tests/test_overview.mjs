@@ -2,18 +2,20 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import test from 'node:test';
 import vm from 'node:vm';
+import {appContext} from './support/app.mjs';
 
 const read = file=>readFile(new URL('../src/ashare_quant/web/static/'+file+'.js',import.meta.url),'utf8');
-const app=await read('app'), overview=(await read('overview')).replace('export async','async');
+const overview=(await read('overview')).replace('export async','async');
 
 function setup(data,hash='#research'){
-  const nodes={}, location={hash};
-  const get=id=>nodes[id]??={scrollIntoView(){}};
-  const ctx=vm.createContext({document:{getElementById:get},version:1,location,URLSearchParams,
-    history:{replaceState:(_,__,value)=>{location.hash=value;}},money:String,
+  const location={hash};
+  const ctx=appContext({location,history:{replaceState:(_,__,value)=>{location.hash=value;}},
     api:async path=>{assert.equal(path,'research/overview');return data;}});
-  vm.runInContext(app.slice(0,app.indexOf('const created ='))+overview,ctx);
-  return {ctx,get,location};
+  // The module has its own lexical bindings, including a local link() helper.
+  vm.runInContext(`{ ${overview}
+    Object.assign(globalThis,{researchPage,groups,preview,review});
+  }`,ctx);
+  return {ctx,get:ctx.$,location};
 }
 
 const data={created:100, reviews:[

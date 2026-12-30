@@ -4,6 +4,7 @@ import hashlib
 import json
 import tempfile
 import os
+import tomllib
 import unittest
 from email.parser import BytesParser
 from pathlib import Path
@@ -14,6 +15,13 @@ from scripts import build_release
 
 
 class ReleaseTests(unittest.TestCase):
+    def test_visible_version_matches_project(self):
+        root = build_release.ROOT
+        project = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+        for path in ("README.md", "src/ashare_quant/web/static/index.html"):
+            with self.subTest(path=path):
+                self.assertIn("v" + project["version"], (root / path).read_text(encoding="utf-8"))
+
     def test_rejects_uncommitted_qlib(self):
         with patch.object(build_release, "git", side_effect=["abc", " M qlib/data/data.py"]):
             with self.assertRaisesRegex(SystemExit, "未提交"):

@@ -14,11 +14,11 @@ import pandas as pd
 from starlette.testclient import TestClient
 
 from ashare_quant import paper, risk
-from ashare_quant.backtest import make_plan, prepare_period, simulate
+from ashare_quant.backtest import make_plan, prepare_period
 from ashare_quant.cli import parse_args, run_experiment
 from ashare_quant.config import parse_config
 from ashare_quant.signals import generate_signals
-from ashare_quant.web import results, signal_tracks
+from ashare_quant.web import signal_tracks
 from ashare_quant.web.app import create_app
 
 

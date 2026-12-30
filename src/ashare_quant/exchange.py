@@ -12,6 +12,13 @@ from .rules import (ACTION_THRESHOLD, RULESET, TICK_CNY, corporate_action, infer
                     affordable_shares, opening_bounds, price_bounds, round_fee, rule_for, slipped_price,
                     trade_fee, whole_shares)
 
+# Keep the trading-rule imports used by existing callers of this module.
+__all__ = [
+    "ACTION_THRESHOLD", "RULESET", "TICK_CNY", "OpenExchange", "corporate_action", "infer_action",
+    "price_bounds", "round_fee", "rule_for", "trade_fee", "affordable_shares", "opening_bounds",
+    "slipped_price", "whole_shares", "PREVIOUS_AMOUNT", "PREVIOUS", "ADJ_FACTOR",
+]
+
 PREVIOUS_AMOUNT = "Ref($amount, 1)"
 PREVIOUS = "Ref($close, 1)"
 # Qlib trades in whole shares at unadjusted prices. The adjustment factor is kept here.

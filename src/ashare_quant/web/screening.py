@@ -583,7 +583,7 @@ def _execute(job, payload, progress):
                        periods=[dict(start=w["start"], end=w["end"]) for w in plan["windows"]],
                        **{k: plan[k] for k in ("cash", "benchmark", "trading")})
 
-        def update(_, stage, pct):
+        def update(_, stage, pct, item=item, i=i):
             progress(None, f"{item['title']} · {stage}", 40 + int(59*(i+pct/100)/len(kept)))
 
         try:

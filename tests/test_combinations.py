@@ -1,4 +1,3 @@
-import asyncio
 import io
 import tempfile
 import unittest
@@ -13,9 +12,9 @@ from ashare_quant.cli import parse_args
 from ashare_quant.research import lab
 from ashare_quant.web import candidates, combinations as combo, jobs, screening
 from ashare_quant.web.app import create_app
-from test_candidates import MEAN_IDEA, MEAN_SPEC, MOMENTUM_SPEC
-from test_factor_lab import call
-from test_screening import fixture
+from tests.test_candidates import MEAN_IDEA, MEAN_SPEC, MOMENTUM_SPEC
+from tests.web_client import call
+from tests.test_screening import fixture
 
 
 class SearchTests(unittest.TestCase):
@@ -106,7 +105,7 @@ class CombinationFlow(unittest.TestCase):
                           rules=dict(window=2, excess=.05, drawdown=.1, execution=1000, fees=100))
 
     def req(self, path, body=None, expected=200):
-        status, data = asyncio.run(call(self.app, "POST" if body else "GET", "/api/"+path, body))
+        status, data = call(self.app, "POST" if body else "GET", "/api/"+path, body)
         self.assertEqual(status, expected, data)
         return data
 

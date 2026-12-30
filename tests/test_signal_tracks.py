@@ -1,6 +1,5 @@
 """Backtest-bound signal records and their automated lifecycle."""
 
-import asyncio
 import json
 import tempfile
 import unittest
@@ -14,7 +13,7 @@ from ashare_quant.web import jobs, results, signal_tracks
 from ashare_quant.web.app import create_app
 from ashare_quant.web.resources import Resources
 from tests.test_signals import make_snapshot
-from tests.test_web import RUN, http
+from tests.web_client import RUN, http
 
 
 class SignalTrackTests(unittest.TestCase):
@@ -44,7 +43,7 @@ class SignalTrackTests(unittest.TestCase):
             write_json(out / "metrics.json", {"fills": 1})
 
     def request(self, url="", body=None, code=200, **kwargs):
-        status, raw = asyncio.run(http(self.app, "/api/signals/records" + url, body, **kwargs))
+        status, raw = http(self.app, "/api/signals/records" + url, body, **kwargs)
         self.assertEqual(status, code, raw)
         if status != 403:
             return json.loads(raw)

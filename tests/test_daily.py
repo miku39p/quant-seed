@@ -1,6 +1,5 @@
 """Daily research uses a published snapshot, the real queue, and the regular Qlib screen."""
 
-import asyncio
 import io
 import json
 import tempfile
@@ -16,8 +15,8 @@ from ashare_quant.research import lab
 from ashare_quant.web import ai_config, candidates, daily, factor_ai, jobs, research_memory, screening
 from ashare_quant.web.app import create_app
 from ashare_quant.web.resources import Resources
-from test_screening import fixture
-from test_web import http
+from tests.test_screening import fixture
+from tests.web_client import http
 
 
 class DailyTests(unittest.TestCase):
@@ -39,7 +38,7 @@ class DailyTests(unittest.TestCase):
                          snapshot=snapshot.current().name, provider=ai_config.status())
 
     def request(self, body=None, expected=200, query=""):
-        status, raw = asyncio.run(http(self.app, "/api/factor/daily" + query, body))
+        status, raw = http(self.app, "/api/factor/daily" + query, body)
         self.assertEqual(status, expected, raw[:300])
         return json.loads(raw)
 
@@ -52,7 +51,7 @@ class DailyTests(unittest.TestCase):
 
     def test_overview_reviews_and_direct_access_across_pages(self):
         def reports():
-            status, raw = asyncio.run(http(self.app, "/api/research/overview"))
+            status, raw = http(self.app, "/api/research/overview")
             self.assertEqual(status, 200)
             return json.loads(raw)["reviews"]
 

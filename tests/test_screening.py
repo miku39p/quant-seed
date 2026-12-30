@@ -1,6 +1,5 @@
 """Automatic screening on a deterministic local snapshot, including real Qlib reports."""
 
-import asyncio
 import io
 import json
 import tempfile
@@ -17,9 +16,9 @@ from ashare_quant.cli import parse_args, run_experiment
 from ashare_quant.research.lab import create_factor, delete_factor
 from ashare_quant.web import jobs, results, screening
 from ashare_quant.web.app import create_app
-from test_backtest import case
-from test_factor_lab import MEAN_CLOSE
-from test_web import http
+from tests.test_backtest import case
+from tests.test_factor_lab import MEAN_CLOSE
+from tests.web_client import http
 
 
 def fixture(**case_options):
@@ -60,7 +59,7 @@ class ScreeningTests(unittest.TestCase):
         self.app = create_app(parse_args(["serve", "--data", "snapshot"]))
 
     def request(self, body=None, expected=200, path="factor/screens"):
-        status, raw = asyncio.run(http(self.app, "/api/" + path, body))
+        status, raw = http(self.app, "/api/" + path, body)
         self.assertEqual(status, expected, raw[:300])
         return json.loads(raw)
 

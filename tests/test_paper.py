@@ -1,6 +1,5 @@
 """Paper accounts bound to capital-free signal tracks: sessions, switching, logs and pending orders."""
 
-import asyncio
 import io
 import json
 import shutil
@@ -21,7 +20,7 @@ from ashare_quant.web import paper as desk
 from ashare_quant.web.app import create_app
 from ashare_quant.web.resources import Resources
 from tests.test_backtest import snapshot
-from tests.test_web import http
+from tests.web_client import http
 
 FIRST = "2025-01-08"
 NEXT = "2025-01-09"
@@ -549,7 +548,7 @@ class PaperTests(unittest.TestCase):
         app = create_app(parse_args(["serve", "--data", "."]))
 
         def request(path="/api/paper", body=None, expected=200, **options):
-            status, data = asyncio.run(http(app, path, body, **options))
+            status, data = http(app, path, body, **options)
             self.assertEqual(status, expected, data[:250])
             return json.loads(data) if status == 200 and path.startswith("/api") else data
 
@@ -791,13 +790,13 @@ class PaperTests(unittest.TestCase):
 
         # 7) HTTP /api/paper/preview and opening without benchmark (uses default benchmark).
         app = create_app(parse_args(["serve", "--data", str(self.root)]))
-        status, raw = asyncio.run(http(app, f"/api/paper/preview?track_id={track5}&start=2025-01-15"))
+        status, raw = http(app, f"/api/paper/preview?track_id={track5}&start=2025-01-15")
         self.assertEqual(status, 200, raw)
         self.assertEqual(json.loads(raw)["first_signal"], "2025-01-17")
-        status, raw = asyncio.run(http(app, "/api/paper/preview?track_id=bad&start=2025-01-15"))
+        status, raw = http(app, "/api/paper/preview?track_id=bad&start=2025-01-15")
         self.assertEqual(status, 400, raw)
-        status, raw = asyncio.run(http(app, "/api/paper", dict(
-            action="open", name="无基准开户", track_id=track5, start="2025-01-15", cash=50000, auto=False)))
+        status, raw = http(app, "/api/paper", dict(
+            action="open", name="无基准开户", track_id=track5, start="2025-01-15", cash=50000, auto=False))
         self.assertEqual(status, 200, raw)
         self.assertEqual(paper.overview(self.root)["accounts"][0]["benchmark"], paper.DEFAULT_BENCHMARK)
 

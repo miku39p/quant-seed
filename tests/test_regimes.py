@@ -1,6 +1,5 @@
 """Market regime identification, causal invariance, rule persistence, and regime-conditioned analysis tests."""
 
-import asyncio
 import csv
 import io
 import json
@@ -20,7 +19,7 @@ from ashare_quant.research import (
 )
 from ashare_quant.web import jobs
 from ashare_quant.web.app import create_app
-from test_factor_lab import call
+from tests.web_client import call
 
 
 def _make_calendar(n_days, start=date(2025, 1, 2)):
@@ -301,7 +300,7 @@ class RegimeWebIntegrationTests(unittest.TestCase):
         self.app = create_app(parse_args(["serve", "--data", str(self.data)]))
 
     def req(self, method, path, body=None, expected=200):
-        status, data = asyncio.run(call(self.app, method, "/api/" + path, body))
+        status, data = call(self.app, method, "/api/" + path, body)
         self.assertEqual(status, expected, data)
         return data
 

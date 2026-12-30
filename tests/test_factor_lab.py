@@ -1,7 +1,5 @@
 """Custom factor lab: composition, explanations, persistence and evaluation."""
 
-import asyncio
-import http.client as http_client
 import json
 import tempfile
 import unittest
@@ -28,24 +26,7 @@ from ashare_quant.research.lab import (
 )
 from ashare_quant.web.app import create_app
 from ashare_quant.web.models import catalog
-from test_web import LOCAL, _server_for
-
-
-async def call(app, method, path, body=None):
-    conn = http_client.HTTPConnection("127.0.0.1", _server_for(app), timeout=20)
-    try:
-        headers = {"host": LOCAL, "origin": "http://" + LOCAL, "content-type": "application/json",
-                   "x-quant-seed": "1"}
-        raw = None if body is None and method == "GET" else json.dumps(body if body is not None else {}).encode()
-        conn.request(method, path, raw, headers)
-        response = conn.getresponse()
-        data = response.read()
-        try:
-            return response.status, json.loads(data)
-        except ValueError:
-            return response.status, data.decode(errors="replace")
-    finally:
-        conn.close()
+from tests.web_client import call
 
 
 LOOKBACK = {
@@ -288,7 +269,7 @@ class FactorLabApiTests(unittest.TestCase):
         self.app = create_app(parse_args(["serve", "--data", "."]))
 
     def request(self, method, path, body=None):
-        return asyncio.run(call(self.app, method, path, body))
+        return call(self.app, method, path, body)
 
     def test_lab_api_preview_save_and_catalog(self):
         status, cat = self.request("GET", "/api/factor/lab")

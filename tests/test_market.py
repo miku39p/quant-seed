@@ -3,6 +3,7 @@
 import hashlib
 import io
 import json
+import sqlite3
 import struct
 import tarfile
 import tempfile
@@ -11,7 +12,9 @@ import unittest
 from contextlib import chdir
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import call, patch
+from urllib.error import HTTPError, URLError
+from urllib.request import Request
 
 from ashare_quant.cli import parse_args
 from ashare_quant.config import UNIVERSES
@@ -48,6 +51,48 @@ def metadata(blob, tag=NEW):
                  digest="sha256:" + hashlib.sha256(blob).hexdigest())
     manifest = dict(name=github.MANIFEST, state="uploaded", size=1, digest=None)
     return dict(tag_name=tag, draft=False, prerelease=False, assets=[asset, manifest])
+
+
+class GitHubTransportTests(unittest.TestCase):
+    def test_fetch_retries_transient_errors_and_returns_the_stream(self):
+        response = io.BytesIO(b"release")
+        unavailable = HTTPError(github.LATEST, 503, "Unavailable", {}, io.BytesIO())
+        with patch.object(github, "build_opener") as build, patch.object(github.time, "sleep") as sleep:
+            opener = build.return_value
+            opener.open.side_effect = [URLError("offline"), unavailable, response]
+            with github.fetch(github.LATEST) as stream:
+                self.assertEqual(stream.read(), b"release")
+            self.assertTrue(unavailable.closed)
+            self.assertEqual(sleep.call_args_list, [call(1), call(2)])
+            self.assertEqual(build.call_args_list, [call(github.ReleaseRedirect)] * 3)
+            request = opener.open.call_args.args[0]
+            self.assertEqual(request.full_url, github.LATEST)
+            self.assertEqual(request.get_header("Accept-encoding"), "identity")
+
+    def test_fetch_rejects_permanent_errors_and_limits_retries(self):
+        for code, message, attempts in [(403, "拒绝", 1), (429, "频繁", 1), (404, "HTTP 404", 1),
+                                        (502, "HTTP 502", 3), (None, "无法连接", 3)]:
+            with (self.subTest(code=code), patch.object(github, "build_opener") as build,
+                  patch.object(github.time, "sleep") as sleep):
+                opener = build.return_value
+                opener.open.side_effect = [HTTPError(github.LATEST, code, "error", {}, io.BytesIO())
+                                           if code else TimeoutError() for _ in range(attempts)]
+                with self.assertRaisesRegex(ValueError, message):
+                    github.fetch(github.LATEST)
+                self.assertEqual(opener.open.call_count, attempts)
+                self.assertEqual(sleep.call_count, attempts - 1)
+
+    def test_redirect_only_accepts_exact_https_release_hosts(self):
+        def redirect(url):
+            return github.ReleaseRedirect().redirect_request(Request(github.LATEST), None, 302, "", {}, url)
+
+        for host in ("github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"):
+            url = f"https://{host}/asset?token=example"
+            self.assertEqual(redirect(url).full_url, url)
+        for url in ("http://github.com/", "https://github.com.invalid/", "https://github.com@invalid/",
+                    "https://user@github.com/", "https://github.com:8443/", "//github.com/file"):
+            with self.subTest(url=url), self.assertRaisesRegex(ValueError, "重定向"):
+                redirect(url)
 
 
 class MarketFixture(unittest.TestCase):
@@ -141,6 +186,37 @@ class MarketTests(MarketFixture):
             jobs.enqueue(db, dict(name="待处理"), 10)
             db.commit()
             self.assertTrue(jobs.has_pending())
+
+    def test_split_updater_reads_checkpointed_queue_without_creating_sidecars(self):
+        # Simulate a read-only mount even when the test process can override chmod.
+        connect = sqlite3.connect
+        denied = sqlite3.OperationalError("cannot create WAL sidecars")
+        denied.sqlite_errorcode = sqlite3.SQLITE_READONLY
+
+        def readonly(uri, /, **options):
+            self.assertIn("?mode=ro", uri)
+            if "&immutable=1" not in uri:
+                raise denied
+            return connect(uri, **options)
+
+        state = Path("state")
+        for pending in (False, True):
+            if pending:
+                with jobs.database() as db:
+                    jobs.enqueue(db, dict(name="等待回测"), 10)
+            self.assertFalse(list(state.glob("jobs.db-*")))
+            with patch.object(sqlite3, "connect", side_effect=readonly):
+                self.assertEqual(jobs.has_pending(), pending)
+            self.assertFalse(list(state.glob("jobs.db-*")))
+
+        # An unreadable live WAL must block an update even when the main file looks idle.
+        with jobs.database() as db:
+            db.execute("DELETE FROM jobs")
+            db.commit()
+            self.assertTrue((state / "jobs.db-wal").exists())
+            with patch.object(sqlite3, "connect", side_effect=readonly) as attempt:
+                self.assertTrue(jobs.has_pending())
+                self.assertEqual(attempt.call_count, 1)
 
     def test_invalid_release_is_never_downloaded(self):
         for change in (dict(draft=True), dict(prerelease=True), dict(tag_name="../bad"), dict(assets=[]),
@@ -275,6 +351,27 @@ class MarketTests(MarketFixture):
             self.assertEqual(self.job()["state"], "failed")
             self.assertEqual(snapshot.current(), self.old)
         self.assertFalse((snapshot.ROOT / "escape").exists())
+
+    def test_reject_special_duplicate_and_oversized_archive_members(self):
+        for kind in (tarfile.LNKTYPE, tarfile.FIFOTYPE, tarfile.CHRTYPE, tarfile.BLKTYPE):
+            item = tarfile.TarInfo("qlib_bin/instruments/extra.txt")
+            item.type, item.linkname = kind, "qlib_bin/calendars/day.txt"
+            with self.subTest(kind=kind):
+                self.blob = archive(item)
+                self.doc = metadata(self.blob)
+                self.assertEqual(self.job()["state"], "failed")
+                self.assertEqual(snapshot.current(), self.old)
+
+        duplicate = tarfile.TarInfo("qlib_bin/calendars/day.txt")
+        oversized = tarfile.TarInfo("qlib_bin/instruments/extra.txt")
+        oversized.size = 8 * github.MIB + 1
+        for item in (duplicate, oversized):
+            with self.subTest(name=item.name):
+                self.blob = archive(item)
+                self.doc = metadata(self.blob)
+                self.assertEqual(self.job()["state"], "failed")
+                self.assertEqual(snapshot.current(), self.old)
+                self.assertFalse((snapshot.ROOT / NEW).exists())
 
     def test_restart_discards_partial_work_only(self):
         partial = snapshot.ROOT / ".incoming-abcdefgh"

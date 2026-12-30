@@ -195,7 +195,7 @@ class PortfolioStrategy(BaseStrategy):
     def post_exe_step(self, execute_result):
         if self.progress:
             self.progress(self.trade_calendar.get_trade_step(), self.trade_calendar.get_trade_len())
-        for order, value, cost, price in execute_result:
+        for order, value, cost, _price in execute_result:
             audit = self.trade_exchange.audit.pop((order.start_time, order.stock_id))
             status = "unfilled" if not value else ("filled" if audit["reason"] == "filled" else "reduced")
             self.orders.append(dict(

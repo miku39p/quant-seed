@@ -1633,7 +1633,7 @@ window.addEventListener('hashchange',()=>{
   for(const group of navGroups)group.open=false;
   return navigate();
 });
-(async()=>{
+document.addEventListener('DOMContentLoaded',async()=>{
   opts=await api('options');
   try{await poll();}catch{ $('health').textContent='任务状态暂不可用，稍后重试'; }
   await navigate();
@@ -1641,4 +1641,4 @@ window.addEventListener('hashchange',()=>{
     if(document.hidden)clearTimeout(timer);
     else {poll();if($('form'))refreshModels();}
   });
-})();
+},{once:true});

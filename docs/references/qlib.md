@@ -50,7 +50,7 @@ uv sync --locked --reinstall-package pyqlib
 
 1. 将要发布的 Qlib 源码提交到子模块，在主项目核对后用 `git add refs/qlib` 记录新指针。若改动了依赖，更新 `uv.lock`。正式发行前还要提交主项目改动并更新项目版本号。
 2. 在已完成开发安装的根目录执行 `uv run --frozen python scripts/build_release.py`。脚本要求主仓库与 Qlib 子模块工作区均干净，包括未跟踪且未被忽略的文件。Qlib 提交必须与主仓库索引一致，锁文件也需通过校验。主程序从当前 `src/` 构建，Qlib 从提交归档重新编译。已有同名产物时请先归档。
-3. 构建输出在 `dist/quant-seed-版本-提交号/`。主程序 wheel 精确依赖 `pyqlib==上游版本+quantseed.g完整提交号`。主程序包含构建时的 Git 和源码记录。发布目录的 `configs/runtime.json` 保留构建时的交易参数，自动清理和行情自动更新默认关闭。另有七份示例配置、配置 Schema、Qlib wheel、许可证和带 SHA-256 的 `requirements.txt`。在开发机可用 `RELEASE_DIR=实际发布目录 uv run --frozen python -m unittest discover -s tests -v` 验证产物。
+3. 构建输出在 `dist/quant-seed-版本-提交号/`。主程序 wheel 精确依赖 `pyqlib==上游版本+quantseed.g完整提交号`。主程序包含构建时的 Git 和源码记录。发布目录的 `configs/runtime.json` 保留构建时的交易参数，自动清理和行情自动更新默认关闭。另有七份示例配置、配置 Schema、Qlib wheel、许可证和带 SHA-256 的 `requirements.txt`。在开发机可用 `RELEASE_DIR=实际发布目录 uv run --locked python -m unittest tests.test_release -v` 验证产物。
 4. 将整个输出目录复制到目标机。Qlib 包含原生扩展，构建机和目标机需使用兼容的操作系统、CPU 架构和 Python 小版本。当前验证平台为 Linux x86-64。其他第三方依赖仍需从包索引下载，行情数据单独准备。
 
 在目标机进入复制好的目录，使用独立虚拟环境安装。下面的示例将行情快照放在 `/data/qlib/2026-12-14`。

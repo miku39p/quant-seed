@@ -2,10 +2,10 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import test from 'node:test';
 import vm from 'node:vm';
+import {appContext} from './support/app.mjs';
 
 const read = name=>readFile(new URL('../src/ashare_quant/web/static/'+name+'.js',import.meta.url),'utf8');
 const source=(await read('combinations')).replace('export async','async');
-const app=await read('app');
 const template={case:{portfolio:{universe:'csi300',interval:20,exposure:.95}},cash:60000,benchmark:'SH000300',trading:{}};
 const members=[1,2,3].map(id=>({id,title:'策略'+id,key:'custom_'+id,job:'job'+id,count:5,ref:'ref'+id,
   end:'2025-01-01',warmup:2,expression:'Mean($close, 3)'}));
@@ -14,12 +14,9 @@ const days=['2024-12-25','2024-12-26','2024-12-27','2024-12-30','2024-12-31','20
   '2025-01-03','2025-01-06','2025-01-07','2025-01-08'];
 
 function context(){
-  const nodes={};
-  const $=id=>nodes[id]??={};
-  const ctx=vm.createContext({version:1,page:{},$,location:{},num:String,esc:String,fmt:String,money:String,
-    riskSummaryText:()=>'',pill:String,colored:String,pct:String,table:(_titles,rows)=>JSON.stringify(rows),
+  const ctx=appContext({riskSummaryText:()=>'',table:(_titles,rows)=>JSON.stringify(rows),
     chart:()=>'<svg></svg>',opts:{first:'2024-01-02',last:'2026-01-02',snapshot:'s',universes:{},benchmarks:{}}});
-  vm.runInContext(app.slice(app.indexOf('const option='),app.indexOf('function modelOptions('))+source,ctx);
+  vm.runInContext(source,ctx);
   return ctx;
 }
 

@@ -3,7 +3,6 @@
 import math
 
 import numpy as np
-import pandas as pd
 from qlib.contrib.evaluate import risk_analysis
 
 from .config import ANNUAL_DAYS, RISK_FREE_RATE

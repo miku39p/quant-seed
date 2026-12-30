@@ -2,12 +2,12 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import test from 'node:test';
 import vm from 'node:vm';
+import {appContext} from './support/app.mjs';
 
 const source = await readFile(new URL('../src/ashare_quant/web/static/attribution.js', import.meta.url),'utf8');
-const app = await readFile(new URL('../src/ashare_quant/web/static/app.js', import.meta.url),'utf8');
 const config = JSON.parse(await readFile(new URL('../configs/strategies/allocation.json',import.meta.url),'utf8')).cases;
-const ctx = vm.createContext({opts:{models:{},universes:{csi300:"沪深 300"}},esc:String,num:String,corrColor:()=>'',riskSelectHtml:()=>''});
-vm.runInContext(source + app.slice(app.indexOf('const option='),app.indexOf('function totals()')),ctx);
+const ctx = appContext({opts:{models:{},universes:{csi300:"沪深 300"}},corrColor:()=>'',riskSelectHtml:()=>''});
+vm.runInContext(source,ctx);
 
 test('comparison inherits controls, starts with a fixed baseline and removes allocation from solo accounts',()=>{
   const c={key:'mix',config:structuredClone(config.minimum_variance),run:{options:{cash:150000,slippage_bps:5}}};
@@ -75,14 +75,12 @@ test('submit sends numeric allocation settings only for dynamic multi-strategy a
   const section={querySelector:lookup(fields),querySelectorAll:()=>signals};
   const form={isConnected:true,dataset:{},querySelector:()=>({}),querySelectorAll:()=>[section]};
   let posted;
-  const submit=vm.createContext({
-    location:{},notice(){},$:()=>({}),opts:{models:{momentum:{},double_ma:{}}},
+  const submit=appContext({
+    notice(){},opts:{models:{momentum:{},double_ma:{}}},
     FormData:class{get(k){return k==='name'?'test':'100000';}},
-    checkFields:()=>true,checkPeriods:()=>true,readPeriods:()=>[{}],costNames:{},
+    checkFields:()=>true,checkPeriods:()=>true,readPeriods:()=>[{}],
     enqueue:async data=>{posted=data.config.cases.mix.portfolio;}
   });
-  vm.runInContext(app.slice(app.indexOf('function readParams('),app.indexOf('function strategyMeta('))+
-    app.slice(app.indexOf('async function postForm('),app.indexOf('async function enqueue(')),submit);
   const post=()=>submit.postForm({preventDefault(){},target:form});
   await post();
   assert.deepEqual({...posted.allocation},{method:'minimum_variance',strength:75,window:45});

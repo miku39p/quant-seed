@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import test from 'node:test';
 import vm from 'node:vm';
+import {appContext} from './support/app.mjs';
 
 const read = name=>readFile(new URL('../src/ashare_quant/web/static/'+name+'.js',import.meta.url),'utf8');
 
@@ -44,4 +45,18 @@ test('lab parameters are scoped to their card and blank bounds stay absent',asyn
   assert.equal(draft.tree.name,'lookback');
   ctx.labRenameParam(draft,'lookback','constructor');
   assert.equal(params.constructor.default,7);
+});
+
+test('startup loads options before polling and rendering the initial route',async()=>{
+  const calls=[];
+  const ctx=appContext({
+    api:async path=>{calls.push(path);return {snapshot:'today'};},
+    poll:async()=>calls.push('poll'),
+    navigate:async()=>calls.push('navigate')
+  });
+  assert.deepEqual(calls,[]);
+  await ctx.listeners.DOMContentLoaded();
+  assert.deepEqual(calls,['options','poll','navigate']);
+  assert.equal(vm.runInContext('opts.snapshot',ctx),'today');
+  assert.equal(typeof ctx.listeners.visibilitychange,'function');
 });

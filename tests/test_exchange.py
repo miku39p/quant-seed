@@ -144,8 +144,8 @@ class RuleTests(unittest.TestCase):
             (12, "SH688001", Order.BUY, 12, 11.64),
         ]:
             quotes = {"$open": price, "Ref($close, 1)": 10, "$factor": 1, "$adj_factor": 0.5}
-            ex.get_quote_info = lambda *args: quotes[args[-1]]
-            ex.get_factor = lambda *args: quotes["$factor"]
+            ex.get_quote_info = lambda *args, quotes=quotes: quotes[args[-1]]
+            ex.get_factor = lambda *args, quotes=quotes: quotes["$factor"]
             for direction, deal in [(Order.BUY, buy), (Order.SELL, sell)]:
                 self.assertEqual(ex.check_stock_limit(code, day, day, direction), direction == blocked)
                 self.assertAlmostEqual(ex.get_deal_price(code, day, day, direction), deal)
@@ -162,7 +162,7 @@ class RuleTests(unittest.TestCase):
             # _update_limit divides float32 adjusted quotes by the factor. Prices arrive near a tick.
             quotes = {"$open": (raw * factor - 1e-8) / factor, "Ref($close, 1)": raw,
                       "$factor": 1, "$adj_factor": factor}
-            ex.get_quote_info = lambda *args: quotes[args[-1]]
+            ex.get_quote_info = lambda *args, quotes=quotes: quotes[args[-1]]
             ex.get_factor = lambda *args: 1
             for direction, expected in [(Order.BUY, buy), (Order.SELL, sell)]:
                 fill = ex.get_deal_price("SH600001", day, day, direction)

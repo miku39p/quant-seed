@@ -1,6 +1,5 @@
 """Candidate management lifecycle, screening traceability, duplicate detection and manual admission."""
 
-import asyncio
 import io
 import json
 import tempfile
@@ -14,9 +13,9 @@ from ashare_quant.cli import parse_args
 from ashare_quant.research import lab
 from ashare_quant.web import candidates, jobs, screening
 from ashare_quant.web.app import create_app
-from test_factor_lab import LOOKBACK, MEAN_CLOSE, call
-from test_web import http
-from test_screening import fixture
+from tests.test_factor_lab import LOOKBACK, MEAN_CLOSE
+from tests.web_client import call, http
+from tests.test_screening import fixture
 
 
 MEAN_SPEC = {
@@ -76,7 +75,7 @@ class CandidateTests(unittest.TestCase):
         self.app = create_app(parse_args(["serve", "--data", "snapshot"]))
 
     def req(self, method, path, body=None, expected=200):
-        status, data = asyncio.run(call(self.app, method, "/api/" + path, body))
+        status, data = call(self.app, method, "/api/" + path, body)
         self.assertEqual(status, expected, data)
         return data
 
@@ -180,8 +179,8 @@ class CandidateTests(unittest.TestCase):
 
     def test_skip_duplicates_replay_precedes_history_lookup(self):
         def submit(body, token, expected):
-            status, raw = asyncio.run(http(self.app, "/api/factor/screens", body,
-                                           extra={"idempotency-key": token}))
+            status, raw = http(self.app, "/api/factor/screens", body,
+                               extra={"idempotency-key": token})
             self.assertEqual(status, expected, raw)
             return json.loads(raw).get("id")
 

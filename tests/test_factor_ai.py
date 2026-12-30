@@ -1,6 +1,5 @@
 """Exercise the local demo and the provider boundary without external requests."""
 
-import asyncio
 import io
 import json
 import os
@@ -17,7 +16,7 @@ from ashare_quant.cli import parse_args
 from ashare_quant.research import lab
 from ashare_quant.web import ai_config, factor_ai, jobs
 from ashare_quant.web.app import create_app
-from test_web import http
+from tests.web_client import http
 
 
 class FactorAITests(unittest.TestCase):
@@ -32,7 +31,7 @@ class FactorAITests(unittest.TestCase):
         self.body = dict(mode="select", count=3, prompt="趋势市场")
 
     def request(self, body=None, path="factor/ai", expected=200):
-        status, raw = asyncio.run(http(self.app, "/api/" + path, body))
+        status, raw = http(self.app, "/api/" + path, body)
         self.assertEqual(status, expected, raw[:300])
         return json.loads(raw)
 

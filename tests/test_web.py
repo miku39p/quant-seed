@@ -1,99 +1,27 @@
 """Single-user HTTP, queue and historical artifact boundaries without external services."""
 
-import asyncio
-import atexit
-import http.client as http_client
 import json
 import sqlite3
-import socket
 import struct
-import sys
 import tempfile
 import threading
 import time
-import types
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import chdir
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-import uvicorn
+from starlette.testclient import TestClient
 
 from ashare_quant.cli import parse_args, write_json
 from ashare_quant.storage import sqlite_database
 from ashare_quant.web import candidates, jobs, results
 from ashare_quant.web.app import create_app, validate
 from ashare_quant.web.resources import Resources, load_resources
+from tests.web_client import BASE_URL, RUN, http
 
 ROOT = Path(__file__).resolve().parents[1]
-LOCAL = "127.0.0.1:8765"
-RUN = "backtest-20261216T080943136782Z"
-
-_SERVERS = {}
-_REAL_MONOTONIC = time.monotonic
-_REAL_TIME = time.time
-
-
-def _isolate_uvicorn_clock():
-    clock = types.ModuleType("time")
-    for name in dir(time):
-        setattr(clock, name, getattr(time, name))
-    clock.monotonic = _REAL_MONOTONIC
-    clock.time = _REAL_TIME
-    for module in tuple(sys.modules.values()):
-        if module is not None and getattr(module, "__name__", "").startswith("uvicorn."):
-            if getattr(module, "time", None) is time:
-                module.time = clock
-        elif module is not None and getattr(module, "__name__", "").startswith("asyncio."):
-            if getattr(module, "time", None) is time:
-                module.time = clock
-
-
-def _server_for(app):
-    if app in _SERVERS:
-        return _SERVERS[app][2]
-    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    listener.bind(("127.0.0.1", 0))
-    listener.listen(128)
-    port = listener.getsockname()[1]
-    _isolate_uvicorn_clock()
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, lifespan="off",
-                                           log_level="error", access_log=False))
-    thread = threading.Thread(target=lambda: server.run(sockets=[listener]), name="test-uvicorn", daemon=True)
-    thread.start()
-    deadline = _REAL_MONOTONIC() + 10
-    while not server.started and thread.is_alive() and _REAL_MONOTONIC() < deadline:
-        time.sleep(.01)
-    if not server.started:
-        server.should_exit = True
-        thread.join(2)
-        listener.close()
-        raise RuntimeError("Uvicorn 测试服务启动失败")
-    _SERVERS[app] = (server, thread, port)
-    return port
-
-
-@atexit.register
-def _stop_test_servers():
-    for server, thread, _ in _SERVERS.values():
-        server.should_exit = True
-        thread.join(2)
-
-
-async def http(app, path, body=None, host=LOCAL, origin="http://" + LOCAL, extra=None):
-    headers = {"host": host, "origin": origin, "content-type": "application/json",
-               "x-quant-seed": "1", **(extra or {})}
-    path, _, query = path.partition("?")
-    conn = http_client.HTTPConnection("127.0.0.1", _server_for(app), timeout=10)
-    try:
-        raw = None if body is None else json.dumps(body).encode()
-        conn.request("GET" if body is None else "POST", path + ("?" + query if query else ""), raw, headers)
-        response = conn.getresponse()
-        return response.status, response.read()
-    finally:
-        conn.close()
 
 
 class WebTests(unittest.TestCase):
@@ -115,6 +43,22 @@ class WebTests(unittest.TestCase):
         path = Path("features") / code / "close.day.bin"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(struct.pack(f"<{len(values)+1}f", 0, *values))
+
+    def test_lifespan_starts_and_stops_local_workers(self):
+        # A full startup must create the database before accepting a request.
+        with chdir(self.enterContext(tempfile.TemporaryDirectory())), patch.dict(
+                "os.environ", QUANT_SEED_EXTERNAL_UPDATER="0"):
+            app = create_app(parse_args(["serve"]))
+            names = {"backtest-queue", "market-update", "paper-accounts"}
+            before = set(threading.enumerate())
+            with TestClient(app, base_url=BASE_URL) as client:
+                self.assertTrue(Path("state/jobs.db").is_file())
+                self.assertEqual(client.get("/api/jobs").status_code, 200)
+                workers = [t for t in threading.enumerate() if t not in before and t.name in names]
+                self.assertCountEqual([t.name for t in workers], names)
+            self.assertFalse(any(t.is_alive() for t in workers))
+            with jobs.engine_lock("server"):
+                pass
 
     def test_research_overview_without_accounts_or_candidates(self):
         self.assertEqual(self.request("/static/overview.js")[0], 200)
@@ -216,7 +160,7 @@ class WebTests(unittest.TestCase):
         self.assertFalse(jobs.recent())
 
     def request(self, *args, **kwargs):
-        return asyncio.run(http(self.app, *args, **kwargs))
+        return http(self.app, *args, **kwargs)
 
     def test_invalid_numbers_oversized_ids_and_missing_paper_fields(self):
         for number in (float("nan"), float("-inf"), float("inf")):
@@ -744,7 +688,7 @@ class WebTests(unittest.TestCase):
             with (patch.object(jobs, "worker_memory", return_value=(rss, rss+5)),
                   patch.object(jobs, "available_mb", return_value=free),
                   patch.object(jobs, "free_disk_mb", return_value=disk),
-                  patch.object(jobs.time, "monotonic", side_effect=[0, elapsed, elapsed+1]),
+                  patch.object(jobs, "time", Mock(monotonic=Mock(side_effect=[0, elapsed, elapsed+1]))),
                   patch.object(jobs, "terminate") as terminate):
                 scheduler.monitor(key, proc)
             terminate.assert_called_once_with(proc)
@@ -818,7 +762,9 @@ class WebTests(unittest.TestCase):
         self.assertEqual(results.records(RUN, "mix60_40", "positions", "2025-01-03", 1)["total"], 0)
         self.assertEqual(len(results.records(RUN, "mix60_40", "positions", None, 2)["rows"]), 1)
         self.assertEqual(self.request(f"/reports/{RUN}/cases/mix60_40/report.html")[0], 404)
-        for path in ("/static/..", "/static/secret", "/api/runs/../a/orders", f"/api/runs/{RUN}/mix60_40/config"):
+        # HTTP clients normalize literal dot segments before the ASGI app sees them.
+        for path in ("/static/%2e%2e", "/static/secret", "/api/runs/%2e%2e/a/orders",
+                     f"/api/runs/{RUN}/mix60_40/config"):
             self.assertEqual(self.request(path)[0], 404)
 
     def test_running_screen_protects_finished_case(self):

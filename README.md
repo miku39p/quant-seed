@@ -9,7 +9,7 @@
 
 ## 当前状态
 
-v2.0.1。使用 Python 3.11 或 3.12，Qlib 以 `refs/qlib` 子模块的固定提交接入（开发环境 editable 安装，发布环境安装编译好的 wheel）。
+v2.0.2。使用 Python 3.11 或 3.12，Qlib 以 `refs/qlib` 子模块的固定提交接入（开发环境 editable 安装，发布环境安装编译好的 wheel）。
 
 ## 快速开始
 
@@ -129,14 +129,18 @@ uv run --locked quant-seed backtest --config configs/strategies/compare.json --s
 
 ## 开发与发布
 
+在初始化子模块的工作目录执行以下检查。测试使用本地合成行情，无需下载行情或配置外部服务。前端测试需要 Node.js，CI 使用 Node.js 24。
+
 ```bash
-uv run --frozen python -m unittest discover -s tests -v
-uv run --frozen python scripts/build_release.py
+uv sync --locked
+uv run --locked ruff check
+uv run --locked python -m unittest discover -s tests -t . -v
+node --test tests/*.mjs
 ```
 
-市场状态、候选入库和 AI 配置的交互测试可用 Node.js 18 或更高版本运行 `node --test tests/*.mjs`。
+[持续集成](.github/workflows/ci.yml)在推送分支和提交拉取请求时执行。Python 测试覆盖 3.11 和 3.12。Ruff 检查导入、语法、未定义名称、未使用变量和部分常见逻辑错误，跳过 Qlib 子模块及运行目录。单独验证一个模块可运行 `uv run --locked python -m unittest tests.test_market -v`。
 
-测试无需行情数据即可运行。发布包请用 `scripts/build_release.py` 构建，普通 `uv build` 不会锁定定制的 Qlib。构建产物为 `dist/quant-seed-版本-提交号/`，详见[发布安装与验证](docs/references/qlib.md#发布安装与验证)。
+发布前先提交主仓库和子模块的改动，确保两个工作区干净，再执行 `uv run --locked python scripts/build_release.py`。常规测试会跳过需要 `RELEASE_DIR` 的产物检查，CI 在 Python 3.11 上构建后单独执行。普通 `uv build` 不会锁定定制的 Qlib。构建产物为 `dist/quant-seed-版本-提交号/`，详见[发布安装与验证](docs/references/qlib.md#发布安装与验证)。
 
 依赖锁文件 `uv.lock` 由 uv 自动生成，改依赖后用 `uv lock` 更新，不要手动编辑。
 

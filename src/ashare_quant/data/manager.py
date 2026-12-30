@@ -175,7 +175,10 @@ def disk_estimate(free, task, reserve):
         archive, basis = FALLBACK_ARCHIVE, "fallback"
     required = github.required_space(archive, reserve)
     enough = free >= required
-    mib = lambda n: math.ceil(n / 1024**2)
+
+    def mib(n):
+        return math.ceil(n / 1024**2)
+
     warning = None if enough else (f"磁盘空间不足：预计更新需要 {mib(required):,} MiB"
                                    f"（含预留 {mib(reserve):,} MiB），当前可用 {mib(free):,} MiB")
     return dict(free_bytes=free, required_bytes=required, reserve_bytes=reserve, archive_bytes=archive,

@@ -1,6 +1,5 @@
 """Robustness tests run the real Qlib executor against the shared miniature snapshot."""
 
-import asyncio
 import io
 import json
 import tempfile
@@ -16,8 +15,8 @@ from ashare_quant.config import TRADING_DEFAULTS, parse_config
 from ashare_quant.robustness import deflated_sharpe
 from ashare_quant.web import jobs, results
 from ashare_quant.web.app import create_app
-from test_backtest import case, snapshot
-from test_web import http
+from tests.test_backtest import case, snapshot
+from tests.web_client import http
 
 
 class RobustnessTests(unittest.TestCase):
@@ -36,7 +35,7 @@ class RobustnessTests(unittest.TestCase):
         self.app = create_app(parse_args(["serve", "--data", "."]))
 
     def request(self, path, body=None, expected=200):
-        status, raw = asyncio.run(http(self.app, "/api/" + path, body))
+        status, raw = http(self.app, "/api/" + path, body)
         self.assertEqual(status, expected, raw[:300])
         return json.loads(raw)
 

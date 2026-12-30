@@ -1,6 +1,5 @@
 """Candidate promotion and paper monitoring against a deterministic local Qlib snapshot."""
 
-import asyncio
 import io
 import tempfile
 import unittest
@@ -15,9 +14,9 @@ from ashare_quant.cli import parse_args
 from ashare_quant.research import lab
 from ashare_quant.web import candidates, jobs, signal_tracks
 from ashare_quant.web.app import create_app
-from test_candidates import MEAN_IDEA, MEAN_SPEC
-from test_factor_lab import call
-from test_screening import fixture
+from tests.test_candidates import MEAN_IDEA, MEAN_SPEC
+from tests.web_client import call
+from tests.test_screening import fixture
 
 
 class TrackingCase(unittest.TestCase):
@@ -47,7 +46,7 @@ class TrackingCase(unittest.TestCase):
         self.body["factor_key"] = self.admitted["factor_key"]
 
     def request(self, path, body=None, expected=200):
-        status, data = asyncio.run(call(self.app, "POST" if body is not None else "GET", "/api/" + path, body))
+        status, data = call(self.app, "POST" if body is not None else "GET", "/api/" + path, body)
         self.assertEqual(status, expected, data)
         return data
 
