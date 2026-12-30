@@ -64,6 +64,7 @@ function showMarket(){
         toggleEl.disabled=true;
       }else{
         for(const button of taskEl.querySelectorAll('button'))button.disabled=true;
+        lastTask=''; // Restore controls even if a fast check returns identical markup.
       }
     }
     try{
@@ -78,12 +79,14 @@ function showMarket(){
       const source=sources.find(s=>s.active);
       const expanded=infoEl.querySelector('details')?.open;
       const busy=['queued','running'].includes(task.state);
+      const measured=busy&&task.progress>0;
       const failed=task.state==='failed';
       const latest=task.latest;
       const fresh=Boolean(latest&&local.last&&latest.target<=local.last);
       const message=pinned?'已用 --data 固定本地目录，网页更新已关闭。':
-        !online?'更新服务未启动，请检查服务状态。':busy||failed||task.action==='update'||task.action==='cleanup'?
-          (task.trigger==='auto'?'自动更新：':'')+task.stage:'';
+        !online?'更新服务未启动，请检查服务状态。':
+        task.action==='check'&&task.state==='success'?'检查完成：'+task.stage:
+        task.stage?(task.trigger==='auto'?'自动更新：':'')+task.stage:'';
       const when=t=>new Date(t).toLocaleString('zh-CN',{timeZone:schedule.timezone,month:'2-digit',day:'2-digit',
         hour:'2-digit',minute:'2-digit',hour12:false});
       const last=schedule.last_run;
@@ -112,8 +115,8 @@ function showMarket(){
       }
       updateDiskText(lastDiskBytes);
 
-      const taskHtml=`${message?`<p class="${failed||!online&&!pinned?'error':''}" role="status">${esc(message)}${busy?' · '+task.progress+'%':''}</p>`:''}
-        ${busy?`<progress aria-label="行情更新进度" max="100" value="${task.progress}"></progress>`:''}
+      const taskHtml=`${message?`<p class="${failed||!online&&!pinned?'error':''}" role="status">${esc(message)}${measured?' · '+task.progress+'%':''}</p>`:''}
+        ${busy?`<progress aria-label="行情更新进度" max="100"${measured?` value="${task.progress}"`:''}></progress>`:''}
         ${task.checked?`<p>上次检查 ${esc(fmt(task.checked))}</p>`:''}
         ${pinned?'':`<div class="marketActions">
           <button data-action="check" ${busy||!online?'disabled':''}>${failed&&task.action==='check'?'重新检查':'检查更新'}</button>
@@ -138,7 +141,12 @@ function showMarket(){
         lastSchedule=scheduleHtml;
       }
 
-      if(busy&&online&&!marketBusy)poll(true);
+      // A quick check can finish before /jobs ever sees it. Remember the busy
+      // state so the next idle poll fetches the final /market result.
+      if(busy&&online&&!marketBusy){
+        marketBusy=true;
+        schedulePoll();
+      }
     }catch(e){
       if(!panel.isConnected||id!==seq)return;
       mounted=false;

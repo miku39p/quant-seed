@@ -1523,13 +1523,16 @@ async function navigate(){
   if(c)return homeChart(c,list);
 }
 let lastJobs='',lastQueue,timer,polling,lastDiskBytes=null,marketBusy=false,marketSync=null;
+function schedulePoll(){
+  clearTimeout(timer);
+  if(!polling&&!document.hidden)timer=setTimeout(poll,(active||marketBusy)?2000:60000);
+}
 function poll(force=false){
   clearTimeout(timer);
   if(polling)return force?polling.then(()=>poll()):polling;
   polling=refresh().finally(()=>{
     polling=null;
-    const delay=(active||marketBusy)?2000:60000;
-    if(!document.hidden)timer=setTimeout(poll,delay);
+    schedulePoll();
   });
   return polling;
 }
