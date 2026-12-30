@@ -33,13 +33,13 @@ function qualityReport(r){
     const item=items[key],label=qualityTitle(key,item,r.benchmark);
     if(!item){
       const status=qualityFields[key]||['inside_close','outside_close','benchmark'].includes(key)?'未发现异常':'0 天';
-      return `<div class="qualityLine"><span>${label}</span><small>${status}</small></div>`;
+      return `<div class="qualityLine"><span>${esc(label)}</span><small>${status}</small></div>`;
     }
     const byDay=['size','empty','benchmark'].includes(key);
     const total=byDay?qualityCount(item):num(item.samples.length)+' 只股票';
     const extra=item.missing==null||item.missing===item.count?'':
       `缺失 ${num(item.missing)} 条，数值异常 ${num(item.count-item.missing)} 条（零、负数或无穷大）。`;
-    return `<details class="qualityIssue" data-issue="${key}"><summary><span>${label}</span>
+    return `<details class="qualityIssue" data-issue="${key}"><summary><span>${esc(label)}</span>
       <span class="pill ${neutral?'queued':'incomplete'}">${total}</span></summary>
       ${qualityHelp[key]?`<p>${qualityHelp[key]}</p>`:''}
       ${byDay?'':`<p>涉及 ${num(item.days)} 个不同交易日，共 ${num(item.count)} 条记录。同一天多只股票分别计数。${extra}</p>`}

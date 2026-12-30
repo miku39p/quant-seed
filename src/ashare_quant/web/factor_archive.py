@@ -6,7 +6,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import jobs
-from ..storage import insert_row, sqlite_database, update_row
+from ..storage import create_schema, migrate, insert_row, sqlite_database, update_row
 
 DATABASE = Path("state/factor-research.db")
 SCHEMA_VERSION = 1
@@ -44,9 +44,7 @@ JSON_COLUMNS = ("factors", "params", "horizons")
 @contextmanager
 def database():
     with sqlite_database(DATABASE, timeout=10) as db:
-        if db.execute("PRAGMA user_version").fetchone()[0] < SCHEMA_VERSION:
-            db.executescript(SCHEMA)
-            db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+        migrate(db, SCHEMA_VERSION, lambda db, version: create_schema(db, SCHEMA))
         yield db
 
 

@@ -1,6 +1,8 @@
 """Small SQLite helpers shared by local state stores."""
 
+import os
 import re
+import tempfile
 import sqlite3
 from contextlib import closing, contextmanager
 from pathlib import Path
@@ -66,3 +68,55 @@ def fetch_row(db, sql, args=(), *, missing=None):
 
 def row_dict(row):
     return None if row is None else dict(row)
+
+
+def atomic_text(path, text):
+    """Publish a complete UTF-8 file, including a durable directory entry."""
+    tmp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False, mode="w", encoding="utf-8")
+    try:
+        with tmp:
+            tmp.write(text)
+            tmp.flush()
+            os.fsync(tmp.fileno())
+        os.replace(tmp.name, path)
+        directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+    finally:
+        Path(tmp.name).unlink(missing_ok=True)
+
+
+def migrate(db, target, upgrade):
+    """Only serialize writers that need a migration. Recheck after taking the lock."""
+    def version():
+        return db.execute("PRAGMA user_version").fetchone()[0]
+
+    if version() < target:
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            current = version()
+            if current < target:
+                upgrade(db, current)
+                db.execute(f"PRAGMA user_version={target}")
+
+
+def create_schema(db, schema):
+    # executescript implicitly commits the migration. Execute complete statements instead.
+    statement = ""
+    for line in schema.splitlines(keepends=True):
+        statement += line
+        if sqlite3.complete_statement(statement):
+            db.execute(statement)
+            statement = ""
+    if statement.strip():
+        raise ValueError("数据库初始化语句不完整")
+
+
+def preserve_legacy(db, names):
+    """Keep incompatible pre-migration tables for recovery in the same database."""
+    tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    for name in names:
+        if name in tables:
+            db.execute(f"ALTER TABLE {_identifier(name)} RENAME TO legacy_{name}")

@@ -14,6 +14,7 @@ from .batch import METRICS, expand_grid
 from .cleanup import auto_clean, clean_runs, load_retention
 from .config import BENCHMARKS, DEFAULT_BENCHMARK, UNIVERSES, parse_config, trading_options
 from .data import snapshot
+from .storage import atomic_text
 from .periods import case_status, resolve_periods, save_period_summary
 from .provenance import project_info, snapshot_info
 
@@ -26,7 +27,7 @@ def iso_date(value):
     return day
 
 
-def parse_args(argv=None):
+def parse_args(argv=None, *, defer_snapshot=False):
     parser = argparse.ArgumentParser(description="Quant Seed 策略实验", allow_abbrev=False)
     commands = parser.add_subparsers(dest="command", required=True)
     serve = commands.add_parser("serve", help="本机单用户回测工作台", allow_abbrev=False)
@@ -143,13 +144,13 @@ def parse_args(argv=None):
         if args.start > args.end:
             factor.error("开始日期不能晚于结束日期")
         try:
-            if args.data is None:
+            if args.data is None and not defer_snapshot:
                 args.data = snapshot.current()
         except (ValueError, OSError) as exc:
             factor.error(str(exc))
         return args
     try:
-        if args.data is None:
+        if args.data is None and not defer_snapshot:
             args.data = snapshot.current()
         vars(args).update(trading_options(vars(args)))
     except (ValueError, OSError) as exc:
@@ -191,10 +192,7 @@ def qlib_revision():
 
 
 def write_json(path, obj):
-    temp = path.with_suffix(".tmp")
-    temp.write_text(json.dumps(obj, default=str, indent=2, ensure_ascii=False, allow_nan=False) + "\n",
-                    encoding="utf-8")
-    temp.replace(path)
+    atomic_text(path, json.dumps(obj, default=str, indent=2, ensure_ascii=False, allow_nan=False) + "\n")
 
 
 def run_experiment(args, *, progress=None, raw=None, run_id=None, name=None, batch=None):
@@ -669,7 +667,8 @@ def run_paper(args):
     if op == "logs":
         result = paper.logs(args.id, args.month, args.day)
     elif op == "bind":
-        result = paper.bind_track(args.id, args.track)
+        with manager.lock("snapshot.lock", shared=True, wait=True), engine_lock():
+            result = paper.bind_track(args.id, args.track)
     elif op == "delete":
         from .web.jobs import engine_lock
         with engine_lock():
@@ -697,7 +696,8 @@ def run_paper(args):
 
 
 def main():
-    args = parse_args()
+    from .data import manager
+    args = parse_args(defer_snapshot=True)
     try:
         if args.command == "serve":
             from .web.app import serve
@@ -716,11 +716,13 @@ def main():
                 run_factor_cli(args)
             else:
                 from .web.jobs import engine_lock
-                with engine_lock():
+                with manager.lock("snapshot.lock", shared=True, wait=True), engine_lock():
+                    args.data = args.data or snapshot.current()
                     run_factor_cli(args)
         else:
             from .web.jobs import engine_lock, recover_trials
-            with engine_lock():
+            with manager.lock("snapshot.lock", shared=True, wait=True), engine_lock():
+                args.data = args.data or snapshot.current()
                 recover_trials()
                 run_experiment(args)
     except (ValueError, OSError) as exc:

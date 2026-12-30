@@ -10,7 +10,7 @@ import subprocess
 import sys
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from hashlib import sha256
 from pathlib import Path
@@ -56,6 +56,7 @@ def initialize():
     STATE.mkdir(mode=0o700, exist_ok=True)
     with database() as db:
         db.execute("PRAGMA journal_mode=WAL")
+        db.execute("BEGIN IMMEDIATE")
         db.execute("""CREATE TABLE IF NOT EXISTS jobs (
             id TEXT PRIMARY KEY, created INTEGER, payload TEXT, label TEXT,
             status TEXT, stage TEXT, progress INTEGER DEFAULT 0, run_id TEXT, error TEXT,
@@ -163,9 +164,25 @@ def retry_options(key):
 
 
 def has_pending():
-    with database() as db:
-        query = "SELECT 1 FROM jobs WHERE status IN ('queued','running','cancelling') LIMIT 1"
-        return db.execute(query).fetchone() is not None
+    # The external updater sees a read-only state directory. Never create the store
+    # or ignore a live WAL (it may contain newly queued jobs).
+    path = STATE / "jobs.db"
+    if not path.is_file():
+        return False
+    query = "SELECT 1 FROM jobs WHERE status IN ('queued','running','cancelling') LIMIT 1"
+    uri = path.resolve().as_uri() + "?mode=ro"
+    try:
+        with closing(sqlite3.connect(uri, uri=True)) as db:
+            return db.execute(query).fetchone() is not None
+    except sqlite3.OperationalError as exc:
+        if getattr(exc, "sqlite_errorcode", 0) & 255 not in (sqlite3.SQLITE_READONLY, sqlite3.SQLITE_CANTOPEN):
+            raise
+        # Closed, checkpointed WAL stores can require creating sidecars even for mode=ro.
+        wal = path.with_name("jobs.db-wal")
+        if wal.exists():
+            return True
+        with closing(sqlite3.connect(uri + "&immutable=1", uri=True)) as db:
+            return db.execute(query).fetchone() is not None or wal.exists()
 
 
 def recent():
@@ -259,14 +276,22 @@ def finish(key, reason, peak=0, seconds=None):
             success, detail = reconcile(row["run_id"], interruption)
     except (ValueError, TypeError, KeyError, OSError, AttributeError, RecursionError) as exc:
         success, detail = False, f"运行记录损坏或无法读取，{exc}"
-    status, stage = ("success", "已完成") if success else (
-        ("cancelled", "已取消") if cancelled else ("failed", "执行失败"))
-    error = None if success or cancelled else detail or row["error"] or reason
     with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        current = db.execute("SELECT status FROM jobs WHERE id=?", (key,)).fetchone()
+        if not current or current["status"] in ("success", "failed", "cancelled"):
+            return
+        cancelled = current["status"] == "cancelling"
+        success = success and not cancelled
+        status, stage = ("success", "已完成") if success else (
+            ("cancelled", "已取消") if cancelled else ("failed", "执行失败"))
+        error = None if success or cancelled else detail or row["error"] or reason
         db.execute("""UPDATE jobs SET status=?, stage=?, progress=?, error=?, last_stage=stage,
                    seconds=coalesce(?,seconds), peak_mb=max(coalesce(peak_mb,0),?) WHERE id=?""",
                    (status, stage, 100 if success else row["progress"], str(error)[:600] if error else None,
                     seconds, peak, key))
+    from .paper import notify
+    notify()
 
 
 def terminate(proc):

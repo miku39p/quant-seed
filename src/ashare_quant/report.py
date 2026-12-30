@@ -104,7 +104,7 @@ def holding_details(holdings, fills, actions=None):
             average = previous.get(code, 0)
             if (day, code) in events:
                 before, after = events[day, code]
-                average = average * before / after
+                average = average * before / after if after else 0.0
             average = (average * carried + paid) / row.shares
             current[code] = average
             averages.append(average)

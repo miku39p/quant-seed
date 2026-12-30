@@ -198,6 +198,7 @@ export async function renderCandidates(current, container, focusId = null) {
   function draw() {
     currentFilter.status = statusSel.value;
     currentFilter.query = searchInput.value;
+    const expanded = new Set(Array.from(listEl.querySelectorAll('details[data-trace][open]'), el => el.dataset.trace));
     const filtered = items.filter(c => matchesFilter(c, currentFilter));
     listEl.innerHTML = filtered.length
       ? `<div class="deck">${filtered.map(c => candidateCard(c, focusId)).join('')}</div>`
@@ -207,6 +208,7 @@ export async function renderCandidates(current, container, focusId = null) {
       );
     updateBar();
     listEl.querySelectorAll('details[data-trace]').forEach(el => {
+      if (expanded.has(el.dataset.trace)) el.open = true;
       el.addEventListener('toggle', () => {
         if (el.open) loadTrace(Number(el.dataset.trace));
       });

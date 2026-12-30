@@ -10,7 +10,7 @@ import numpy as np
 
 from ..config import parse_config
 from ..periods import resolve_periods
-from ..quality import benchmark_windows
+from ..quality import benchmark_windows, calendar
 from ..research import lab
 from ..risk import signal_risk_history
 from . import candidates, jobs
@@ -41,6 +41,9 @@ def catalog():
     """Only expose the most recent matching pass per candidate and execution template."""
     groups = {}
     for c in candidates.listing("admitted", include_runs=True):
+        # A later re-screen over older dates cannot erase previously observed data.
+        ends = [w["actual_end"] for r in c["runs"] if r["expression"] == c["expression"]
+                and r["job_status"] == "success" for w in (r["windows"] or [])]
         seen = set()
         for r in c["runs"]:
             if (r["job_status"] != "success" or r["status"] != "passed"
@@ -54,7 +57,7 @@ def catalog():
             seen.add(key)
             group = groups.setdefault(key, dict(template=template, members=[]))
             member = dict(id=c["id"], title=c["title"], key=c["factor_key"], expression=c["expression"],
-                          job=r["job"], count=count, end=r["windows"][-1]["actual_end"], holdout=r["holdout"])
+                          job=r["job"], count=count, end=max(ends), holdout=r["holdout"])
             member["ref"] = jobs.screen_request_hash([template, member])
             member["warmup"] = max(c["warmup"], signal_risk_history(template["case"].get("signal_risk")))
             group["members"].append(member)
@@ -107,7 +110,9 @@ def prepare(body, data):
         raise ValueError("需要样本内和样本外两个区间，分别至少 3 和 2 个交易日")
     if windows[1]["actual_start"] <= max(windows[0]["actual_end"], *(m["end"] for m in members)):
         raise ValueError("样本外区间必须晚于样本内区间和所有入选策略的原筛选区间")
-    benchmark_windows(data, template["benchmark"], windows[:1])
+    if calendar(data).index(windows[0]["actual_start"]) <= max(m["warmup"] for m in members):
+        raise ValueError("样本内首次交易前没有足够的信号预热期，请延后起始日")
+    benchmark_windows(data, template["benchmark"], windows)
     definitions = {}
     for member in members:
         record = lab.find_factor(member["key"])
@@ -213,6 +218,8 @@ def _search(payload, result, progress):
     pairs = {}
     for a, b in combinations(series, 2):
         corr = float(np.corrcoef(series[a], series[b])[0, 1])
+        if not np.isfinite(corr):
+            raise ValueError("候选的收益相关系数无法计算，请检查收益序列")
         pairs[a, b] = corr
         result["pairs"].append(dict(ids=[a, b], correlation=corr, excluded=abs(corr) > rules["correlation"]))
     pool = []

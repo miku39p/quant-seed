@@ -71,18 +71,59 @@ class PaperTests(unittest.TestCase):
     def kinds(self, key, **query):
         return [(d["day"], d["kinds"]) for d in paper.logs(key, **query)["days"]]
 
+    def test_bound_track_is_protected_and_risk_change_invalidates_uncommitted_session(self):
+        from ashare_quant import paper_engine
+        track = self.track()
+        key = self.create(track=track)
+        with self.assertRaisesRegex(ValueError, "模拟账户"):
+            signal_tracks.delete(track)
+        settle = paper_engine.settle
+
+        def switch(*args, **kwargs):
+            book = settle(*args, **kwargs)
+            paper.set_account_risk(key, dict(kind="account", name="止损",
+                                            config=dict(stop_loss=dict(enabled=True, threshold=.1))))
+            return book
+
+        with patch.object(paper_engine, "settle", switch), self.assertRaisesRegex(ValueError, "风控"):
+            paper.advance(self.root, key, until=NEXT)
+        self.assertEqual(paper.session(key)["day"], FIRST)
+        paper.delete_account(key)
+        signal_tracks.delete(track)
+
     def test_legacy_database_is_rebuilt(self):
         paper.DATABASE.parent.mkdir(exist_ok=True)
         with closing(sqlite3.connect(paper.DATABASE)) as db, db:
             db.executescript("""CREATE TABLE plans (id INTEGER PRIMARY KEY, name TEXT, spec TEXT, created TEXT);
                 CREATE TABLE accounts (id INTEGER PRIMARY KEY, plan_id INTEGER);
                 INSERT INTO plans VALUES (1, 'old', '{}', '');""")
+        self.assertFalse(paper.has_automatic())
+        self.assertEqual(paper.due_accounts(NEXT), [])
+        with closing(sqlite3.connect(paper.DATABASE)) as db:
+            self.assertEqual(db.execute("SELECT name FROM plans").fetchone()[0], "old")
         self.assertEqual(paper.overview(self.root)["accounts"], [])
         with closing(sqlite3.connect(paper.DATABASE)) as db:
             tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], paper.SCHEMA_VERSION)
+        self.assertIn("legacy_plans", tables)
         self.assertNotIn("plans", tables)
         self.assertIn("bindings", tables)
+
+    def test_concurrent_first_open_preserves_every_writer(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+
+        gate = Barrier(5)
+        def write(i):
+            gate.wait(timeout=5)
+            with paper.database() as db:
+                db.execute("""INSERT INTO accounts(name,initial,benchmark,start,opened_on,created,auto)
+                           VALUES(?,1000,'SH000300',?,?,?,0)""", (str(i), FIRST, FIRST, FIRST))
+
+        with ThreadPoolExecutor(max_workers=5) as pool:
+            list(pool.map(write, range(5)))
+        with paper.database() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM accounts").fetchone()[0], 5)
 
     def test_v3_accounts_survive_monitoring_upgrade(self):
         key = self.create()

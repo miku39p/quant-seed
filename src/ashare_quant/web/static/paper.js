@@ -61,10 +61,10 @@ async function paperPage(current, mode, id){
       ${desk.tracks.length ? '' : `<section><div class="row"><p>还没有每日选股信号记录。模拟账户需要绑定一条信号记录。</p>
         <a class="btn" href="#signals">去每日选股</a></div></section>`}
       <section><div class="row"><h2>模拟账户</h2><span class="pill">${desk.accounts.length} 个账户</span></div>
-      ${desk.accounts.length ? `<div class="paperAccounts">${desk.accounts.map(a=>`<div class="swipe" data-account="${a.id}">
-        <button class="removeCase" data-paper-delete="${a.id}" tabindex="-1" aria-hidden="true">删除</button>
+      ${desk.accounts.length ? `<div class="paperAccounts">${desk.accounts.map(a=>`<div class="swipe" data-account="${esc(a.id)}">
+        <button class="removeCase" data-paper-delete="${esc(a.id)}" tabindex="-1" aria-hidden="true">删除</button>
         <div class="swipeSurface">
-          <a class="caseLink paperAccountLink" href="#paper/${a.id}"><div class="caseTitle"><h3>${esc(a.name)}</h3>
+          <a class="caseLink paperAccountLink" href="#paper/${encodeURIComponent(a.id)}"><div class="caseTitle"><h3>${esc(a.name)}</h3>
             ${a.monitor?`<small><span class="pill ${a.monitor.pending||a.monitor.error?'failed':''}">策略跟踪 · ${a.monitor.pending} 条待复核${a.monitor.error?' · 核对失败':''}</span></small>`:''}
             <small>绑定 <span>${esc(a.track_name)}</span> · <span class="nw">已结算至 ${esc(a.day)}</span></small>
             <small><span class="nw">待执行 ${a.has_pending ? esc(a.pending || '待交易日历更新') : '—'}</span> ·
@@ -72,10 +72,11 @@ async function paperPage(current, mode, id){
             <div class="caseReturn"><small>累计收益</small><strong>${colored(a.net_return)}</strong><small>资产 ${money(a.equity)}</small></div>
             <span aria-hidden="true">›</span></a>
           <div class="caseTools"><small>${progress(a)}</small>
-            <button class="subtle caseMore" aria-label="${esc(a.name)} 删除账户" data-paper-more="${a.id}">•••</button></div>
+            <button class="subtle caseMore" aria-label="${esc(a.name)} 删除账户" data-paper-more="${esc(a.id)}">•••</button></div>
         </div></div>`).join('')}</div>`
         : '<p class="empty">还没有模拟账户。点击「新建模拟账户」，选择一条信号记录即可开始。</p>'}</section>`;
     const dialog = $('caseOptions');
+    dispose = () => { page.onclick = null; };
     page.onclick = e => {
       const b = e.target.closest('[data-paper-more],[data-paper-delete]');
       if (!b) return;
@@ -211,9 +212,9 @@ async function paperPage(current, mode, id){
   const due = account.has_pending ? esc(account.pending || '待交易日历更新') : '无待执行信号';
   const until = account.until_signal == null ? '' : `还需 ${account.until_signal} 个交易日`;
   const backtestLink = reference => reference?.available
-    ? reference.kind === 'batch' ? '#batch/' + reference.run_id
-      : reference.kind === 'periods' ? '#periods/' + reference.run_id
-        : '#case/' + reference.run_id + '/' + reference.case_key
+    ? reference.kind === 'batch' ? '#batch/' + encodeURIComponent(reference.run_id)
+      : reference.kind === 'periods' ? '#periods/' + encodeURIComponent(reference.run_id)
+        : '#case/' + encodeURIComponent(reference.run_id) + '/' + encodeURIComponent(reference.case_key)
     : '';
   const combination=bound[0]?.spec?.source?.kind==='combination';
   const sourceButton = () => combination&&monitor
@@ -335,7 +336,7 @@ async function paperPage(current, mode, id){
       <div class="tools"><small>${esc(a.start)} 收盘至</small>${dailyLink(a.day)}
         <small>快照 ${esc(a.snapshot)}${a.day<=account.opened_on?' · 历史回放':''}</small></div>
       ${a.reviewed ? `<p><b>复核结论</b>　${esc(a.conclusion)} · ${esc(new Date(a.reviewed).toLocaleString('zh-CN'))}</p>` :
-        `<form class="tools" data-review="${a.id}"><input name="conclusion" maxlength="500" required
+        `<form class="tools" data-review="${esc(a.id)}"><input name="conclusion" maxlength="500" required
           aria-label="${esc(a.day)} ${labels[a.metric]}复核结论" placeholder="记录原因与复核结论"><button>保存复核</button></form>`}
     </article>`;
     panel.innerHTML = `<div class="row">
@@ -350,7 +351,7 @@ async function paperPage(current, mode, id){
         ${last.comparison_snapshot!==desk.snapshot?' · 行情已更新，可重新核对':''}</p>`:last?'<p>尚未完成成交和费用核对</p>':''}
       <details class="list" data-section="settings"><summary>锁定方案与预警口径</summary>
         <p>${combination?`<a href="#combinations/${esc(monitor.job)}">${esc(source.label)}</a>`:
-          `<a href="#factor/candidates/${monitor.candidate_id}">候选 #${monitor.candidate_id}</a> ·
+          `<a href="#factor/candidates/${encodeURIComponent(monitor.candidate_id)}">候选 #${esc(monitor.candidate_id)}</a> ·
           <a href="#factor/screen/${esc(monitor.job)}">${esc(source.label)}</a>`}
           · ${source.holdout?'样本外通过':'仅样本内通过'} · 研究快照 ${esc(source.snapshot)}</p>
         ${records.map(record=>`<p>${esc(record.title)} · ${esc(record.key)} · 版本 ${esc(record.updated)}<br><code>${esc(record.expression)}</code></p>`).join('')}
@@ -461,7 +462,7 @@ async function paperPage(current, mode, id){
     $('logsPanel').innerHTML = `<div class="row"><h2>操作日志</h2><small>${logs.length} 个有操作的交易日</small></div>
       ${logs.length ? logs.slice().reverse().map(day => `<div class="paperLogDay">
         <div class="row"><b>${esc(day.day)}</b><span class="pill">${day.kinds.map(esc).join(' · ')}</span></div>
-        ${day.entries.map(entry => `<button class="paperLogEntry" data-log="${entry.id}"><span><strong>${esc(entry.kind)}</strong><small>${esc(new Date(entry.created).toLocaleString('zh-CN'))}</small></span><span aria-hidden="true">查看详情　›</span></button>`).join('')}
+        ${day.entries.map(entry => `<button class="paperLogEntry" data-log="${esc(entry.id)}"><span><strong>${esc(entry.kind)}</strong><small>${esc(new Date(entry.created).toLocaleString('zh-CN'))}</small></span><span aria-hidden="true">查看详情　›</span></button>`).join('')}
       </div>`).join('') : '<p class="empty">还没有操作日志。</p>'}
       <h3 class="title">信号记录变更</h3>
       ${bound.length ? table(['生效于（结算日之后）','信号记录','切换时间'], bound.map((b,i)=>[
@@ -529,6 +530,7 @@ async function paperPage(current, mode, id){
   window.addEventListener('pointercancel', finishGraphDrag);
   dispose = () => {
     previousDispose?.();
+    observer.disconnect();
     removeChart?.();
     clearTimeout(bookTimer);
     window.removeEventListener('pointerup', finishGraphDrag);
@@ -544,7 +546,10 @@ async function paperPage(current, mode, id){
     const benchReturn = benchNav.at(-1) - 1, pp = (curve.at(-1).nav - benchNav.at(-1)) * 100;
     $('relative').innerHTML = `<div><small>区间基准收益</small>${colored(benchReturn)}</div>
       <div><small>超额收益（百分点）</small><strong class="${pp>0?'up':'down'}">${pp>0?'+':''}${money(pp)}</strong></div>`;
-    removeChart = mountChart({dates, lines, signals:signalDays});
+    removeChart = mountChart({dates, lines, signals:signalDays, onInspect(index, event) {
+      if (event.type === 'pointerdown') draggingGraph = true;
+      if (draggingGraph) selectDay(Math.max(0, index), false, {debounce: true});
+    }});
     shownIndex = null; // the curve may have changed, so rebuild the signal section
     followSignal();
     if(keep !== null){
@@ -588,7 +593,8 @@ async function paperPage(current, mode, id){
   }
   $('timeline').addEventListener('input', followSignal);
   // mountChart writes the cursor date into #stamp on every hover, tap, drag and slider move.
-  new MutationObserver(followSignal).observe($('stamp'), {childList: true, characterData: true, subtree: true});
+  const observer = new MutationObserver(followSignal);
+  observer.observe($('stamp'), {childList: true, characterData: true, subtree: true});
 
   drawChart();
   $('benchmark').onchange = async e => {
@@ -617,10 +623,13 @@ async function paperPage(current, mode, id){
   };
 
   async function refreshAccountView({automatic=false}={}){
-    const [nextDesk, nextHistory, nextDetail] = await Promise.all([
-      api('paper'), api(base+'history'), api(`paper/accounts/${key}`)
+    const selected = benchCode;
+    const [nextDesk, nextHistory, nextDetail, comparison] = await Promise.all([
+      api('paper'), api(base+'history'), api(`paper/accounts/${key}`),
+      selected === account.benchmark ? null : api(base+'history?benchmark='+encodeURIComponent(selected))
     ]);
-    if (!live()) return;
+    if (!live() || selected !== benchCode || $('benchmark').disabled) return;
+    if (comparison && comparison.curve.at(-1)?.day !== nextHistory.curve.at(-1)?.day) return;
     // Don't interrupt input method composition or a review submission during catch-up.
     if (automatic && $('strategyMonitor')?.querySelector('[data-review] :focus, [data-review] button:disabled')) return;
     const updated = nextDesk.accounts.find(item => item.id === key);
@@ -638,8 +647,7 @@ async function paperPage(current, mode, id){
     backtest = nextDetail.backtest;
     dates = curve.map(row => row.day);
     signalDays = curve.map((row, i) => row.signal ? i : -1).filter(i => i >= 0);
-    benchCode = account.benchmark;
-    benchNav = curve.map(row => row.benchmark_nav);
+    benchNav = (comparison?.curve || curve).map(row => row.benchmark_nav);
     if (!keepDay) dayIndex = curve.length - 1;
     cursor = String(dayIndex);
 
@@ -848,14 +856,6 @@ async function paperPage(current, mode, id){
   });
   $('timeline').addEventListener('change', () => {
     selectDay(Math.max(0, +$('timeline').value), false);
-  });
-  $('graph').addEventListener('pointerdown', e => {
-    if(e.target.closest?.('[data-signal]')) return;
-    draggingGraph = true;
-    selectDay(Math.max(0, +$('timeline').value), false, {debounce: true});
-  });
-  $('graph').addEventListener('pointermove', () => {
-    if(draggingGraph) selectDay(Math.max(0, +$('timeline').value), false, {debounce: true});
   });
   selectDay(curve.length-1);
   if (id && /^alert-\d+$/.test(id)) {

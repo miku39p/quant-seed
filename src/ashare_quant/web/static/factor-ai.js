@@ -378,6 +378,7 @@ async function configureAI(container,onSave){
     }catch(err){
       tell(err.message,true);
     }finally{
+      cancel.disabled=false;
       save.textContent='保存配置';
       update();
     }

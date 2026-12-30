@@ -923,7 +923,7 @@ button.signalDayChoice[aria-expanded=true]{border-color:var(--green);box-shadow:
 .candidateCard{overflow-wrap:anywhere}
 .candidateCard .candidateTitle{font-size:16px;color:var(--ink)}
 .candidateCard details p{white-space:pre-wrap;background:var(--paper);padding:10px;border-radius:8px}
-.candidateMeta{color:var(--muted);font-size:13px}
+.candidateMeta{color:var(--quiet);font-size:13px}
 .candidateRun{padding:12px 0}
 .dupHint,.dupNotice{border-left:3px solid var(--amber,#b45309);padding:6px 12px;margin:8px 0;background:var(--paper);border-radius:6px;font-size:13px}
 .dupNotice{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px}

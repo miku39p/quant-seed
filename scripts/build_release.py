@@ -61,15 +61,17 @@ def write_release_config(bundle, package):
         settings["market"] = dict(load_settings(), auto_update=False)
         metadata = project_info()
     (bundle / "configs").mkdir(exist_ok=True)
-    (bundle / "configs/runtime.json").write_text(json.dumps(settings, indent=2) + "\n")
-    (package / "_build_info.json").write_text(json.dumps(metadata, indent=2) + "\n")
+    (bundle / "configs/runtime.json").write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
+    (package / "_build_info.json").write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
 
 
 def build():
     commit = pinned_commit()
+    if git("status", "--porcelain", cwd=ROOT):
+        raise SystemExit("主仓库有未提交改动，请提交后再构建发布包")
     version = get_version(root=str(QLIB), local_scheme="no-local-version")
     release = f"{version}+quantseed.g{commit}"
-    metadata = (ROOT / "pyproject.toml").read_text()
+    metadata = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
     config = tomllib.loads(metadata)
     output = ROOT / "dist" / f"quant-seed-{config['project']['version']}-{commit[:12]}"
     output.parent.mkdir(exist_ok=True)
@@ -93,7 +95,7 @@ def build():
         with ZipFile(archive) as z:
             z.extractall(source)
         constraints = work / "constraints.txt"
-        constraints.write_text("\n".join(config["tool"]["uv"]["build-constraint-dependencies"]) + "\n")
+        constraints.write_text("\n".join(config["tool"]["uv"]["build-constraint-dependencies"]) + "\n", encoding="utf-8")
         cmd = ["uv", "build", "--wheel", "--python", sys.executable,
                "--out-dir", bundle, "--no-create-gitignore", "--no-build-logs"]
         subprocess.run([*cmd, "--build-constraints", constraints, source], check=True, cwd=work,
@@ -115,9 +117,9 @@ def build():
         pinned = metadata.replace('"pyqlib"', f'"pyqlib=={release}"')
         if f"pyqlib=={release}" not in tomllib.loads(pinned)["project"]["dependencies"]:
             raise RuntimeError("请核对 pyproject.toml 中的 pyqlib 依赖声明")
-        (app / "pyproject.toml").write_text(pinned)
+        (app / "pyproject.toml").write_text(pinned, encoding="utf-8")
         subprocess.run([*cmd, "--no-sources", app], cwd=work, check=True)
-        with requirements.open("a") as fp:
+        with requirements.open("a", encoding="utf-8") as fp:
             for wheel in sorted(bundle.glob("*.whl")):
                 digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
                 fp.write(f"./{wheel.name} --hash=sha256:{digest}\n")

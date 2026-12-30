@@ -100,6 +100,10 @@ def command(body, active):
     if action not in commands:
         raise ValueError("未知的模拟盘操作")
     handler, fields = commands[action]
+    if action == "open" and not {"name", "track_id", "cash"} <= values.keys():
+        raise ValueError("开户需要账户名称、信号记录和初始资金")
+    if action in ("advance", "compare") and "key" not in values:
+        raise ValueError("请指定模拟账户")
     if values.keys() - fields - {"snapshot"} or any(
             type(values[k]) is not int for k in values.keys() & {"key", "track_id"}):
         raise ValueError("模拟盘操作参数无效")
@@ -205,7 +209,7 @@ def worker(active, policy):
     state = {"stamp": None}
 
     def run():
-        # Initial startup check catches up any overdue automatic accounts, then sleeps until 00:00.
+        # Also notice installations by a separate updater process.
         force = True
         while not stop.is_set():
             retry = False
@@ -218,7 +222,7 @@ def worker(active, policy):
                 logging.exception("模拟盘调度异常")
                 retry = True
             force = False
-            wait_seconds = RETRY_SECONDS if retry else seconds_until_midnight()
+            wait_seconds = RETRY_SECONDS if retry else min(60, seconds_until_midnight())
             woken = _wake.wait(timeout=wait_seconds)
             if stop.is_set():
                 break

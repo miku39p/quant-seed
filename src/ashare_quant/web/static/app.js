@@ -46,7 +46,7 @@ const accountName=c=>c.key+(c.period?' · 第 '+c.period+' 段':'');
 const accountRange=c=>c.period?esc(c.metrics.actual_start)+' 至 '+esc(c.metrics.actual_end):range(c.run);
 const find = id => cases().find(c=>c.id===id);
 const range = r => esc(r.options.actual_start)+' 至 '+esc(r.options.actual_end);
-const link = (c,label) => `<a href="#case/${c.id}">${label}</a>`;
+const link = (c,label) => `<a href="#case/${esc(c.id)}">${label}</a>`;
 function notice(msg=''){
   $('notice').textContent=msg;
   $('notice').hidden=!msg;
@@ -69,16 +69,16 @@ function jobList(all){
       const r=runs.find(r=>r.id===j.run_id);
       return `<div class="list"><div class="row"><b>${esc(j.label)}</b>${pill(j.status)}</div>
       <div class="row"><small>${fmt(j.created*1000)} · ${esc(j.stage)} ${j.status==='running'?j.progress+'%':''}</small>
-      ${['running','queued'].includes(j.status)?`<button class="danger subtle" data-cancel="${j.id}">取消任务</button>`:
-        r?`<a href="#${r.batch?'batch':r.options.periods?'periods':'run'}/${r.id}">查看结果 →</a>`:!j.screening&&!j.combination&&j.status==='success'?'<small>结果已清理</small>':''}</div>
+      ${['running','queued'].includes(j.status)?`<button class="danger subtle" data-cancel="${esc(j.id)}">取消任务</button>`:
+        r?`<a href="#${r.batch?'batch':r.options.periods?'periods':'run'}/${encodeURIComponent(r.id)}">查看结果 →</a>`:!j.screening&&!j.combination&&j.status==='success'?'<small>结果已清理</small>':''}</div>
       ${j.status==='running'?`<progress value="${j.progress}" max="100"></progress>`:''}
-      ${j.combination?`<a href="#combinations/${j.id}">查看组合研究 →</a>`:''}
+      ${j.combination?`<a href="#combinations/${encodeURIComponent(j.id)}">查看组合研究 →</a>`:''}
       ${j.daily?'<a href="#factor/daily">查看研究日报 →</a>':''}
-      ${j.screening?`<a href="#factor/screen/${j.id}">查看自动筛选 →</a>`:''}
+      ${j.screening?`<a href="#factor/screen/${encodeURIComponent(j.id)}">查看自动筛选 →</a>`:''}
       ${j.seconds!=null?`<small>用时 ${num(j.seconds)} 秒 · 峰值 ${num(j.peak_mb)} MiB${j.status==='running'&&j.progress>=5&&j.progress<99?' · 预计剩余约 '+Math.ceil(j.seconds*(100-j.progress)/j.progress/60)+' 分钟':''}</small>`:''}
       ${j.error?`<p class="error">${esc(j.last_stage)} · ${esc(j.error)}</p>`:''}
       ${!j.daily&&!j.screening&&!j.combination&&['failed','cancelled'].includes(j.status)?`<div class="tools">
-        <a href="#retry/${j.id}">修改参数</a><button class="subtle" data-retry="${j.id}">重新运行</button></div>`:''}</div>`;
+        <a href="#retry/${encodeURIComponent(j.id)}">修改参数</a><button class="subtle" data-retry="${esc(j.id)}">重新运行</button></div>`:''}</div>`;
     }).join('')+'</section>';
 }
 function defaultRunName(configs){
@@ -116,40 +116,40 @@ function card(r){
     const success=c.status==='success';
     const strategies=c.config.strategies.map(s=>opts.models[s.name]?.title||s.name).join(' + ');
     const deletable=['success','incomplete'].includes(r.status);
-    const pick=success&&!windows?`<label class="check"><input type="checkbox" data-pick="${id}" aria-label="对比 ${c.key}" ${selected.has(id)?'checked':''}>对比</label>`:'';
+    const pick=success&&!windows?`<label class="check"><input type="checkbox" data-pick="${esc(id)}" aria-label="对比 ${esc(c.key)}" ${selected.has(id)?'checked':''}>对比</label>`:'';
     const title=`<div class="caseTitle"><h3>${esc(c.key)}</h3>
       <small>${esc(strategies)}</small><small>${esc(opts.universes[p.universe])} · 每 ${esc(p.interval)} 日调仓</small></div>`;
-    return `<div class="swipe" data-id="${id}">
-      ${deletable?`<button class="removeCase" data-delete="${id}" tabindex="-1" aria-hidden="true">删除</button>`:''}
+    return `<div class="swipe" data-id="${esc(id)}">
+      ${deletable?`<button class="removeCase" data-delete="${esc(id)}" tabindex="-1" aria-hidden="true">删除</button>`:''}
       <div class="swipeSurface">
-      ${r.batch?`<a class="caseLink" href="#batch/${r.id}"><div class="caseTitle"><h3>${esc(strategies)} · 稳健性报告</h3>
+      ${r.batch?`<a class="caseLink" href="#batch/${encodeURIComponent(r.id)}"><div class="caseTitle"><h3>${esc(strategies)} · 稳健性报告</h3>
         <small>${batchCountLabel(r.batch.groups,r.batch.control)} × ${windows.length} 段 · ${r.batch.completed} 次成功${r.batch.failed?' · '+r.batch.failed+' 次失败':''}</small>${r.batch.summary?studyCard(r):''}</div>
-        <span aria-hidden="true">›</span></a>`:windows?`<a class="caseLink" href="#periods/${r.id}">${title}
+        <span aria-hidden="true">›</span></a>`:windows?`<a class="caseLink" href="#periods/${encodeURIComponent(r.id)}">${title}
         <div class="caseReturn"><small>完成区间</small>${c.periods.filter(w=>w.status==='success').length} / ${windows.length}</div><span aria-hidden="true">›</span></a>`:
-        success?`<a class="caseLink" href="#case/${id}">${title}
+        success?`<a class="caseLink" href="#case/${esc(id)}">${title}
         <div class="caseReturn"><small>累计净收益</small>${colored(c.metrics.net_return)}</div><span aria-hidden="true">›</span></a>`:
         `<div class="row">${title}${pill(c.status)}</div>${c.error?`<p class="error">${esc(c.error)}</p>`:''}`}
       ${route==='history'&&c.periods&&!r.batch?periodPicks(c,id):''}
-      <div class="caseTools">${r.batch?'':windows?`<a href="#periods/${r.id}">查看区间汇总 →</a>`:pick}
-        ${!multiple?`<button class="subtle" data-copy="${r.id}">${r.batch?'复用分析设置':'复用参数'}</button>
-        <button class="subtle star" aria-pressed="${r.favorite}" data-favorite="${r.id}">${r.favorite?'★ 已收藏':'☆ 收藏'}</button>`:''}
-        <button class="subtle caseMore" aria-label="${esc(c.key)} 更多操作" data-more="${id}">•••</button>
+      <div class="caseTools">${r.batch?'':windows?`<a href="#periods/${encodeURIComponent(r.id)}">查看区间汇总 →</a>`:pick}
+        ${!multiple?`<button class="subtle" data-copy="${esc(r.id)}">${r.batch?'复用分析设置':'复用参数'}</button>
+        <button class="subtle star" aria-pressed="${r.favorite}" data-favorite="${esc(r.id)}">${r.favorite?'★ 已收藏':'☆ 收藏'}</button>`:''}
+        <button class="subtle caseMore" aria-label="${esc(c.key)} 更多操作" data-more="${esc(id)}">•••</button>
       </div></div></div>`;
   }).join('');
-  return `<section class="experiment" data-run="${r.id}">
+  return `<section class="experiment" data-run="${esc(r.id)}">
     <div class="runHeader">
       <div class="runTop"><h2 class="runName" title="${esc(runTitle(r))}">${esc(runTitle(r))}</h2>
-      <button class="subtle renameRun" data-rename="${r.id}" aria-label="编辑回测名称和备注">
+      <button class="subtle renameRun" data-rename="${esc(r.id)}" aria-label="编辑回测名称和备注">
         <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true">
           <path d="M4 16 16 4a2.83 2.83 0 0 1 4 4L8 20l-5 1zM14 6l4 4M13 21h8"/>
         </svg>
       </button></div>
-    ${windows?`<a class="runDates" href="#${r.batch?'batch':'periods'}/${r.id}">${dates} ›</a>`:`<div class="runDates">${dates}</div>`}
+    ${windows?`<a class="runDates" href="#${r.batch?'batch':'periods'}/${encodeURIComponent(r.id)}">${dates} ›</a>`:`<div class="runDates">${dates}</div>`}
     <div class="runMeta"><small>基准 ${esc(benchmarkName(activeBenchmark(r)))}</small><small>创建于 ${created(r.id)}${multiple&&r.cases.length>1?` · ${r.cases.length} 个方案`:''}</small>${pill(r.status)}</div></div>
     ${r.note?`<p class="note">${esc(r.note)}</p>`:''}
     ${body}
-    ${multiple?`<div class="tools runTools"><button class="subtle" data-copy="${r.id}">${windows?'复用分析设置':'复用全部参数'}</button>
-      <button class="subtle star" aria-pressed="${r.favorite}" data-favorite="${r.id}">${r.favorite?'★ 已收藏':'☆ 收藏'}</button>
+    ${multiple?`<div class="tools runTools"><button class="subtle" data-copy="${esc(r.id)}">${windows?'复用分析设置':'复用全部参数'}</button>
+      <button class="subtle star" aria-pressed="${r.favorite}" data-favorite="${esc(r.id)}">${r.favorite?'★ 已收藏':'☆ 收藏'}</button>
       ${r.comparison?`<a href="${reportURL(r)}">${windows?'区间报告':'对比报告'} ↗</a>
       <a href="${reportURL(r,'',true)}" download>导出</a>`:''}</div>`:''}
     </section>`;
@@ -272,7 +272,7 @@ function caseOptions(b){
         const search=$('search'), updated=await api('runs');
         if(!search.isConnected)return;
         setRuns(updated);
-        $('search').oninput();
+        $('search')?.oninput?.();
       }else await navigate();
     }catch(error){
       if(dialog.open){$('deleteError').textContent=error.message;action.disabled=false;}
@@ -401,9 +401,9 @@ function periodSummary(r){
           ${result.error?`<p class="error">${esc(result.error)}</p>`:''}</div>`;
         const difference=result.excess_return*100;
         return `<div class="windowResult">
-          <div class="row"><a href="#case/${id}">${esc(c.key)} ›</a>
-            <label class="check"><input type="checkbox" data-pick="${id}" ${selected.has(id)?'checked':''}>对比</label></div>
-          <a class="windowStats" href="#case/${id}">
+          <div class="row"><a href="#case/${esc(id)}">${esc(c.key)} ›</a>
+            <label class="check"><input type="checkbox" data-pick="${esc(id)}" ${selected.has(id)?'checked':''}>对比</label></div>
+          <a class="windowStats" href="#case/${esc(id)}">
             <div><small>累计净收益</small>${colored(result.net_return)}</div>
             <div><small>${esc(benchmarkName(code))}</small>${colored(result.benchmark_return)}</div>
             <div><small>超额（百分点）</small><strong class="${difference>0?'up':'down'}">${difference>0?'+':''}${money(difference)}</strong></div>
@@ -426,9 +426,9 @@ function periodSummary(r){
       ${r.options.analysis?.study?`<p>研究假设　${esc(r.options.analysis.study)}</p>`:''}
       <p>各段独立空仓开始，收益不能拼接。点日期查看该段，点方案名进入账户。</p>
       ${overlap?'<p class="hint">部分区间重叠，同一交易日可能被重复统计。</p>':''}
-      ${benchmarkPicker()}<div class="tools"><button class="subtle" data-copy="${r.id}">复用分析设置</button>
+      ${benchmarkPicker()}<div class="tools"><button class="subtle" data-copy="${esc(r.id)}">复用分析设置</button>
       <a href="${reportURL(r,'',true)}" download>导出汇总</a>
-      <a href="#run/${r.id}">管理报告</a><a href="#trials/${r.id}">实验记录</a></div></section>
+      <a href="#run/${encodeURIComponent(r.id)}">管理报告</a><a href="#trials/${encodeURIComponent(r.id)}">实验记录</a></div></section>
     <div class="windows"></div>`;
   return bindBenchmarks([{run:r}],([view],[code])=>{
     page.querySelector('.windows').innerHTML=cards(view,code).join('');
@@ -438,7 +438,7 @@ function periodSummary(r){
 
 function hero(c){
   const m=c.metrics;
-  const dateLink=route==='home'&&c.period?`<a href="#case/${c.id}">${accountRange(c)} ›</a>`:accountRange(c);
+  const dateLink=route==='home'&&c.period?`<a href="#case/${esc(c.id)}">${accountRange(c)} ›</a>`:accountRange(c);
   return `<section class="hero"><div class="row"><small>${route==='home'?'最近完成 · ':''}${dateLink}</small>
     <span class="pill">股票池 ${esc(opts.universes[c.config.portfolio.universe])}</span></div>
     <p class="heroName">${esc(runTitle(c.run))}</p>
@@ -567,17 +567,17 @@ function table(head,rows,labels=false){
 function periodComparison(r,period){
   const list=accounts(r).filter(c=>c.period===period);
   if(!list.length){
-    page.innerHTML=`<section>该区间暂无已完成的方案。<a href="#periods/${r.id}">返回区间汇总</a></section>`;
+    page.innerHTML=`<section>该区间暂无已完成的方案。<a href="#periods/${encodeURIComponent(r.id)}">返回区间汇总</a></section>`;
     return;
   }
   if(list.length===1){
     location.replace('#case/'+list[0].id);
     return;
   }
-  page.innerHTML=`<div class="row"><h1>第 ${period} 段 · 方案对比</h1><a href="#periods/${r.id}">区间汇总</a></div>
+  page.innerHTML=`<div class="row"><h1>第 ${period} 段 · 方案对比</h1><a href="#periods/${encodeURIComponent(r.id)}">区间汇总</a></div>
     <p>${esc(runTitle(r))} · ${accountRange(list[0])}</p>
     <section class="periodAccounts"><div class="row"><h2>已完成的方案</h2><small>累计净收益</small></div>
-      ${list.map((c,i)=>`<a href="#case/${c.id}"><span>${i+1} · ${esc(c.key)}</span>${colored(c.metrics.net_return)} ›</a>`).join('')}
+      ${list.map((c,i)=>`<a href="#case/${esc(c.id)}"><span>${i+1} · ${esc(c.key)}</span>${colored(c.metrics.net_return)} ›</a>`).join('')}
     </section>`;
   const periods=r.options.periods.map((w,i)=>({...w,period:i+1,status:periodLink(r,i)?'success':'failed'}));
   const result=comparisonResults(list,periodPicker({period,periods}));
@@ -1044,11 +1044,18 @@ async function postForm(event){
     }
   }
 }
+function requestId(){
+  if(crypto.randomUUID)return crypto.randomUUID();
+  const bytes=crypto.getRandomValues(new Uint8Array(16));
+  bytes[6]=(bytes[6]&15)|64;
+  bytes[8]=(bytes[8]&63)|128;
+  return Array.from(bytes,(n,i)=>([4,6,8,10].includes(i)?'-':'')+n.toString(16).padStart(2,'0')).join('');
+}
 async function enqueue(payload,el,endpoint='jobs'){
   const raw=JSON.stringify(payload);
   if(el.lastPayload!==raw){
     el.lastPayload=raw;
-    el.requestKey=crypto.randomUUID();
+    el.requestKey=requestId();
   }
   return api(endpoint,payload,el.requestKey);
 }
@@ -1550,7 +1557,7 @@ async function refresh(){
       const updated=await api('runs');
       if(current===version){
         setRuns(updated);
-        $('search').oninput();
+        $('search')?.oninput?.();
       }
     }
   }
@@ -1628,7 +1635,7 @@ window.addEventListener('hashchange',()=>{
 });
 (async()=>{
   opts=await api('options');
-  await poll();
+  try{await poll();}catch{ $('health').textContent='任务状态暂不可用，稍后重试'; }
   await navigate();
   document.addEventListener('visibilitychange',()=>{
     if(document.hidden)clearTimeout(timer);

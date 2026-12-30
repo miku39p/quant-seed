@@ -62,7 +62,7 @@ function candidate(item) {
     <p>${esc(item.stage)} · ${esc(item.reason || '等待结果')}${item.validation ? ' · 样本外超额收益 ' + pct(item.validation.excess_return) : ''}</p>
     <div class="tools">
       ${item.lifecycle === 'deleted' ? '<small>候选已删除</small>' :
-        `<a href="#factor/candidates/${item.candidate_id}">${item.lifecycle === 'admitted' ? '已入库' : '复核候选'} →</a>`}
+        `<a href="#factor/candidates/${encodeURIComponent(item.candidate_id)}">${item.lifecycle === 'admitted' ? '已入库' : '复核候选'} →</a>`}
       ${item.run ? `<a href="#trials/${esc(item.run)}">实验记录</a>
         ${item.removed ? '<small>回测明细已清理</small>' : `<a href="#batch/${esc(item.run)}">稳健性与验证</a>`}` : ''}
     </div></div>`;
@@ -96,18 +96,18 @@ function reportCard(report, retryable, expanded) {
     ${report.error ? `<p class="error">${esc(report.error)}</p>` : ''}
     <div class="dailyCounts">${[['有效候选', report.generated], ['通过', report.passed], ['淘汰', report.rejected], ['异常', report.failed]]
       .map(([label, n]) => `<div><small>${label}</small><b>${n}</b></div>`).join('')}</div>
-    <details data-report="${report.job}" ${expanded ? 'open' : ''}><summary>各阶段尝试与候选结果</summary>
+    <details data-report="${esc(report.job)}" ${expanded ? 'open' : ''}><summary>各阶段尝试与候选结果</summary>
       <p>请求 ${report.requested} 个 · 生成 ${report.generated} 个有效候选 · 跳过 ${report.skipped} 条模型建议</p>
       <p>${report.windows.map((w, i) => (i ? '样本外' : '样本内') + ' ' + esc(w.actual_start) + ' 至 ' + esc(w.actual_end)).join(' · ')}</p>
       <div class="tools">${Object.entries(report.attempts).map(([stage, n]) => `<span>${esc(stage)} <b>${n}</b></span>`).join('')}</div>
       ${report.items.map(candidate).join('')}
     </details>
     <div class="tools list">
-      ${report.screening ? `<a href="#factor/screen/${report.job}">筛选详情 →</a>` : ''}
+      ${report.screening ? `<a href="#factor/screen/${encodeURIComponent(report.job)}">筛选详情 →</a>` : ''}
       ${busy ? '<a href="#jobs">查看任务队列</a>' :
-        `<button class="subtle" data-action="review" data-job="${report.job}">${report.reviewed ? '撤销复核' : '标为已复核'}</button>`}
-      ${report.reviewed ? `<button class="subtle" data-action="archive" data-job="${report.job}">${report.archived ? '恢复日报' : '归档日报'}</button>` : ''}
-      ${retryable ? `<button data-action="retry" data-job="${report.job}">${report.generated ? '复用候选重试' : '重新生成并筛选'}</button>` : ''}
+        `<button class="subtle" data-action="review" data-job="${esc(report.job)}">${report.reviewed ? '撤销复核' : '标为已复核'}</button>`}
+      ${report.reviewed ? `<button class="subtle" data-action="archive" data-job="${esc(report.job)}">${report.archived ? '恢复日报' : '归档日报'}</button>` : ''}
+      ${retryable ? `<button data-action="retry" data-job="${esc(report.job)}">${report.generated ? '复用候选重试' : '重新生成并筛选'}</button>` : ''}
     </div></section>`;
 }
 

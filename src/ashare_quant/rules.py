@@ -17,11 +17,25 @@ class Rule:
     minimum: int = 100
     step: int = 100
 
+    def capacity(self, limit, price):
+        """Clip to whole shares before applying board-lot tolerances."""
+        return floor((limit + 1e-8) / price)
+
     def round_buy(self, shares):
         """Largest valid bid quantity not above the request, in whole shares."""
         # Never round an unaffordable quantity up by a fraction of a share.
         lots = floor(shares / self.step + 1e-9) * self.step
         return lots if lots >= self.minimum else 0
+
+    def reduce_sell(self, shares, holding):
+        """Smallest valid sale meeting a risk cap, including full odd-lot exits."""
+        if shares <= 1e-9:
+            return 0
+        lots = max(self.minimum, -floor(-shares / self.step + 1e-9) * self.step)
+        if self.step > 1:
+            odd = whole_shares(holding) % self.step
+            lots = min(lots, odd - floor((odd - shares) / self.step + 1e-9) * self.step)
+        return min(whole_shares(holding), lots)
 
     def round_sell(self, shares, holding):
         """Largest valid ask quantity not above the request.

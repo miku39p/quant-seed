@@ -2,13 +2,12 @@
 
 import json
 import re
-import threading
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
 from ..research import lab
-from ..storage import insert_row, sqlite_database, update_row
+from ..storage import create_schema, migrate, insert_row, sqlite_database, update_row
 from . import jobs, results
 
 DATABASE = Path("state/factor-candidates.db")
@@ -18,15 +17,8 @@ MAX_BATCH = 20
 SOURCES = ("ai", "demo", "rule")
 STATUSES = ("pending", "running", "passed", "rejected", "failed", "admitted")
 KEY_PATTERN = re.compile(r"^candidate_([1-9][0-9]*)$")
-# Reentrant so screening submission can hold it across prepare() + jobs.submit().
-_WRITE = threading.RLock()
+guard = lab.submission_guard
 
-
-@contextmanager
-def guard():
-    """Coordinate Web submissions and daily workers across processes."""
-    with _WRITE, jobs.engine_lock("candidate-submission"):
-        yield
 
 SCHEMA = """
     CREATE TABLE IF NOT EXISTS candidates (
@@ -59,9 +51,7 @@ SCHEMA = """
 @contextmanager
 def database():
     with sqlite_database(DATABASE) as db:
-        if db.execute("PRAGMA user_version").fetchone()[0] < SCHEMA_VERSION:
-            db.executescript(SCHEMA)
-            db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+        migrate(db, SCHEMA_VERSION, lambda db, version: create_schema(db, SCHEMA))
         yield db
 
 
@@ -192,7 +182,7 @@ def _screen_rows():
         rows = db.execute("""
             SELECT id, created, label, status, stage, progress, error, seconds,
                    json_extract(payload, '$.screen') AS plan, result
-            FROM jobs JOIN screens ON job = id
+            FROM jobs JOIN screens ON job = id WHERE json_valid(payload)
             ORDER BY jobs.rowid DESC
         """).fetchall()
     parsed = []
@@ -373,7 +363,7 @@ def _hydrate(row, screens, live_factors, *, include_runs=False):
         "direction": row["direction"],
         "expression": row["expression"],
         "formula": row["formula"],
-        "warmup": row["warmup"],
+        "warmup": live["warmup"] if factor_exists else row["warmup"],
         "spec": spec,
         "source": row["source"],
         "model": row["model"],
@@ -451,7 +441,7 @@ def create(body):
     else:
         raw_items = [body]
     prepared = [_validate_item(item) for item in raw_items]
-    with _WRITE:
+    with guard():
         screens = _screen_rows()
         live_factors = _live_factors()
         live_by_expr = {f["expression"]: f for f in live_factors.values()}
@@ -626,7 +616,7 @@ def update(candidate_id, body):
         changes["title"] = _text(body["title"], "因子名称", 1, 64)
     if "note" in body:
         changes["note"] = _text(body["note"], "备注", 0, 1000, multiline=True)
-    with _WRITE:
+    with guard():
         if not DATABASE.is_file():
             raise FileNotFoundError("候选因子不存在或已删除")
         with database() as db:

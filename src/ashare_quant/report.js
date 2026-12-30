@@ -1,5 +1,11 @@
 function mountChart(data, prefix='') {
   const $ = id => document.getElementById(prefix+id);
+  if (!data?.dates?.length || !data.lines?.length) {
+    const empty = () => {};
+    empty.redraw = empty;
+    return empty;
+  }
+  const dateText = i => String(data.dates[i] ?? '').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
   const amount = data.amount === true;
   const svg = $('graph'), range = $('timeline'), last = data.dates.length - 1;
   const colors = ['#007c70','#ce6419','#7054b1','#1c72aa','#aa4671','#83601d','#367b38','#ad4b33','#466486'];
@@ -72,7 +78,7 @@ function mountChart(data, prefix='') {
     for(let k=0; k<=steps; k++) {
       const i = Math.round((last+1)*k/steps)-1;
       const anchor = !k ? 'start' : k===steps ? 'end' : 'middle';
-      const date = data.dates[i];
+      const date = dateText(i);
       const caption = i < 0 ? '期初' : last > 240 ? date.slice(0,7) : date.slice(5);
       html += '<text x="'+x(i)+'" y="'+(height-5)+'" text-anchor="'+anchor+'">'+caption+'</text>';
     }
@@ -85,8 +91,8 @@ function mountChart(data, prefix='') {
     if (data.signals && mode === 'nav') {
       const account = lines[0];
       for (const i of data.signals) {
-        if (i < 0 || i > last || !account.box.checked) continue;
-        signals += '<circle class="signalDot" data-signal="'+i+'" cx="'+x(i)+'" cy="'+y(account.nav[i])+'" r="5.5" fill="#f2a33a" stroke="white" stroke-width="1.8"><title>'+data.dates[i]+' 信号，点击查看详情</title></circle>';
+        if (!Number.isInteger(i) || i < 0 || i > last || !account.box.checked) continue;
+        signals += '<circle class="signalDot" data-signal="'+i+'" cx="'+x(i)+'" cy="'+y(account.nav[i])+'" r="5.5" fill="#f2a33a" stroke="white" stroke-width="1.8"><title>'+dateText(i)+' 信号，点击查看详情</title></circle>';
       }
     }
     svg.innerHTML = html+'<g id="'+prefix+'signals">'+signals+'</g><g id="'+prefix+'marks"></g>';
@@ -106,8 +112,14 @@ function mountChart(data, prefix='') {
       return;
     }
     inspect(e);
+    data.onInspect?.(+range.value, e);
   },options);
-  svg.addEventListener('pointermove',e => { if(e.pointerType==='mouse'||e.buttons) inspect(e); },options);
+  svg.addEventListener('pointermove',e => {
+    if(e.pointerType==='mouse'||e.buttons) {
+      inspect(e);
+      data.onInspect?.(+range.value, e);
+    }
+  },options);
   range.addEventListener('input',()=>point(+range.value),options);
   for (const button of $('tabs')?.querySelectorAll('button') || []) button.onclick = () => {
     mode = button.dataset.mode;

@@ -5,8 +5,6 @@ from dataclasses import dataclass
 
 import numpy as np
 import pandas as pd
-import qlib
-from qlib.constant import REG_CN
 from qlib.contrib.evaluate import backtest_daily
 from qlib.data import D
 
@@ -15,6 +13,7 @@ from .config import BENCHMARKS, benchmark_code
 from .exchange import OpenExchange
 from .portfolio import PortfolioStrategy, rank_portfolio
 from .provenance import case_digest
+from .qlib_ops import initialize
 from .risk import load_benchmark_ma, signal_risk_fields, signal_risk_history
 from .strategies._expressions import validate_expressions
 
@@ -30,7 +29,7 @@ class Period:
 def prepare_period(args, *, calendar_provider="LocalCalendarProvider"):
     if not (args.data / "calendars/day.txt").is_file():
         raise ValueError(f"{args.data} 缺少 calendars/day.txt")
-    qlib.init(provider_uri=str(args.data.resolve()), region=REG_CN, kernels=1, logging_level=40,
+    initialize(provider_uri=str(args.data.resolve()),
               calendar_provider=calendar_provider)
     calendar = pd.DatetimeIndex(D.calendar(freq="day"))
     if not calendar.is_monotonic_increasing or calendar.has_duplicates or calendar.hasnans:

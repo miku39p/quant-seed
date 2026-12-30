@@ -11,14 +11,13 @@ from decimal import Decimal
 from pathlib import Path
 
 import pandas as pd
-import qlib
-from qlib.constant import REG_CN
 from qlib.data import D
 
 from .allocation import allocate
 from .backtest import load_inputs
 from .config import UNIVERSES, _unique, parse_config, trading_options
 from .portfolio import rank_portfolio
+from .qlib_ops import initialize
 from .risk import load_benchmark_ma, signal_risk_history
 from .quality import calendar
 from .rules import affordable_shares, price_bounds, round_fee, rule_for, slipped_price, trade_fee
@@ -236,7 +235,7 @@ def _estimate_order(code, day, desired, held, quote, balance, costs):
             shares = 0
             notes.append("缺少有效成交额")
         else:
-            cap = amount * 1000 * costs["max_participation"] / price
+            cap = rule.capacity(amount * 1000 * costs["max_participation"], price)
             shares = min(shares, rule.round_buy(cap) if buy else rule.round_sell(cap, held))
             if shares < requested:
                 notes.append("成交额限制")
@@ -262,7 +261,7 @@ def _estimate_order(code, day, desired, held, quote, balance, costs):
     return order, balance, fee, abs(gross - shares * cents)
 
 
-def _rebalance(rows, quotes, holdings, cash, day, costs):
+def _rebalance(rows, quotes, holdings, cash, day, costs, *, desired=None, risk=None):
     """Keep one ledger in cents for both empty and existing portfolios."""
     balance = round(cash * 100)
     market = sum(qty * quotes[c]["cents"] for c, qty in holdings.items() if c in quotes)
@@ -271,8 +270,11 @@ def _rebalance(rows, quotes, holdings, cash, day, costs):
         raise ValueError("总资产超出可精确到分的范围")
     if equity <= 0:
         raise ValueError("可用现金与已估值持仓市值之和必须大于 0")
-    desired = {r["instrument"]: equity / 100 * r["target_weight"] * float(r["ref_factor"]) / float(r["ref_close"])
-               for r in rows}
+    if desired is None:
+        desired = {r["instrument"]: equity / 100 * r["target_weight"] * float(r["ref_factor"]) / float(r["ref_close"])
+                   for r in rows}
+    if risk is not None:
+        risk.cap_targets(desired, holdings, {c: q["cents"] / 100 for c, q in quotes.items()}, equity / 100, day)
     for code in sorted(holdings.keys() - desired.keys()):
         desired[code] = 0
     # Stable sort preserves the backtest's priority within each side.
@@ -336,7 +338,7 @@ def generate_signals(data: Path, *, universe=None, requested_date=None, topk=Non
     fields = [PREVIOUS]
     if costs["max_participation"]:
         fields.append("$amount")
-    qlib.init(provider_uri=str(data.resolve()), region=REG_CN, kernels=1, logging_level=40)
+    initialize(provider_uri=str(data.resolve()))
     members, samples, history = load_inputs(case, [signal], interval, fields)
     if signal not in samples.index:
         raise ValueError(f"{case.universe} 在 {signal.date()} 缺少成分行情")
@@ -415,7 +417,7 @@ def export_signals_csv(result: dict, path: Path) -> Path:
     """Export target portfolio (or rebalance orders if present) to UTF-8 CSV."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    if result["rebalance_orders"]:
+    if result.get("rebalance_orders"):
         fieldnames = [
             "action", "instrument", "current_shares", "target_shares",
             "delta_shares", "reference_price", "estimated_price", "estimated_value", "estimated_fee", "note",
@@ -429,7 +431,7 @@ def export_signals_csv(result: dict, path: Path) -> Path:
         ]
         rows = result["targets"]
     context = {k: result[k] for k in ("snapshot", "signal_date", "execution_date", "execution_date_estimated")}
-    context["unpriced_holdings"] = bool(result["unpriced_positions"])
+    context["unpriced_holdings"] = bool(result.get("unpriced_positions"))
     fieldnames = [*context, *fieldnames]
     with path.open("w", encoding="utf-8-sig", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=fieldnames, extrasaction="ignore")

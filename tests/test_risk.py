@@ -396,6 +396,29 @@ class AccountRiskTests(unittest.TestCase):
         )
         self.assertEqual(tracker.pending_sells, [])
 
+    def test_partial_rebalance_stop_retry_and_portfolio_recovery(self):
+        config = dict(portfolio_drawdown=dict(enabled=True, max_drawdown=.1, reduced_exposure=.5,
+                                              recovery_days=2))
+        tracker = risk.AccountRiskTracker(dict(kind="account", name="回撤", config=config), 1200)
+        code, other = "SH600001", "SH600002"
+        holdings = {code: 100}
+        tracker.on_close("2025-01-06", 1000, {code: 10})
+        tracker.consume_open_actions(is_rebalance=True)
+        targets = tracker.exit_targets(holdings, {code: 10}, 1000)
+        tracker.cap_targets(targets, holdings, {code: 10}, 1000, date(2025, 1, 7))
+        self.assertEqual(targets[code], 0)
+        order = SimpleNamespace(stock_id=code, direction=SimpleNamespace(name="SELL"), amount=100, deal_amount=0)
+        tracker.on_fills([(order, 0, 0, 0)], holdings)
+        self.assertEqual(tracker.pending_portfolio_reduce, .5)
+        tracker.on_close("2025-01-07", 1000, {code: 10})
+        tracker.on_close("2025-01-08", 1000, {code: 10})
+        self.assertIsNone(tracker.pending_portfolio_reduce)
+        tracker.pending_sells = [code]
+        tracker.pending_portfolio_reduce = .5
+        tracker.on_fills([(order, 0, 0, 0)], {code: 100, other: 100})
+        self.assertEqual(tracker.pending_sells, [code])
+        self.assertIsNone(tracker.pending_portfolio_reduce)
+
     def test_portfolio_drawdown_reduced_exposure_is_absolute_cap_on_rebalance_day(self):
         # With exposure=0.8 and reduced_exposure=0.5, actual position weight during drawdown must cap near 0.5 (not 0.4)
         acc_risk = {
@@ -467,6 +490,12 @@ class AccountRiskTests(unittest.TestCase):
             "config": {"stop_loss": {"enabled": True, "threshold": 0.10}, "cooldown_days": 3},
         }
         paper.set_account_risk(opened["id"], acc_risk)
+        paper.advance(self.root, opened["id"], until=self.dates[6])
+        plan = paper.pending(self.root, opened["id"])
+        self.assertTrue(plan["risk_only"])
+        self.assertEqual([o["instrument"] for o in plan["orders"] if o["action"] == "卖出"], ["SH600002"])
+        with self.assertRaisesRegex(ValueError, "切换过风控"):
+            paper.compare(self.root, opened["id"])
         # Advance through dates[7]: SH600002 drops -22% on dates[6] -> MUST trigger stop-loss and sell on dates[7]!
         paper.advance(self.root, opened["id"], until=self.dates[7], limit=5)
         s6 = paper.session(opened["id"], self.dates[6])

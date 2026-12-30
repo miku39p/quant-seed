@@ -108,6 +108,29 @@ class FactorLabTests(unittest.TestCase):
             ):
                 np.asarray([0.0, *arr], dtype="<f4").tofile(folder / f"{name}.day.bin")
 
+    def test_single_day_and_block_scores_use_the_same_history(self):
+        from qlib.data import D
+        from ashare_quant.qlib_ops import initialize
+
+        initialize(provider_uri=str(self.data.resolve()))
+        field = dict(kind="field", name="$close")
+        n = dict(kind="number", value=5)
+        delta = dict(kind="call", op="Delta", args=[field, n])
+        ema = dict(kind="call", op="EMA", args=[delta, n])
+        for op in ("Corr", "Cov"):
+            pair = dict(kind="call", op=op, args=[field, delta, n])
+            self.assertEqual(compile_factor(dict(tree=pair))["warmup"], 9)
+            with self.assertRaises(ValueError):
+                compile_factor(dict(tree=dict(pair, args=[n, field, n])))
+        with self.assertRaises(ValueError):
+            compile_factor(dict(tree=dict(kind="call", op="Mean", args=[n, n])))
+        fields = [compile_factor(dict(tree=tree))["expression"] for tree in (delta, ema)]
+        values = D.features(self.codes[:1], fields, self.days[5], self.days[30])
+        self.assertTrue(np.isfinite(values).all().all())
+        for i in (5, 20, 30):
+            one = D.features(self.codes[:1], fields, self.days[i], self.days[i])
+            np.testing.assert_allclose(one.iloc[0], values.iloc[i-5], rtol=1e-7)
+
     def test_catalog_explains_every_field_operator_and_argument(self):
         cat = lab_catalog()
         self.assertEqual(set(cat["fields"]), set(FIELDS))

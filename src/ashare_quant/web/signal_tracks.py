@@ -11,7 +11,7 @@ from ..config import TRADING_DEFAULTS, UNIVERSES, _trading_value, parse_config
 from ..data import manager
 from ..quality import calendar
 from . import jobs, results
-from ..storage import sqlite_database
+from ..storage import create_schema, migrate, preserve_legacy, sqlite_database
 
 DATABASE = Path("state/signal-tracks.db")
 EVENT_PAGE_SIZE = 25
@@ -33,16 +33,15 @@ SCHEMA = """
 
 
 
+def _upgrade(db, version):
+    preserve_legacy(db, ("events", "tracks"))
+    create_schema(db, SCHEMA)
+
+
 @contextmanager
 def database():
     with sqlite_database(DATABASE, foreign_keys=True) as db:
-        if db.execute("PRAGMA user_version").fetchone()[0] < SCHEMA_VERSION:
-            # Signal records created before pure signals are not migrated: rebuild from scratch.
-            db.execute("PRAGMA foreign_keys=OFF")
-            db.executescript("DROP TABLE IF EXISTS events; DROP TABLE IF EXISTS tracks;")
-            db.executescript(SCHEMA)
-            db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
-            db.execute("PRAGMA foreign_keys=ON")
+        migrate(db, SCHEMA_VERSION, _upgrade)
         yield db
 
 
@@ -288,11 +287,16 @@ def create(data, *, run_id, case_key, start):
 
 def delete(key):
     with archive_lock(), database() as db:
-        if _track(db, key)["run_id"].startswith("tracking-"):
-            from .. import paper
-            with paper.database() as desk:
-                if desk.execute("SELECT 1 FROM monitors WHERE track_id=?", (key,)).fetchone():
-                    raise ValueError("该信号正在用于候选跟踪，请先删除对应的跟踪账户")
+        from .. import paper
+        db.execute("BEGIN IMMEDIATE")
+        _track(db, key)
+        if paper.DATABASE.is_file():
+            with sqlite_database(paper.DATABASE) as desk:
+                if desk.execute("PRAGMA user_version").fetchone()[0] >= 3 and desk.execute("""
+                        SELECT 1 FROM bindings b WHERE b.track_id=? AND b.id=(
+                            SELECT max(id) FROM bindings WHERE account_id=b.account_id)
+                        LIMIT 1""", (key,)).fetchone():
+                    raise ValueError("该信号正在用于模拟账户，请先切换信号或删除对应的跟踪账户")
         if not db.execute("DELETE FROM tracks WHERE id=?", (key,)).rowcount:
             raise FileNotFoundError("信号记录已删除")
     return dict(ok=True)

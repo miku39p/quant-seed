@@ -187,11 +187,13 @@ function batchResults(r,groups,analysis){
       <div class="heatGrid" style="--cols:${xs.length}">
       <span></span>${xs.map(v=>`<b>${esc(v)}</b>`).join('')}
       ${ys.map(v=>`<b>${esc(v??'值')}</b>`+xs.map(u=>{
-        const g=lookup.get([u,v].join('/')),val=score(g);
+        const g=lookup.get([u,v].join('/'));
+        if(!g)return '<span>—</span>';
+        const val=score(g);
         const value=val==null?'—':money(val*(metric==='sharpe'?1:100),2);
         const tone=val==null||val===0?'':val>0?'hot':'cold';
         const intensity=val==null?0:Math.round(8+Math.abs(val)/max*33);
-        return `<button class="${tone}" style="--depth:${intensity}%" data-cell="${g.key}"
+        return `<button class="${tone}" style="--depth:${intensity}%" data-cell="${esc(g.key)}"
           aria-pressed="${cell===g.key}" aria-label="${title(g)}，${measures[metric]} ${value}">${value}</button>`;
       }).join('')).join('')}</div>
       ${allX.length>4?`<div class="row"><button class="subtle" data-shift="-4" ${xOffset===0?'disabled':''}>上一组列</button>

@@ -24,6 +24,19 @@ class RuleTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             rule_for("BJ920001", day)
 
+    def test_capacity_and_reverse_split_to_zero_then_repurchase(self):
+        from ashare_quant.report import holding_details
+
+        rule = rule_for("SH600001", pd.Timestamp("2025-01-10"))
+        self.assertEqual(rule.round_buy(rule.capacity(3000 - 2e-6, 30)), 0)
+        self.assertEqual(rule.round_buy(rule.capacity(3000, 30)), 100)
+        holdings = pd.DataFrame(dict(date=[1, 2], instrument=["A", "A"], shares=[1, 100]))
+        fills = pd.DataFrame(dict(trade_date=[1, 2], instrument=["A", "A"], side=["BUY", "BUY"],
+                                  filled_shares=[1, 100], value=[10, 2000], cost=[0, 5]))
+        actions = pd.DataFrame([dict(date=2, instrument="A", shares_before=1, shares_after=0)])
+        holding_details(holdings, fills, actions)
+        self.assertEqual(holdings.cost_per_share.tolist(), [10, 20.05])
+
     def test_tick_rounding_and_adjustment(self):
         self.assertEqual(price_bounds(10.05, 1, 10), (9.05, 11.06))
         self.assertEqual(price_bounds(5, 0.5, 20), (4, 6))

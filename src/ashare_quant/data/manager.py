@@ -13,6 +13,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from ..storage import atomic_text
 from ..web import jobs
 from ..web.resources import load_resources
 from . import snapshot
@@ -38,19 +39,19 @@ def now():
 
 def read(path):
     try:
-        return json.loads(path.read_bytes())
+        value = json.loads(path.read_bytes())
+        if not isinstance(value, dict):
+            raise ValueError("行情状态不是对象")
+        return value
     except FileNotFoundError:
+        return {}
+    except (ValueError, RecursionError):
+        logging.exception("行情状态文件损坏，已忽略 %s", path)
         return {}
 
 
 def save(path, value):
-    tmp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
-    try:
-        with tmp:
-            tmp.write(json.dumps(value, ensure_ascii=False).encode())
-        Path(tmp.name).replace(path)
-    finally:
-        Path(tmp.name).unlink(missing_ok=True)
+    atomic_text(path, json.dumps(value, ensure_ascii=False, allow_nan=False))
 
 
 @contextmanager
@@ -207,8 +208,15 @@ def queue_auto(reserve, moment):
     plan.update(attempts=attempt, next_attempt=iso(retry))
     plan["done"] = next_run(settings, plan, local).date() != local.date()
     pointer = snapshot.ROOT / "current.json"
-    installed = read(pointer).get("installed") if pointer.is_file() else None
-    if installed and datetime.fromisoformat(installed).astimezone(local.tzinfo).date() == local.date():
+    info = read(pointer)
+    # A download that completed after midnight belongs to the original trading day.
+    prior = read(STATUS)
+    try:
+        manual_today = (prior.get("trigger") == "manual" and prior.get("stage") in INSTALLED and
+                        datetime.fromisoformat(prior["started"]).astimezone(local.tzinfo).date() == local.date())
+    except (TypeError, KeyError, ValueError):
+        manual_today = False
+    if manual_today or info.get("target", info.get("version")) == local.date().isoformat():
         plan["done"] = True
         record_auto(plan, "skipped", "今天已更新过行情，跳过定时更新", attempt)
         return False
@@ -218,7 +226,6 @@ def queue_auto(reserve, moment):
         return False
     current = snapshot.current()
     usage = shutil.disk_usage(current if current.is_dir() else snapshot.ROOT if snapshot.ROOT.is_dir() else ".")
-    prior = read(STATUS)
     disk = disk_estimate(usage.free, prior, reserve)
     if not disk["enough"]:
         plan["done"] = True
@@ -323,7 +330,9 @@ def install(provider, release, reserve, progress):
         try:
             save(root / "current.json", info)
         except OSError:
-            target.rename(prepared)
+            # Directory fsync can fail after a successful pointer replacement.
+            if read(root / "current.json") != info:
+                target.rename(prepared)
             raise
 
 
@@ -425,7 +434,18 @@ def local_worker(pinned, reserve_mb):
         yield
         return
     stop = threading.Event()
-    thread = threading.Thread(target=worker, args=(reserve_mb, stop), name="market-update")
+    def supervise():
+        while not stop.is_set():
+            try:
+                worker(reserve_mb, stop)
+                return
+            except jobs.Busy:
+                return
+            except Exception:
+                logging.exception("行情更新线程意外退出，稍后重启")
+                stop.wait(5)
+
+    thread = threading.Thread(target=supervise, name="market-update")
     thread.start()
     try:
         yield

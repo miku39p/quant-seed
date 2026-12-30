@@ -12,7 +12,7 @@ import numpy as np
 import pandas as pd
 
 from .config import BENCHMARKS, DEFAULT_BENCHMARK, benchmark_code
-from .storage import insert_row, sqlite_database, update_row
+from .storage import create_schema, migrate, preserve_legacy, insert_row, sqlite_database, update_row
 
 DATABASE = Path("state/risk.db")
 SCHEMA_VERSION = 1
@@ -35,15 +35,15 @@ SCHEMA = """
 """
 
 
+def _upgrade(db, version):
+    preserve_legacy(db, ("presets",))
+    create_schema(db, SCHEMA)
+
+
 @contextmanager
 def database():
     with sqlite_database(DATABASE, foreign_keys=True) as db:
-        if db.execute("PRAGMA user_version").fetchone()[0] < SCHEMA_VERSION:
-            db.execute("PRAGMA foreign_keys=OFF")
-            db.executescript("DROP TABLE IF EXISTS presets;")
-            db.executescript(SCHEMA)
-            db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
-            db.execute("PRAGMA foreign_keys=ON")
+        migrate(db, SCHEMA_VERSION, _upgrade)
         yield db
 
 
@@ -646,9 +646,55 @@ class AccountRiskTracker:
         sells = sorted(set(self.pending_sells))
         reduce_to = self.pending_portfolio_reduce
         if is_rebalance:
-            self.pending_portfolio_reduce = None
             return dict(blocked=set(self.cooldowns) | set(sells), exposure_cap=self.portfolio_exposure_cap())
         return dict(force_sells=sells, portfolio_reduce=reduce_to)
+
+    def eligible_targets(self, rows):
+        """Apply the same close-time restrictions to execution and order previews."""
+        blocked = self.blocked_codes()
+        eligible = [r for r in rows if r["instrument"] not in blocked and r["target_weight"] > 0]
+        total = fsum(r["target_weight"] for r in eligible)
+        cap = self.portfolio_exposure_cap()
+        if cap is None or total <= cap:
+            return eligible
+        return [dict(r, target_weight=r["target_weight"] * cap / total) for r in eligible] if cap else []
+
+    def exit_targets(self, holdings, prices, equity):
+        """Off-cycle desired shares. Recompute from outstanding positions, never compound a cut."""
+        active = holdings.keys() - set(self.pending_sells)
+        invested = fsum(holdings[c] * prices[c] for c in active)
+        cap = self.pending_portfolio_reduce
+        scale = min(1., cap * equity / invested) if cap is not None and invested > 0 else 1.
+        return {c: holdings[c] * scale if c in active else 0 for c in sorted(holdings)}
+
+    def cap_targets(self, targets, holdings, prices, equity, day):
+        """Round extra sales only if ordinary lot rounding would breach the overall cap."""
+        from .rules import rule_for
+
+        cap = self.portfolio_exposure_cap()
+        if cap is None:
+            return
+        excess = -cap * equity
+        options = []
+        for code in sorted(holdings.keys() | targets.keys()):
+            held, price = holdings.get(code, 0), prices.get(code)
+            if not price:
+                continue
+            delta = targets.get(code, 0) - held
+            rule = rule_for(code, day)
+            if delta < 0:
+                sold = rule.round_sell(-delta, held)
+                extra = rule.reduce_sell(-delta, held) - sold
+                if extra:
+                    options.append((extra * price, code, held - sold - extra))
+                excess += (held - sold) * price
+            else:
+                excess += (held + rule.round_buy(delta)) * price
+        for value, code, target in sorted(options):
+            if excess <= 1e-6:
+                break
+            targets[code] = target
+            excess -= value
 
     def on_fills(self, fills, holdings_after):
         """Update weighted average entry cost per share and clear completed risk actions after fills."""
@@ -677,7 +723,8 @@ class AccountRiskTracker:
                     self.pending_portfolio_reduce = None
             else:
                 had_incomplete_sell = any(
-                    order.direction.name == "SELL" and (not value or float(order.deal_amount) < float(order.amount) - 1e-6)
+                    order.direction.name == "SELL" and order.stock_id not in self.pending_sells
+                    and (not value or float(order.deal_amount) < float(order.amount) - 1e-6)
                     for order, value, _, _ in fills
                 )
                 if not has_holdings or not had_incomplete_sell:
@@ -759,6 +806,7 @@ class AccountRiskTracker:
             if self.dd_remaining > 0:
                 self.dd_remaining -= 1
                 if self.dd_remaining == 0:
+                    self.pending_portfolio_reduce = None
                     self.nav_peak = float(equity)
                     today_events.append(dict(
                         date=day_str, rule="portfolio_recovery", rule_label="回撤恢复",

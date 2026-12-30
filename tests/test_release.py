@@ -24,6 +24,11 @@ class ReleaseTests(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "不一致"):
                 build_release.pinned_commit()
 
+    def test_rejects_uncommitted_project(self):
+        with patch.object(build_release, "git", side_effect=["abc", "", "abc", " M src/ashare_quant/paper.py"]):
+            with self.assertRaisesRegex(SystemExit, "主仓库"):
+                build_release.build()
+
     def test_runtime_and_source_metadata_without_wheel(self):
         from ashare_quant import provenance
         from ashare_quant.config import TRADING_DEFAULTS
@@ -72,7 +77,7 @@ class ReleaseTests(unittest.TestCase):
                     self.assertIn("ashare_quant/_build_info.json", archive.namelist())
                     self.assertIn("ashare_quant/report.css", archive.namelist())
                     self.assertIn("ashare_quant/report.js", archive.namelist())
-                    for module in ("allocation.py", "signals.py", "paper.py", "paper_engine.py", "monitoring.py", "web/tracking.py", "web/combinations.py", "web/research_overview.py", "web/paper.py", "web/factor_ai.py", "web/ai_config.py", "web/candidates.py", "web/regimes.py", "web/daily.py", "web/research_memory.py",
+                    for module in ("qlib_ops.py", "web/access.py", "allocation.py", "signals.py", "paper.py", "paper_engine.py", "monitoring.py", "web/tracking.py", "web/combinations.py", "web/research_overview.py", "web/paper.py", "web/factor_ai.py", "web/ai_config.py", "web/candidates.py", "web/regimes.py", "web/daily.py", "web/research_memory.py",
                                    "research/factor.py", "research/labels.py", "research/regime.py", "strategies/_expressions.py"):
                         self.assertIn(f"ashare_quant/{module}", archive.namelist())
                     for name in ("low_volatility", "multi_factor", "volume_momentum", "amplitude", "ma_deviation",

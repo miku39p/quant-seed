@@ -30,7 +30,7 @@ function watch(current, path, render){
 export function screenList(current,container){
   watch(current,endpoint,records=>{
     container.innerHTML=records.length?`<div class="deck">${records.map(t=>`
-      <a class="card screenCard" href="#factor/screen/${t.id}">
+      <a class="card screenCard" href="#factor/screen/${encodeURIComponent(t.id)}">
         <div class="row"><h3>${esc(t.label)}</h3>${pill(t.status)}</div>
         <p>${fmt(t.created*1000)} · ${esc(opts.universes[t.universe])} · ${t.holdout?'含样本外验证':'仅样本内'}</p>
         ${pending(t)?`<progress max="100" value="${t.progress}"></progress><p>${esc(t.stage)}</p>`:''}
@@ -327,9 +327,9 @@ function candidate(item,plan,task){
     ${ideaNote(item.idea)}
     ${dupHtml?`<p class="dupHint">${dupHtml}</p>`:''}
     ${st?`<div class="tools list">
-      <a href="#factor/candidates/${st.id}">候选追溯 →</a>
+      <a href="#factor/candidates/${encodeURIComponent(st.id)}">候选追溯 →</a>
       ${st.admitted?`<span>已入库：<a href="#factor/lab/${st.factor_id}">${esc(st.factor_key)}</a></span>`:
-        !pending(task)?`<button type="button" class="subtle" data-admit-candidate="${st.id}" ${st.active_job?'disabled':''}>确认入库</button>`:''}
+        !pending(task)?`<button type="button" class="subtle" data-admit-candidate="${esc(st.id)}" ${st.active_job?'disabled':''}>确认入库</button>`:''}
     </div>`:''}
     ${item.tests?.length?table(['单因子检验','有效日','样本覆盖率','Rank IC','Rank IC 胜率'],item.tests.map((t,i)=>
       [periodLabel(windows[i],i),t.days,shareText(t.coverage),factorFmt(t.rank_ic),shareText(t.win_rate)])):''}
@@ -342,7 +342,7 @@ function candidate(item,plan,task){
       <p>净收益 ${colored(item.validation.net_return)} · 基准 ${colored(item.validation.benchmark_return)} · 回撤 ${pct(item.validation.max_drawdown)}</p>
       ${item.unknown_source?'<p class="hint">原方案已清理，无法核对验证日期。</p>':''}
       ${item.prior?`<p class="hint">已有 ${item.prior} 次实验涉及验证段，样本可能不独立。</p>`:''}`:''}
-    ${item.removed?'<p>稳健性报告已清理，保留筛选时的指标。</p>':item.run?`<p><a href="#batch/${item.run}">查看稳健性报告 →</a></p>`:''}
+    ${item.removed?'<p>稳健性报告已清理，保留筛选时的指标。</p>':item.run?`<p><a href="#batch/${encodeURIComponent(item.run)}">查看稳健性报告 →</a></p>`:''}
   </details>`;
 }
 
@@ -360,8 +360,8 @@ function detail(task,current){
     </section>
     ${task.error?`<p class="hint">${esc(task.error)}</p>`:''}
     <section class="batchBody">
-      <div class="row"><h2>筛选结果</h2>${['queued','running'].includes(task.status)?`<button class="danger subtle" data-cancel="${task.id}">取消任务</button>`:
-        `<a href="#factor/screen/new/${task.id}">复用设置</a>`}</div>
+      <div class="row"><h2>筛选结果</h2>${['queued','running'].includes(task.status)?`<button class="danger subtle" data-cancel="${esc(task.id)}">取消任务</button>`:
+        `<a href="#factor/screen/new/${encodeURIComponent(task.id)}">复用设置</a>`}</div>
       ${task.status==='success'&&!task.passed?'<p>没有因子通过全部规则。展开下方各项可查看原因。</p>':''}
       ${items.map(t=>candidate(t,p,task)).join('')}
     </section>

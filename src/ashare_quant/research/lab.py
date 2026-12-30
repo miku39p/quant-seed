@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 import re
+import threading
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime, timezone
@@ -15,7 +16,7 @@ import numpy as np
 from jsonschema import Draft202012Validator
 
 from ..strategies._expressions import validate_expressions
-from ..storage import insert_row, sqlite_database, update_row
+from ..storage import create_schema, migrate, insert_row, sqlite_database, update_row
 from .params import coerce_number, resolve_parameters
 
 DATABASE = Path("state/custom-factors.db")
@@ -214,19 +215,41 @@ SCHEMA = """
 """
 
 
+_write = threading.RLock()
+_local = threading.local()
+
+
+@contextmanager
+def submission_guard():
+    """Serialize short candidate and factor edits, including nested admission and daily calls."""
+    import fcntl
+
+    with _write:
+        if getattr(_local, "held", False):
+            yield
+            return
+        DATABASE.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with (DATABASE.parent / "candidate-submission.lock").open("a") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            _local.held = True
+            try:
+                yield
+            finally:
+                _local.held = False
+
+
+def _upgrade(db, version):
+    columns = {r[1] for r in db.execute("PRAGMA table_info(factors)")}
+    if not columns:
+        create_schema(db, SCHEMA)
+    elif "favorite" not in columns:
+        db.execute("ALTER TABLE factors ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0")
+
+
 @contextmanager
 def database():
     with sqlite_database(DATABASE) as db:
-        version = db.execute("PRAGMA user_version").fetchone()[0]
-        if version < SCHEMA_VERSION:
-            tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-            if "factors" not in tables:
-                db.executescript(SCHEMA)
-            else:
-                columns = {row[1] for row in db.execute("PRAGMA table_info(factors)")}
-                if "favorite" not in columns:
-                    db.execute("ALTER TABLE factors ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0")
-            db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+        migrate(db, SCHEMA_VERSION, _upgrade)
         yield db
 
 
@@ -396,6 +419,15 @@ class _Walk:
             if not isinstance(args, list) or len(args) != spec["arity"]:
                 raise ValueError(f"{op} 需要 {spec['arity']} 个输入")
             rendered = [self.node(child, depth + 1, arg["kind"]) for child, arg in zip(args, spec["args"])]
+            if not self.keep_names:
+                # A rolling input must be a time series. A binary operator may also take a scalar.
+                required = 2 if op in ("Corr", "Cov") else 1
+                if op in ("Ref", "Not", "If") or len(args) == 1 or any(
+                        a["kind"] in (_LAG, _WINDOW) for a in spec["args"]):
+                    if any("$" not in arg for arg in rendered[:required]):
+                        raise ValueError(f"{op} 需要行情序列，不能使用纯常数")
+                elif not any("$" in arg for arg in rendered):
+                    raise ValueError(f"{op} 需要至少一个行情序列")
             return f"{op}({', '.join(rendered)})"
         raise ValueError("请用拼接方式组成公式，节点类型只能是行情字段、常数、可调参数或运算")
 
@@ -427,15 +459,10 @@ class _Walk:
 @lru_cache(maxsize=256)
 def _warmup(expression):
     """Validate an expression and cache its required historical window."""
-    import qlib
-    from qlib.config import C
-    from qlib.constant import REG_CN
     from qlib.data.data import ExpressionD
 
-    if not C.registered:
-        qlib.init(region=REG_CN, kernels=1, logging_level=40)
     validate_expressions([expression])
-    size = ExpressionD.get_expression_instance(expression).get_longest_back_rolling()
+    size, _ = ExpressionD.get_expression_instance(expression).get_extended_window_size()
     if not np.isfinite(size):
         raise ValueError("公式需要无限历史窗口，请改用固定回看天数")
     return int(size)
@@ -478,6 +505,8 @@ def compile_factor(body, params=None, *, keep_names=False, calculate_warmup=True
     if unused:
         raise ValueError(f"存在未使用的参数：{', '.join(sorted(unused))}")
     valued = expression if not keep_names else _Walk(spec["parameters"], resolved, False).node(spec["tree"], 1, _EXPR)
+    if "$" not in valued:
+        raise ValueError("因子必须引用行情序列")
     formula = expression if keep_names else _Walk(spec["parameters"], resolved, True).node(spec["tree"], 1, _EXPR)
     warmup = _warmup(valued) if calculate_warmup else None
     if spec["direction"] == "low":
@@ -573,6 +602,7 @@ def find_factor(key):
     return None if row is None else _row(row)
 
 
+@submission_guard()
 def create_factor(body):
     spec = _clean_spec(body, require_text=True)
     compiled = compile_factor(spec)
@@ -585,6 +615,7 @@ def create_factor(body):
     }
     now = _now()
     with database() as db:
+        db.execute("BEGIN IMMEDIATE")
         count = db.execute("SELECT COUNT(*) FROM factors").fetchone()[0]
         if count >= MAX_FACTORS:
             raise ValueError(f"最多保存 {MAX_FACTORS} 个自定义因子")
@@ -596,6 +627,7 @@ def create_factor(body):
     return get_factor(factor_id) | {"compiled": compiled["expression"]}
 
 
+@submission_guard()
 def update_factor(factor_id, body):
     current = get_factor(factor_id)
     spec = _clean_spec(body, require_text=True)
@@ -626,6 +658,7 @@ def set_favorite(factor_id, body):
     return get_factor(factor_id)
 
 
+@submission_guard()
 def delete_factor(factor_id):
     current = get_factor(factor_id)
     if current["favorite"]:

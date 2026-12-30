@@ -91,19 +91,20 @@ function bindForm(current,groups,days){
     }
     refresh();
   }
+  let submitting=false;
   function refresh(){
     const n=selected().length,k=Number(f.size.value),cap=Number(f.cap.value), end=cutoff();
     $('selectedCount').textContent='已选 '+n+' 个候选';
-    const strength=Math.min(80,Math.floor((cap*k-100)/(k-1)));
+    const strength=k>=2?Math.min(80,Math.floor((cap*k-100)/(k-1))):0;
     const dynamic=['minimum_variance','inverse_volatility'].includes(f.method.value);
     $('comboHint').textContent=dynamic?'以等权为基础，回看 60 个交易日，按上限将动态占比设为 '+(strength>0?strength:0)+'%。':'先按组内最高绝对相关系数从低到高测试等权组合。步长模式再测试接近等权的其他分配。';
-    const error=n<2||n>12?'请选择 2 至 12 个候选':k>n?'每组策略数不能超过候选数':
+    const error=n<2||n>12?'请选择 2 至 12 个候选':!Number.isInteger(k)||k<2||k>8?'每组策略数须为 2 至 8 的整数':k>n?'每组策略数不能超过候选数':
       cap*k<100||dynamic&&strength<1?'请提高单策略权重上限':
       end>=opts.last?'原筛选截至 '+end+'，暂无后续行情，可取消选择该候选或等待更新':
       !suggested?'行情不足，请为信号预热、样本内 3 个交易日和样本外 2 个交易日预留数据，或调整候选。':
       f.testStart.value&&f.testStart.value<=[end,f.trainEnd.value].sort().at(-1)?'样本外开始日须晚于 '+[end,f.trainEnd.value].sort().at(-1):'';
     $('comboIssue').textContent=error;
-    form.querySelector('button').disabled=!!error;
+    form.querySelector('button').disabled=submitting||!!error;
   }
   f.group.onchange=draw;
   form.oninput=event=>{
@@ -114,18 +115,21 @@ function bindForm(current,groups,days){
   draw();
   form.onsubmit=async event=>{
     event.preventDefault();
+    refresh();
+    if(form.querySelector('button').disabled)return;
     const n=k=>Number(f[k].value);
     const body={snapshot:opts.snapshot,name:f.namedItem('name').value,members:selected().map(m=>m.ref),
       periods:[{start:f.trainStart.value,end:f.trainEnd.value},{start:f.testStart.value,end:f.testEnd.value}],
       rules:{method:f.method.value,size:n('size'),limit:n('limit'),cap:n('cap'),correlation:n('correlation'),
         min_return:n('min_return')/100,max_drawdown:n('max_drawdown')/100}};
     const button=form.querySelector('button');
+    submitting=true;
     button.disabled=true;
     try{
       const result=await enqueue(body,form,endpoint);
       if(current===version)location.hash=endpoint+'/'+result.id;
     }catch(error){
-      if(current===version){button.disabled=false;$('comboIssue').textContent=error.message;}
+      if(current===version){submitting=false;refresh();$('comboIssue').textContent=error.message;}
     }
   };
 }
@@ -225,12 +229,14 @@ export async function combinationPage(current,id){
   }
   let timer,removeChart;
   dispose=()=>{clearTimeout(timer);removeChart?.();};
-  async function update(){
+  const later=()=>setTimeout(()=>update(true).catch(error=>{if(current===version)notice(error.message);}),2000);
+  async function update(poll=false){
     if(current!==version)return;
+    if(poll&&document.hidden){timer=later();return;}
     const report=await api(endpoint+'/'+encodeURIComponent(id));
     if(current!==version)return;
     page.innerHTML=reportView(report);
-    if(pending(report))timer=setTimeout(()=>update().catch(error=>{if(current===version)notice(error.message);}),2000);
+    if(pending(report))timer=later();
     else{
       bindTracking(current,id);
       const v=report.result?.validation;

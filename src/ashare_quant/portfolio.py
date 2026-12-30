@@ -135,60 +135,30 @@ class PortfolioStrategy(BaseStrategy):
         if start not in self.plan:
             if not self.risk.active:
                 return []
-            act = self.risk.consume_open_actions(is_rebalance=False)
-            force_sells = set(act["force_sells"])
-            reduce_to = act["portfolio_reduce"]
-            if not force_sells and reduce_to is None:
+            if not self.risk.pending_sells and self.risk.pending_portfolio_reduce is None:
                 return []
             self.signal_date = self._last_close_date or start
+            prices = {c: self.trade_position.get_stock_price(c) for c in holdings}
             value = self.trade_position.calculate_value()
+            targets = self.risk.exit_targets(holdings, prices, value)
+            self.risk.cap_targets(targets, holdings, prices, value, start)
             sells = []
-            invested_remaining = 0.0
-            remaining_codes = []
-            for code in sorted(holdings):
-                held = holdings[code]
-                if code in force_sells or reduce_to == 0.0:
-                    shares = rule_for(code, start).round_sell(held, held)
-                    if shares:
-                        sells.append(Order(code, float(shares), Order.SELL, start, end))
-                else:
-                    remaining_codes.append(code)
-                    invested_remaining += held * self.trade_position.get_stock_price(code)
-            if reduce_to is not None and reduce_to > 0.0 and value > 0 and remaining_codes:
-                current_ratio = invested_remaining / value
-                if current_ratio > reduce_to + 1e-6:
-                    scale = reduce_to / current_ratio
-                    for code in remaining_codes:
-                        held = holdings[code]
-                        delta = held * (1.0 - scale)
-                        shares = rule_for(code, start).round_sell(delta, held)
-                        if shares:
-                            sells.append(Order(code, float(shares), Order.SELL, start, end))
+            for code, target in targets.items():
+                shares = rule_for(code, start).round_sell(holdings[code] - target, holdings[code])
+                if shares:
+                    sells.append(Order(code, float(shares), Order.SELL, start, end))
             return sells
 
         rows = self.plan[start]
         self.signal_date = self.plan_dates.get(start) or (rows[0]["signal_date"] if rows else (self._last_close_date or start))
-        blocked = set()
-        exposure_cap = None
-        if self.risk.active:
-            act = self.risk.consume_open_actions(is_rebalance=True)
-            blocked = act["blocked"]
-            exposure_cap = act["exposure_cap"]
-
-        eligible = [row for row in rows if row["instrument"] not in blocked and row["target_weight"] > 0]
-        total_weight = fsum(row["target_weight"] for row in eligible)
-        scale = 1.0
-        if exposure_cap is not None:
-            if exposure_cap <= 0:
-                scale = 0.0
-            elif total_weight > exposure_cap + 1e-12:
-                scale = exposure_cap / total_weight
-
+        eligible = self.risk.eligible_targets(rows)
+        cap = self.risk.portfolio_exposure_cap()
         value = self.trade_position.calculate_value()
         targets = {}
+        prices = {c: self.trade_position.get_stock_price(c) for c in holdings} if cap is not None else {}
         for row in eligible:
             code = row["instrument"]
-            weight = row["target_weight"] * scale
+            weight = row["target_weight"]
             if weight <= 0:
                 continue
             # Signal prices are adjusted. Today's factor restates them as an ex-date
@@ -199,6 +169,11 @@ class PortfolioStrategy(BaseStrategy):
                 targets[code] = holdings.get(code, 0)  # Shares unknown. Leave the holding as it is.
                 continue
             targets[code] = value * weight * factor / float(row["ref_close"])
+            if cap is not None:
+                prices.setdefault(code, float(row["ref_close"]) / factor)
+
+        if cap is not None:
+            self.risk.cap_targets(targets, holdings, prices, value, start)
 
         # 卖出优先，买单沿用目标列表的顺序。委托股数先按板块规则取整，资金和容量检查交给 Qlib。
         sells, buys = [], []

@@ -3,6 +3,7 @@
 import json
 import re
 import shutil
+import sqlite3
 import sys
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -76,6 +77,17 @@ def archive_lock():
         yield
 
 
+def _referenced(run_id):
+    from .storage import sqlite_database
+    from .web.signal_tracks import DATABASE
+    if not DATABASE.is_file():
+        return False
+    with sqlite_database(DATABASE) as db:
+        columns = {r[1] for r in db.execute("PRAGMA table_info(tracks)")}
+        return "run_id" in columns and bool(db.execute(
+            "SELECT 1 FROM tracks WHERE run_id=? LIMIT 1", (run_id,)).fetchone())
+
+
 def clean_runs(policy, *, dry_run=False, now=None, automatic=False):
     root = Path("runs")
     if root.is_symlink():
@@ -94,11 +106,18 @@ def clean_runs(policy, *, dry_run=False, now=None, automatic=False):
         if marker.is_symlink() or marker.exists():
             continue
         files = (p for p in path.rglob("*") if not p.is_symlink() and p.is_file())
-        total = sum(p.stat().st_size for p in files)
+        try:
+            total = sum(p.stat().st_size for p in files)
+        except FileNotFoundError:
+            continue
+        if _referenced(path.name):
+            continue
         if not dry_run:
             # Recheck after scanning, in case another process protected the run.
             with archive_lock():
                 if root.is_symlink() or finished_run_start(path) != stamp or marker.is_symlink() or marker.exists():
+                    continue
+                if _referenced(path.name):
                     continue
                 shutil.rmtree(path)
         print(f"{'将删除' if dry_run else '已删除'} {path}  {total / 1024**2:.2f} MiB")
@@ -114,5 +133,5 @@ def auto_clean():
         policy = load_retention()
         if policy.auto_clean:
             clean_runs(policy, automatic=True)
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, sqlite3.Error) as exc:
         print(f"自动清理未完成，继续回测。{exc}", file=sys.stderr)

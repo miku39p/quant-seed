@@ -333,7 +333,7 @@ function studyOverview(r,groups,analysis,base){
 function bindValidation(r,groups,analysis,title){
   const box=$('validationBox');
   if(!box)return;
-  const eligible=groups.filter(g=>g.stats&&g.parts.at(-1).status==='success');
+  const eligible=groups.filter(g=>g.stats&&g.parts.at(-1)?.status==='success');
   const validationPeriod=batchPeriod(r,r.options.periods.length-1);
   function draw(){
     const frozen=analysis.selection;
@@ -345,7 +345,7 @@ function bindValidation(r,groups,analysis,title){
         `<p>请先按排名区间的表现选定一组。查看后本报告不能更换组合。</p>
         <label>验证组合<select id="validationPick"><option value="">请选择</option>${eligible.map(g=>`<option value="${g.key}">${title(g)} · 样本内 ${pct(g.stats.mean)}</option>`).join('')}</select></label>
         <label>选定依据<input maxlength="200" id="selectionReason" placeholder="记录选择理由，查看后锁定"></label>`}
-      ${row?`<div class="batchStats studyStats"><div><small>样本内平均</small>${colored(selected.stats.mean)}</div>
+      ${row?`<div class="batchStats studyStats"><div><small>样本内平均</small>${colored(selected?.stats?.mean ?? null)}</div>
         <div><small>样本外净收益</small>${colored(row.net_return)}</div><div><small>样本外回撤</small>${pct(row.max_drawdown)}</div>
         <div><small>样本外夏普</small>${num(row.sharpe_ratio)}</div></div>`:
         eligible.length&&r.status!=='running'?`<button id="revealValidation" class="primary">${frozen?'再次查看验证结果':'锁定参数并查看验证结果'}</button>`:''}

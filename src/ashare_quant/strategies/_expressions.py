@@ -4,16 +4,18 @@ from pathlib import Path
 
 
 def validate_expressions(expressions, data=None):
-    import qlib
     from qlib.config import C
-    from qlib.constant import REG_CN
     from qlib.data.base import Expression
     from qlib.data.data import ExpressionD
-    from qlib.data.ops import Delta
+    from qlib.data.ops import Delta, Operators
+
+    from .. import qlib_ops
 
     if data is not None or not C.registered:
         provider = {} if data is None else {"provider_uri": str(Path(data).resolve())}
-        qlib.init(**provider, region=REG_CN, kernels=1, logging_level=40)
+        qlib_ops.initialize(**provider)
+    elif Operators.EMA is not qlib_ops.EMA:
+        Operators.register([qlib_ops.Delta, qlib_ops.EMA])
 
     def looks_ahead(node):
         # Qlib's Delta uses shift(N) but reports no future window for negative N.

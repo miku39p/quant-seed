@@ -310,10 +310,11 @@ function renderPureSignalResult(res, name){
   const covPct = cov.universe_count ? ((cov.valid_score_count / cov.universe_count) * 100).toFixed(1) + '%' : '—';
   const fmtChg = v => v == null ? '—' : `<span class="${v > 0 ? 'up' : (v < 0 ? 'down' : '')}">${(v > 0 ? '+' : '') + (v * 100).toFixed(2)}%</span>`;
   const fmtWeight = v => v == null ? '—' : (v * 100).toFixed(2) + '%';
+  const price = v => Number.isFinite(v) ? v.toFixed(2) : '—';
   const copyText = () => [
     `Quant Seed 每日选股 (${res.signal_date} → 执行日 ${res.execution_date}${res.execution_date_estimated ? "（估算）" : ""})`,
-    ...res.targets.map(t => `#${t.rank} ${t.instrument}  参考价 ${t.reference_price.toFixed(2)}  目标权重 ${fmtWeight(t.target_weight)}  ${t.status}`),
-  ].join('\\n');
+    ...res.targets.map(t => `#${t.rank} ${t.instrument}  参考价 ${price(t.reference_price)}  目标权重 ${fmtWeight(t.target_weight)}  ${t.status}`),
+  ].join('\n');
   out.innerHTML = `
     <section class="hero">
       <div class="row">
@@ -352,7 +353,7 @@ function renderPureSignalResult(res, name){
         <colgroup><col><col><col><col><col><col><col></colgroup>
         <thead><tr><th>排名</th><th>代码</th><th>参考价</th><th>日涨跌</th><th>分数</th><th>目标权重</th><th>状态</th></tr></thead>
         <tbody>${res.targets.map(t => `<tr>
-          <td>${t.rank}</td><td><b>${esc(t.instrument)}</b></td><td>${t.reference_price.toFixed(2)}</td>
+          <td>${t.rank}</td><td><b>${esc(t.instrument)}</b></td><td>${price(t.reference_price)}</td>
           <td>${fmtChg(t.daily_change)}</td><td>${Number(t.score).toFixed(2)}</td><td>${fmtWeight(t.target_weight)}</td>
           <td><small class="${t.status !== '正常' ? 'sig-note-warn' : ''}">${esc(t.status)}</small></td></tr>`).join('')}</tbody>
       </table></div>
@@ -364,7 +365,7 @@ function renderPureSignalResult(res, name){
         <colgroup><col><col><col><col><col><col></colgroup>
         <thead><tr><th>排名</th><th>代码</th><th>参考价</th><th>日涨跌</th><th>分数</th><th>状态</th></tr></thead>
         <tbody>${runnersUp.map(c => `<tr>
-          <td>${c.rank}</td><td><b>${esc(c.instrument)}</b></td><td>${c.reference_price.toFixed(2)}</td>
+          <td>${c.rank}</td><td><b>${esc(c.instrument)}</b></td><td>${price(c.reference_price)}</td>
           <td>${fmtChg(c.daily_change)}</td><td>${Number(c.score).toFixed(2)}</td>
           <td><small class="${c.status !== '正常' ? 'sig-note-warn' : ''}">${esc(c.status)}</small></td></tr>`).join('')}</tbody>
       </table></div>

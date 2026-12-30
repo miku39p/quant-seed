@@ -104,7 +104,8 @@ class WebTests(unittest.TestCase):
         self.payload = dict(config=json.loads((ROOT / "configs/strategies/combined.json").read_text()),
                             start="2025-01-02", end="2025-01-03", trading={}, cash=1000000)
         jobs.initialize()
-        self.app = create_app(parse_args(["serve", "--data", ".", "--public-host", "quant.example.com"]))
+        with patch.dict("os.environ", CF_ACCESS_TEAM="unit-test", CF_ACCESS_AUD="unit-app"):
+            self.app = create_app(parse_args(["serve", "--data", ".", "--public-host", "quant.example.com"]))
 
     def calendar(self, days):
         Path("calendars/day.txt").write_text(days)
@@ -217,6 +218,45 @@ class WebTests(unittest.TestCase):
     def request(self, *args, **kwargs):
         return asyncio.run(http(self.app, *args, **kwargs))
 
+    def test_invalid_numbers_oversized_ids_and_missing_paper_fields(self):
+        for number in (float("nan"), float("-inf"), float("inf")):
+            self.assertEqual(self.request("/api/jobs", dict(self.payload, cash=number))[0], 400)
+        for key in ("9223372036854775808", "9" * 120):
+            self.assertEqual(self.request("/api/paper/accounts/" + key)[0], 400)
+        status, body = self.request("/api/paper", dict(action="open"))
+        self.assertEqual(status, 400)
+        self.assertIn("开户", json.loads(body)["error"])
+
+    def test_cancel_during_final_reconciliation_wins(self):
+        with jobs.database() as db:
+            key = jobs.enqueue(db, dict(name="收尾"), 10)
+            db.execute("UPDATE jobs SET status='running' WHERE id=?", (key,))
+
+        def reconcile(*args):
+            jobs.cancel(key)
+            return True, None
+
+        with patch.object(jobs, "reconcile", reconcile):
+            jobs.finish(key, "已退出")
+        self.assertEqual(jobs.recent()[0]["status"], "cancelled")
+
+    def test_access_verifies_application_and_expiration(self):
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        import jwt
+        from ashare_quant.web.access import Access
+
+        with patch.dict("os.environ", CF_ACCESS_TEAM="example", CF_ACCESS_AUD="app"):
+            access = Access()
+        private = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        key = Mock(key_id="current", key_type="RSA", key=private.public_key())
+        claims = dict(aud=["app"], iss=access.issuer, exp=int(time.time()) + 600)
+        with patch.object(access.client, "get_signing_keys", return_value=[key]) as keys:
+            for change in ({}, {"aud": "other"}, {"iss": "wrong"}, {"exp": 1}):
+                token = jwt.encode(claims | change, private, algorithm="RS256", headers={"kid": "current"})
+                self.assertEqual(access.valid(token), not change)
+            keys.assert_called_once()
+            self.assertFalse(access.valid("proxy"))
+
     def test_host_origin_and_trusted_proxy_boundary(self):
         self.assertEqual(self.request("/")[0], 200)
         self.assertEqual(self.request("/api/jobs", host="bad.example.com")[0], 403)
@@ -224,8 +264,11 @@ class WebTests(unittest.TestCase):
         self.assertEqual(self.request("/api/jobs", self.payload, origin="https://other.test")[0], 403)
         self.assertEqual(self.request("/api/jobs", self.payload, extra={"x-quant-seed": ""})[0], 403)
         self.assertFalse(jobs.recent())
-        status, body = self.request("/api/jobs", self.payload, host="quant.example.com",
-                                    origin="https://quant.example.com", extra={"cf-access-jwt-assertion": "proxy"})
+        remote = dict(host="quant.example.com", origin="https://quant.example.com",
+                      extra={"cf-access-jwt-assertion": "proxy"})
+        self.assertEqual(self.request("/api/jobs", self.payload, **remote)[0], 403)
+        with patch("ashare_quant.web.access.Access.valid", return_value=True):
+            status, body = self.request("/api/jobs", self.payload, **remote)
         self.assertEqual(status, 202)
         key = json.loads(body)["id"]
         self.assertEqual(self.request(f"/api/jobs/{key}/cancel", {})[0], 200)
@@ -777,6 +820,28 @@ class WebTests(unittest.TestCase):
         self.assertEqual(self.request(f"/reports/{RUN}/cases/mix60_40/report.html")[0], 404)
         for path in ("/static/..", "/static/secret", "/api/runs/../a/orders", f"/api/runs/{RUN}/mix60_40/config"):
             self.assertEqual(self.request(path)[0], 404)
+
+    def test_running_screen_protects_finished_case(self):
+        root, _ = self.archive()
+        with jobs.database() as db:
+            key = jobs.enqueue(db, dict(name="筛选"), 10)
+            db.execute("INSERT INTO screens(job,active_run) VALUES(?,?)", (key, RUN))
+            db.execute("UPDATE jobs SET status='running' WHERE id=?", (key,))
+        status, _ = self.request(f"/api/runs/{RUN}/mix60_40/delete", dict(cases=["mix60_40"]))
+        self.assertEqual(status, 409)
+        self.assertTrue(root.exists())
+
+    def test_bad_combination_does_not_hide_other_errors(self):
+        with jobs.database() as db:
+            for name in ("损坏", "失败"):
+                key = jobs.enqueue(db, dict(name=name, combination=dict(snapshot="s", members=[])), 10)
+                db.execute("UPDATE jobs SET status='failed',error='样本不足' WHERE id=?", (key,))
+                if name == "损坏":
+                    db.execute("UPDATE combinations SET result='{' WHERE job=?", (key,))
+        status, body = self.request("/api/research/overview")
+        self.assertEqual(status, 200)
+        item, = json.loads(body)["combinations"]
+        self.assertEqual((item["title"], item["error"]), ("失败", "样本不足"))
 
     def test_delete_requires_current_unprotected_finished_case(self):
         root, folder = self.archive()

@@ -51,29 +51,33 @@ def _research():
         reports = []
         if {"daily_runs", "daily_history"} <= schema:
             reports = [dict(row, kind="daily") for row in db.execute("""
-                SELECT job,snapshot,attempt,status,created,
+                SELECT job,snapshot,attempt,status,created,error,
                        coalesce(json_extract(payload,'$.suggestions.topic'),
                                 json_extract(payload,'$.daily.prompt'),label) AS title
                 FROM daily_history JOIN jobs ON job=id
-                WHERE reviewed IS NULL AND archived=0 AND status IN ('success','failed','cancelled')
+                WHERE json_valid(payload) AND reviewed IS NULL AND archived=0 AND status IN ('success','failed','cancelled')
                 ORDER BY sequence DESC""")]
         if "combinations" not in schema:
             return [], reports
         combinations = []
         # Skip the full ranking, curves, strategy definitions and account settings.
         for row in db.execute("""
-            SELECT job,label AS title,created,status,stage,progress,done,
+            SELECT job,label AS title,created,status,stage,progress,done,error,
                    json_extract(payload,'$.combination.snapshot') AS snapshot,
                    json_extract(payload,'$.combination.members') AS members,
                    json_extract(result,'$.ranking[0].ids') AS winners,
                    json_extract(result,'$.validation.passed') AS passed,
                    json_extract(result,'$.validation.metrics.net_return') AS net_return,
                    json_extract(result,'$.validation.metrics.max_drawdown') AS drawdown
-            FROM combinations JOIN jobs ON job=id ORDER BY jobs.rowid DESC"""):
+            FROM combinations JOIN jobs ON job=id
+            WHERE json_valid(payload) AND (result IS NULL OR json_valid(result)) ORDER BY jobs.rowid DESC"""):
             item = dict(row)
-            names = {m["id"]: m["title"] for m in json.loads(item.pop("members"))}
-            ids = json.loads(item.pop("winners") or "[]")
-            item["winners"] = [names[i] for i in ids]
+            try:
+                names = {m["id"]: m["title"] for m in json.loads(item.pop("members"))}
+                ids = json.loads(item.pop("winners") or "[]")
+                item["winners"] = [names[i] for i in ids]
+            except (KeyError, TypeError, ValueError, RecursionError):
+                continue
             item["pool_size"] = len(names)
             done, passed = item.pop("done"), item.pop("passed")
             if item["status"] == "success" and done:

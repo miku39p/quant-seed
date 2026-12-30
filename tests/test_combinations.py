@@ -34,12 +34,14 @@ class SearchTests(unittest.TestCase):
                        windows=[dict(actual_end="2025-01-02")], template=template, holdout=False)
             pool.append(dict(id=i, title=str(i), factor_key=f"custom_{i}", expression=str(i),
                              warmup=2, runs=[run]))
-        pool[0]["runs"].append(dict(pool[0]["runs"][0], job="older", template=archived))
+        pool[0]["runs"].append(dict(pool[0]["runs"][0], job="older", template=archived,
+                                        windows=[dict(actual_end="2025-02-01")]))
         with patch.object(candidates, "listing", return_value=pool):
             groups = combo.catalog()
         self.assertEqual([[m["id"] for m in g["members"]] for g in groups], [[1, 2], [3], [4], [5]])
         self.assertEqual([m["count"] for m in groups[0]["members"]], [5, 2])
         self.assertEqual(groups[2]["members"][0]["warmup"], 19)
+        self.assertEqual(groups[0]["members"][0]["end"], "2025-02-01")
 
     def test_grid_and_dynamic_cap(self):
         rules = combo.settings(dict(size=3, cap=40, method="grid"), 5)
@@ -113,6 +115,16 @@ class CombinationFlow(unittest.TestCase):
             db.execute("UPDATE jobs SET status='running' WHERE id=?", (key,))
         jobs.worker(key)
         jobs.finish(key, "退出")
+
+    def test_prepare_checks_warmup_and_validation_benchmark(self):
+        early = [dict(self.body["periods"][0], start=self.days[1]), self.body["periods"][1]]
+        self.req("combinations", dict(self.body, periods=early), 400)
+        code = combo.catalog()[0]["template"]["benchmark"].lower()
+        path = Path("snapshot/features") / code / "close.day.bin"
+        quotes = np.fromfile(path, dtype="<f4")
+        quotes[33] = np.nan
+        quotes.tofile(path)
+        self.req("combinations", self.body, 400)
 
     def test_locked_winner_and_paper_replay(self):
         key = self.req("combinations", self.body, 202)["id"]

@@ -16,7 +16,7 @@ function review(r) {
   if(r.kind==='daily')return {
     title:r.title, status:'研究日报', href:'#factor/daily/'+r.job,
     detail:`行情 ${r.snapshot} · 第 ${r.attempt} 次 · ${labels[r.status]}`,
-    action:'复核日报', tone:r.status==='success'?'queued':'failed'
+    extra:r.error||'', action:'复核日报', tone:r.status==='success'?'queued':'failed'
   };
   const format=['fees','execution'].includes(r.metric) ? v=>'¥'+money(v) : pct;
   return {
@@ -61,7 +61,8 @@ function groups(data) {
       c.status==='running'?`${c.stage} · ${c.progress}%`:c.stage;
     const detail=[`快照 ${c.snapshot}`,`${c.pool_size} 个候选`,c.winners.join(' ＋ '),
       (!c.winners.length||c.status==='running')&&stage].filter(Boolean).join(' · ');
-    const extra=c.net_return==null?'':`样本外净收益 ${pct(c.net_return)} · 最大回撤 ${pct(c.drawdown)}`;
+    const metrics=c.net_return==null?'':`样本外净收益 ${pct(c.net_return)} · 最大回撤 ${pct(c.drawdown)}`;
+    const extra=[metrics,c.error].filter(Boolean).join(' · ');
     return {title:c.title,status,detail,extra,href:'#combinations/'+c.job,action:'查看研究',
       links:tracking.join(''),tone:({failed:'failed',rejected:'failed',running:'running',passed:''})[c.status]??'queued'};
   });

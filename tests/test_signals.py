@@ -276,6 +276,13 @@ class SignalEngineTests(unittest.TestCase):
             arr.tofile(path)
         self.assertEqual(generate_signals(self.tmp, strategy_specs=specs, requested_date=day), res)
 
+    def test_pure_signals_csv(self):
+        path = export_signals_csv(self.top_one(pure=True), Path("pure.csv"))
+        with path.open(encoding="utf-8-sig") as handle:
+            row, = csv.DictReader(handle)
+        self.assertEqual(row["instrument"], "SH600010")
+        self.assertEqual(row["target_shares"], "")
+
     def test_missing_selected_factor_cannot_change_the_winner(self):
         path = self.tmp / "features/sh600010/factor.day.bin"
         np.array([0, *([1] * 8), np.nan], dtype="<f4").tofile(path)

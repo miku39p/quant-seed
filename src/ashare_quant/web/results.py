@@ -265,8 +265,9 @@ def delete_case(run_id, key, expected_keys):
             if not target.is_dir():
                 raise FileNotFoundError
         with database() as db:
-            if db.execute("SELECT 1 FROM jobs WHERE run_id=? AND status IN ('running','cancelling','queued')",
-                          (run_id,)).fetchone():
+            if db.execute("""SELECT 1 FROM jobs LEFT JOIN screens ON screens.job=jobs.id
+                             WHERE (jobs.run_id=? OR screens.active_run=?)
+                             AND status IN ('running','cancelling','queued')""", (run_id, run_id)).fetchone():
                 raise Busy("任务尚未结束，无法删除")
         _last_sync = None
         if len(keys) == 1:

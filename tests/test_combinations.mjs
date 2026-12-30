@@ -103,3 +103,30 @@ test('promotion requires successful validation and a completed job, and no clien
   assert.deepEqual(Object.keys(request.body).sort(),['auto','confirm','name','rules','snapshot','start']);
   assert.equal(ctx.location.hash,'paper/8');
 });
+
+test('invalid group sizes and input edits during submission cannot trigger duplicate jobs',async()=>{
+  const ctx=context(), form=ctx.$('comboForm'), button={};
+  const values={group:0,method:'equal',size:2,cap:100,limit:20,correlation:.8,min_return:0,max_drawdown:25,
+    trainStart:'',trainEnd:'',testStart:'',testEnd:'',name:'组合'};
+  const fields=Object.fromEntries(Object.entries(values).map(([key,value])=>[key,{value}]));
+  form.elements={...fields,namedItem:key=>fields[key]};
+  form.querySelector=()=>button;
+  members.forEach((_,i)=>ctx.$('member'+i).checked=true);
+  let release, calls=0;
+  ctx.enqueue=()=>{calls++;return new Promise(resolve=>release=resolve);};
+  ctx.bindForm(1,[group],days);
+  const event={preventDefault(){},target:fields.size};
+  for (const value of ['',1,2.5]){
+    fields.size.value=value;
+    await form.onsubmit(event);
+    assert.equal(button.disabled,true);
+  }
+  fields.size.value=2;
+  const job=form.onsubmit(event);
+  form.oninput(event);
+  assert.equal(button.disabled,true);
+  await form.onsubmit(event);
+  assert.equal(calls,1);
+  release({id:'saved'});
+  await job;
+});

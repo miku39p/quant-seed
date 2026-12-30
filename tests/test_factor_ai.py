@@ -224,6 +224,25 @@ class FactorAITests(unittest.TestCase):
         Path("state/private/ai.env").symlink_to("../other")
         check_rejected()
 
+    def test_model_list_deadline_and_concurrency_limit(self):
+        started, release = threading.Event(), threading.Event()
+
+        def blocked(url, key, payload, expired, sockets):
+            started.set()
+            release.wait(5)
+            return b"{}"
+
+        with (patch.object(ai_config, "_request", blocked), patch.object(ai_config, "_LIST_TIMEOUT", .1),
+              patch.object(ai_config, "_LISTINGS", threading.BoundedSemaphore(1))):
+            try:
+                with self.assertRaisesRegex(ValueError, "超时"):
+                    ai_config.provider_request("https://api.example.org", "test")
+                self.assertTrue(started.is_set())
+                with self.assertRaisesRegex(ValueError, "正在进行"):
+                    ai_config.provider_request("https://api.example.org", "test")
+            finally:
+                release.set()
+
     def test_presets_and_custom_provider_use_direct_https(self):
         for host, path, base in [
             ("generativelanguage.googleapis.com", "/v1beta/openai/", "/v1beta/openai"),
@@ -265,7 +284,8 @@ class FactorAITests(unittest.TestCase):
 
     def test_https_connection_checks_resolved_destination_before_sending(self):
         with patch.object(socket, "getaddrinfo") as resolve, patch.object(socket, "create_connection") as connect:
-            for ip in ("127.0.0.1", "10.1.2.3", "169.254.169.254", "::1", "::ffff:127.0.0.1"):
+            for ip in ("127.0.0.1", "10.1.2.3", "169.254.169.254", "::1", "::ffff:127.0.0.1",
+                       "64:ff9b::127.0.0.1", "64:ff9b:1::a9fe:a9fe"):
                 resolve.return_value = [(0, 0, 0, "", (ip, 443))]
                 with self.assertRaisesRegex(ValueError, "公网"):
                     ai_config.provider_request("https://api.example.org", "private-key")

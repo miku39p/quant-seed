@@ -112,6 +112,36 @@ class MarketTests(MarketFixture):
         self.assertEqual(self.fetch.call_count, 9)
         self.assertEqual(snapshot.current(), active)
 
+    def test_truncated_state_and_pointer_recover_from_installed_snapshot(self):
+        self.assertEqual(self.job()["state"], "success")
+        pointer = snapshot.ROOT / "current.json"
+        pointer.write_bytes(b'{"version":')
+        manager.STATUS.write_bytes(b"{")
+        with self.assertLogs(level="ERROR"):
+            self.assertEqual(manager.read(manager.STATUS), {})
+            self.assertEqual(snapshot.current().name, NEW)
+
+    def test_short_reads_cross_disk_check_boundary(self):
+        blob = b"0123456789" * 4
+
+        class ShortReads(io.BytesIO):
+            def read1(self, length):
+                return self.read(3)
+
+        release = github.Release(NEW, len(blob), hashlib.sha256(blob).hexdigest())
+        with (patch.object(github, "MIB", 1), patch.object(github, "space") as space,
+              patch.object(github, "fetch", return_value=ShortReads(blob))):
+            github.download(release, Path("archive"), lambda *_: None, 0)
+        self.assertEqual(space.call_count, 3)
+        self.assertEqual(Path("archive").read_bytes(), blob)
+
+    def test_readonly_queue_observes_live_wal(self):
+        with jobs.database() as db:
+            self.assertFalse(jobs.has_pending())
+            jobs.enqueue(db, dict(name="待处理"), 10)
+            db.commit()
+            self.assertTrue(jobs.has_pending())
+
     def test_invalid_release_is_never_downloaded(self):
         for change in (dict(draft=True), dict(prerelease=True), dict(tag_name="../bad"), dict(assets=[]),
                        dict(assets=[self.doc["assets"][0] | dict(digest=None)])):
@@ -417,6 +447,15 @@ class ScheduleTests(MarketFixture):
         self.assertTrue(plan["done"])
         self.assertEqual(plan["last_auto"]["state"], "skipped")
         self.assertEqual(self.fetch.call_count, 3)
+
+    def test_overnight_install_does_not_skip_next_day(self):
+        with manager.lock("ready.lock"), patch.object(manager, "clock", return_value=self.at("2026-12-17T23:58")):
+            manager.submit({"action": "update"})
+        with patch.object(manager, "clock", return_value=self.at("2026-12-18T00:10")):
+            manager.process(0, self.stop)
+        plan, _ = self.tick("2026-12-18T22:00")
+        self.assertNotEqual(plan["last_auto"]["state"], "skipped")
+        self.assertEqual(self.fetch.call_count, 5)
 
     def test_manual_check_keeps_last_auto_result(self):
         self.doc["tag_name"] = OLD

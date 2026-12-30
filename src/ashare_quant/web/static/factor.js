@@ -550,7 +550,7 @@ function labSetNode(draft, path, node) {
 }
 
 function labEnsureParam(draft, cat, name, type) {
-  if (draft.parameters[name]) return name;
+  if (Object.hasOwn(draft.parameters, name)) return name;
   if (name === 'lookback' && cat.default_parameters.lookback) {
     draft.parameters.lookback = labClone(cat.default_parameters.lookback);
     return 'lookback';
@@ -696,20 +696,28 @@ function labCollectDraft() {
   draft.direction = $('labDirection')?.value ?? draft.direction;
   document.querySelectorAll('[data-lab-param-name]').forEach(input => {
     const old = input.dataset.labParamName;
+    if (!Object.hasOwn(draft.parameters, old)) return;
     const item = draft.parameters[old];
-    if (!item) return;
-    item.title = document.querySelector(`[data-lab-param-title="${old}"]`)?.value || item.title;
-    item.description = document.querySelector(`[data-lab-param-desc="${old}"]`)?.value || '';
-    item.type = document.querySelector(`[data-lab-param-type="${old}"]`)?.value || item.type;
-    item.default = Number(document.querySelector(`[data-lab-param-default="${old}"]`)?.value);
-    item.minimum = Number(document.querySelector(`[data-lab-param-min="${old}"]`)?.value);
-    item.maximum = Number(document.querySelector(`[data-lab-param-max="${old}"]`)?.value);
+    const card = input.closest('[data-lab-param-card]');
+    const read = field => card.querySelector('[data-lab-param-' + field + ']').value.trim();
+    item.title = read('title') || item.title;
+    item.description = read('desc');
+    item.type = read('type');
+    for (const [key,field] of [['default','default'],['minimum','min'],['maximum','max']]) {
+      const value = read(field);
+      if (value === '') delete item[key];
+      else item[key] = Number(value);
+    }
   });
   return draft;
 }
 
 function labRenameParam(draft, oldName, newName) {
-  if (!newName || newName === oldName || draft.parameters[newName]) return;
+  if (newName === oldName || !Object.hasOwn(draft.parameters, oldName)) return;
+  if (!/^[a-z][a-z0-9_]{0,31}$/.test(newName) || Object.hasOwn(draft.parameters, newName)) {
+    notice('参数名须以小写字母开头，仅含小写字母、数字和下划线，最多 32 个字符，且不能重复。');
+    return;
+  }
   draft.parameters[newName] = draft.parameters[oldName];
   delete draft.parameters[oldName];
   const walk = node => {
@@ -734,7 +742,7 @@ function labRenderParams(cat, draft) {
         <option value="integer" ${item.type === 'integer' ? 'selected' : ''}>整数</option>
         <option value="number" ${item.type === 'number' ? 'selected' : ''}>小数</option>
       </select></label>
-      <label title="${esc(cat.param_fields.default.description)}">${esc(cat.param_fields.default.title)}<input data-lab-param-default="${esc(name)}" type="number" step="any" value="${esc(item.default)}"></label>
+      <label title="${esc(cat.param_fields.default.description)}">${esc(cat.param_fields.default.title)}<input data-lab-param-default="${esc(name)}" type="number" step="any" value="${esc(item.default ?? '')}"></label>
       <label title="${esc(cat.param_fields.minimum.description)}">${esc(cat.param_fields.minimum.title)}<input data-lab-param-min="${esc(name)}" type="number" step="any" value="${esc(item.minimum ?? '')}"></label>
       <label title="${esc(cat.param_fields.maximum.description)}">${esc(cat.param_fields.maximum.title)}<input data-lab-param-max="${esc(name)}" type="number" step="any" value="${esc(item.maximum ?? '')}"></label>
     </div>
@@ -980,18 +988,24 @@ function bindFactorLabEditor(cat) {
       return;
     }
     if (t.id === 'labPreviewBtn' || t.id === 'labSave') {
-      const draft = labCollectDraft();
+      if (t.disabled) return;
+      const draft = labClone(labCollectDraft());
+      const editingId = labState.editingId;
+      t.disabled = true;
       $('labError').textContent = '';
       try {
         const preview = await api('factor/lab/preview', labPayload(draft));
+        if (!t.isConnected) return;
         labState.preview = preview.formula;
         $('labPreview').textContent = labState.preview;
         if (t.id === 'labSave') {
-          const saved = labState.editingId
-            ? await factorApi('factor/lab/' + labState.editingId, 'PUT', labPayload(draft))
+          const saved = editingId
+            ? await factorApi('factor/lab/' + editingId, 'PUT', labPayload(draft))
             : await factorApi('factor/lab', 'POST', labPayload(draft));
+          if (!t.isConnected) return;
           labState.editingId = saved.id;
           labState.catalog = await api('factor/lab');
+          if (!t.isConnected) return;
           labState.draft = {
             title: saved.title, description: saved.description, direction: saved.direction,
             tree: labClone(saved.tree), parameters: labClone(saved.parameters),
@@ -1000,7 +1014,9 @@ function bindFactorLabEditor(cat) {
           location.hash = '#factor/lab';
         }
       } catch (err) {
-        $('labError').textContent = err.message;
+        if (t.isConnected) $('labError').textContent = err.message;
+      } finally {
+        t.disabled = false;
       }
     }
   };
@@ -1102,7 +1118,12 @@ async function renderFactorManagePage(current, tabParam, focusId = null) {
     };
   };
 
+  let generation = 0;
   function render() {
+    if (current !== version || !listWrap.isConnected) return;
+    const run = ++generation;
+    const live = () => current === version && run === generation && listWrap.isConnected;
+    dispose?.(); dispose = null;
     factorFilter.query = search.value;
     factorFilter.favorite = favorites.checked;
     const q = managementWords(factorFilter.query);
@@ -1121,7 +1142,6 @@ async function renderFactorManagePage(current, tabParam, focusId = null) {
     $('factorModeTabs').querySelectorAll('button').forEach(btn => {
       const on = String(btn.dataset.tab === factorFilter.tab);
       btn.setAttribute('aria-selected', on);
-      btn.setAttribute('aria-pressed', on);
     });
     const isLibrary = factorFilter.tab === 'library';
     const isLab = factorFilter.tab === 'lab';
@@ -1139,29 +1159,29 @@ async function renderFactorManagePage(current, tabParam, focusId = null) {
     if (isAI) {
       listWrap.innerHTML = '<p>正在加载 AI 选因子…</p>';
       import('/static/factor-ai.js').then(module => {
-        if (current === version && factorFilter.tab === 'ai') module.renderAI(listWrap, opts.factor_ai);
+        if (live() && factorFilter.tab === 'ai') module.renderAI(listWrap, opts.factor_ai);
       }).catch(err => { if (current === version) notice(err.message); });
     } else if (isCandidates) {
       listWrap.innerHTML = '<p>正在加载候选因子…</p>';
       import('/static/candidates.js').then(module => {
-        if (current === version && factorFilter.tab === 'candidates') module.renderCandidates(current, listWrap, focusId);
+        if (live() && factorFilter.tab === 'candidates') module.renderCandidates(current, listWrap, focusId);
       }).catch(err => { if (current === version) notice(err.message); });
     } else if (isRegimes) {
       listWrap.innerHTML = '<p>正在加载市场状态分析…</p>';
       import('/static/regimes.js').then(module => {
-        if (current === version && factorFilter.tab === 'regimes') module.renderRegimes(current, listWrap);
+        if (live() && factorFilter.tab === 'regimes') module.renderRegimes(current, listWrap);
       }).catch(err => { if (current === version) notice(err.message); });
     } else if (isDaily) {
       listWrap.innerHTML = '<p>正在加载研究日报…</p>';
       import('/static/daily.js').then(module => {
-        if (current === version && factorFilter.tab === 'daily') module.dailyPage(current, listWrap);
+        if (live() && factorFilter.tab === 'daily') module.dailyPage(current, listWrap);
       }).catch(err => { if (current === version) notice(err.message); });
     } else if (isScreen) {
       newBtn.textContent = '＋ 新建筛选';
       newBtn.href = '#factor/screen/new';
       listWrap.innerHTML = '<p>正在加载筛选任务…</p>';
       import('/static/screening.js').then(module => {
-        if (current === version && factorFilter.tab === 'screen') module.screenList(current, listWrap);
+        if (live() && factorFilter.tab === 'screen') module.screenList(current, listWrap);
       }).catch(err => { if (current === version) notice(err.message); });
     } else if (isLab) {
       newBtn.textContent = '＋ 新建因子';
@@ -1197,7 +1217,6 @@ async function renderFactorManagePage(current, tabParam, focusId = null) {
     const btn = e.target.closest('button[data-tab]');
     if (!btn) return;
     if (factorFilter.tab === btn.dataset.tab) return;
-    dispose?.(); dispose = null;
     focusId = null;
     factorFilter.tab = btn.dataset.tab;
     history.replaceState(null, '', '#factor/' + factorFilter.tab);
@@ -1425,8 +1444,8 @@ async function renderFactorNewPage(current, kindParam) {
     <h1>新建因子检验</h1>
     <p>行情快照 ${esc(opts.snapshot)} · ${esc(opts.first)} 至 ${esc(opts.last)} · 完成后自动归档并打开详情</p>
     <div id="factorNewTabs" class="risk-tabs" role="tablist" aria-label="检验类型">
-      <button type="button" role="tab" data-mode="single" aria-selected="${mode === 'single'}" aria-pressed="${mode === 'single'}">单因子检验</button>
-      <button type="button" role="tab" data-mode="corr" aria-selected="${mode === 'corr'}" aria-pressed="${mode === 'corr'}">多因子相关性</button>
+      <button type="button" role="tab" data-mode="single" aria-selected="${mode === 'single'}">单因子检验</button>
+      <button type="button" role="tab" data-mode="corr" aria-selected="${mode === 'corr'}">多因子相关性</button>
     </div>
     <div id="factorSingle" ${mode === 'single' ? '' : 'hidden'}>
       <section id="factorSettings">
@@ -1478,7 +1497,6 @@ async function renderFactorNewPage(current, kindParam) {
     modeTabs.forEach(b => {
       const on = String(b.dataset.mode === mode);
       b.setAttribute('aria-selected', on);
-      b.setAttribute('aria-pressed', on);
     });
     panels.single.hidden = mode !== 'single';
     panels.corr.hidden = mode !== 'corr';

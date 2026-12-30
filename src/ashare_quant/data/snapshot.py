@@ -1,6 +1,7 @@
 """Resolve named snapshots. Only a fully validated directory can become active."""
 
 import json
+import logging
 import os
 import struct
 from datetime import date
@@ -22,7 +23,24 @@ def current():
     pointer = ROOT / "current.json"
     if not pointer.exists():
         return ROOT / INITIAL
-    tag = json.loads(pointer.read_text())["version"]
+    try:
+        tag = json.loads(pointer.read_bytes())["version"]
+    except (KeyError, TypeError, ValueError, RecursionError):
+        logging.exception("行情版本指针损坏，尝试从已安装快照恢复")
+        for directory in sorted(ROOT.iterdir(), reverse=True):
+            if not dated(directory.name) or directory.is_symlink():
+                continue
+            marker = directory / "source.json"
+            if not marker.is_file() or marker.is_symlink():
+                continue
+            try:
+                info = json.loads(marker.read_bytes())
+                if info["version"] == directory.name and info["source"] == "github":
+                    validate(directory, None, info["target"])
+                    return directory
+            except (KeyError, ValueError, TypeError, OSError, RecursionError):
+                continue
+        return ROOT / INITIAL
     if not dated(tag) or (ROOT / tag).is_symlink():
         raise ValueError("行情版本指针无效")
     return ROOT / tag

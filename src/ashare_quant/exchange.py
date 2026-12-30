@@ -129,9 +129,10 @@ class OpenExchange(Exchange):
                 return price, 0.0, 0.0
             limit = float(previous) * 1000 * self.max_participation
             audit.update(previous_amount_cny=float(previous) * 1000, capacity_cny=limit)
-            if rounded(limit / price) < rounded(amount):
+            cap = self._active_rule.capacity(limit, price)
+            if rounded(cap) < rounded(amount):
                 reason = "capacity"
-            amount = min(amount, limit / price)
+            amount = min(amount, cap)
         if not sell:
             affordable = self._get_buy_amount_by_cash_limit(price, position.get_cash(), self.open_cost)
             if rounded(affordable) < rounded(amount):

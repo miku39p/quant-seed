@@ -6,9 +6,7 @@ from datetime import date
 from types import SimpleNamespace
 
 import pandas as pd
-import qlib
 from qlib.backtest.position import Position
-from qlib.constant import REG_CN
 from qlib.data.data import LocalCalendarProvider
 
 from .backtest import prepare_period, simulate
@@ -16,6 +14,7 @@ from .exchange import OpenExchange
 from .monitoring import fills
 from .portfolio import PortfolioStrategy
 from .quality import quotes
+from .qlib_ops import initialize
 from .risk import AccountRiskTracker
 from .rules import whole_shares
 
@@ -121,7 +120,7 @@ def settle(data, days, i, account, spec, previous, pending, *, snapshot_changed=
         return dict(previous, benchmark_nav=benchmark_nav, orders=[], actions=[],
                     risk_events=risk_events, risk_state=risk_state, fee=0, turnover=0)
 
-    qlib.init(provider_uri=str(data.resolve()), region=REG_CN, kernels=1, logging_level=40)
+    initialize(provider_uri=str(data.resolve()))
     exchange = OpenExchange(start_time=day, end_time=day, codes=sorted(codes), **spec["trading"])
     strategy = SessionStrategy(
         plan, previous, exchange,

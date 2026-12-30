@@ -232,7 +232,6 @@ async function riskPage(current) {
     page.querySelectorAll('[data-risk-tab]').forEach(btn => {
       const on = String(btn.dataset.riskTab === riskFilter.tab);
       btn.setAttribute('aria-selected', on);
-      btn.setAttribute('aria-pressed', on);
     });
     const list = riskFilter.tab === 'account' ? accountList : signalList;
     const kindLabel = riskFilter.tab === 'account' ? '账户风控' : '信号风控';
@@ -291,6 +290,7 @@ async function riskPage(current) {
         if (opts) opts.risk_presets = { signal: data.signal, account: data.account };
         if (current === version) render();
       } catch (err) {
+        if (!dialog.open) { if (current === version) notice('已删除，刷新列表失败。' + err.message); return; }
         const box = $('riskFormError');
         box.textContent = err.message;
         box.hidden = false;
@@ -503,6 +503,7 @@ async function riskPage(current) {
           if (opts) opts.risk_presets = { signal: data.signal, account: data.account };
           if (current === version) render();
         } catch (err) {
+          if (!dialog.open) { if (current === version) notice('已保存，刷新列表失败。' + err.message); return; }
           errBox.textContent = err.message;
           errBox.hidden = false;
           saveBtn.disabled = false;

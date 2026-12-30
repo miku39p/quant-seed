@@ -21,7 +21,7 @@ from ..research.regime import (
     evaluate_return_regimes,
     validate_rule_config,
 )
-from ..storage import insert_row, sqlite_database, update_row
+from ..storage import create_schema, migrate, insert_row, sqlite_database, update_row
 from . import results
 
 DATABASE = Path("state/market-regimes.db")
@@ -75,11 +75,9 @@ def _valid_id(value):
 @contextmanager
 def database():
     with sqlite_database(DATABASE) as db:
+        migrate(db, SCHEMA_VERSION, lambda db, version: create_schema(db, SCHEMA))
         version = db.execute("PRAGMA user_version").fetchone()[0]
-        if version == 0:
-            db.executescript(SCHEMA)
-            db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
-        elif version != SCHEMA_VERSION:
+        if version != SCHEMA_VERSION:
             raise ValueError(f"市场状态规则库版本不受支持：{version}")
         yield db
 

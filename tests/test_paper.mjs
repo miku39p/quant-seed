@@ -149,6 +149,24 @@ test('automatic catch-up skips focused reviews and restores drafts by alert ID a
   assert.equal($('paperProgress').hidden,true);
 });
 
+test('catch-up preserves the displayed benchmark when the account history refreshes',async()=>{
+  const {open,$,account,responses,ctx,poll}=setup();
+  Object.assign(account,{auto:true,remaining:1});
+  const chart=[];
+  ctx.mountChart=data=>{chart.push(data);return ()=>{};};
+  responses['paper/accounts/1/history?benchmark=SH000905']={curve:[
+    {day:'2025-02-06',benchmark_nav:1},{day:'2025-02-07',benchmark_nav:1.05}
+  ]};
+  await open();
+  $('benchmark').value='SH000905';
+  await $('benchmark').onchange({target:$('benchmark')});
+  $('paperProgress').hidden=true;
+  await poll();
+  assert.equal(chart.length,3);
+  assert.equal(chart.at(-1).lines[1].name,'SH000905');
+  assert.equal(chart.at(-1).lines[1].nav.at(-1),1.05);
+});
+
 test('combination monitoring shows its own report and every frozen definition',async()=>{
   const {open,page,$,responses}=setup();
   const spec=responses['paper/accounts/1'].bindings[0].spec;

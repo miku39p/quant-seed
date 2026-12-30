@@ -1,5 +1,6 @@
 """Server-side provider settings and bounded Chat Completions transport."""
 
+from concurrent.futures import Future
 import http.client
 import ipaddress
 import json
@@ -17,6 +18,11 @@ _LIMIT = 128 * 1024
 _NAMES = ("AI_BASE_URL", "AI_API_KEY", "AI_MODEL")
 _GEMINI_HOST = "generativelanguage.googleapis.com"
 _WRITE = threading.Lock()
+_REQUESTS = threading.BoundedSemaphore(3)
+_LISTINGS = threading.BoundedSemaphore(1)
+_LIST_TIMEOUT = 12
+_CHAT_TIMEOUT = 45
+_NAT64 = (ipaddress.ip_network("64:ff9b::/96"), ipaddress.ip_network("64:ff9b:1::/48"))
 
 
 def _env_path():
@@ -82,7 +88,8 @@ def _public_connection(address, timeout, source_address):
     targets = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     for *_, target in targets:
         ip = ipaddress.ip_address(target[0])
-        if not ip.is_global or ip.is_multicast or getattr(ip, "is_site_local", False):
+        if (not ip.is_global or ip.is_reserved or ip.is_multicast or getattr(ip, "is_site_local", False)
+                or any(ip in net for net in _NAT64)):
             raise ValueError("AI 接口须使用公网地址")
     for *_, target in targets:
         try:
@@ -113,10 +120,46 @@ def _provider_error(response, key):
 
 
 def provider_request(url, key, payload=None):
+    # Include DNS, TLS, headers and slow streaming responses in the caller's deadline.
+    slots = _LISTINGS if payload is None else _REQUESTS
+    if not slots.acquire(blocking=False):
+        raise ValueError("AI 请求正在进行，请稍后重试")
+    result = Future()
+    expired = threading.Event()
+    sockets = []
+
+    def run():
+        try:
+            response = _request(url, key, payload, expired, sockets)
+        except Exception as exc:
+            slots.release()
+            result.set_exception(exc)
+        else:
+            slots.release()
+            result.set_result(response)
+
+    try:
+        threading.Thread(target=run, daemon=True, name="provider-request").start()
+    except RuntimeError:
+        slots.release()
+        raise ValueError("无法启动 AI 请求，请稍后重试") from None
+    try:
+        return result.result(timeout=_LIST_TIMEOUT if payload is None else _CHAT_TIMEOUT)
+    except TimeoutError:
+        expired.set()
+        for sock in sockets:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+        raise ValueError("AI 请求超时，请稍后重试") from None
+
+
+def _request(url, key, payload, expired, sockets):
     scheme, host, port, path = _endpoint(url)
     connection = http.client.HTTPSConnection if scheme == "https" else http.client.HTTPConnection
     listing = payload is None
-    client = connection(host, port, timeout=12 if listing else 45)
+    client = connection(host, port, timeout=_LIST_TIMEOUT if listing else _CHAT_TIMEOUT)
     if scheme == "https":
         client._create_connection = _public_connection
     if listing:
@@ -125,6 +168,10 @@ def provider_request(url, key, payload=None):
     try:
         # Never follow a redirect with the provider credential.
         headers = {"Content-Type": "application/json", "Authorization": "Bearer " + key}
+        client.connect()
+        sockets.append(client.sock)
+        if expired.is_set():
+            raise TimeoutError
         client.request("GET" if listing else "POST", path, body, headers)
         with client.getresponse() as response:
             if response.status != 200:
@@ -171,7 +218,9 @@ def _credentials(body, *, saving):
     old_url, old_key, _ = settings()
     if not url or url == _DEMO[0] or len(url) > 2048:
         raise ValueError("请填写 AI 接口地址")
-    scheme, *_ = _endpoint(url)
+    scheme, _, port, _ = _endpoint(url)
+    if scheme == "https" and port not in (None, 443) and url != old_url:
+        raise ValueError("网页配置仅允许 HTTPS 443 端口，其他端口请由服务端配置")
     if scheme == "http" and url != old_url:
         raise ValueError("网页只能设置 HTTPS 地址。本机测试地址需先在服务端配置")
     if not key:

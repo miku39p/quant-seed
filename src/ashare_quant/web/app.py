@@ -1,6 +1,9 @@
 """Loopback-only HTTP interface. External access requires a trusted Cloudflare Tunnel."""
 
+import base64
+import hashlib
 import json
+import logging
 import math
 import re
 import sqlite3
@@ -22,12 +25,20 @@ from ..risk import grouped_presets, resolve_risk_input
 from . import daily, factor_archive, jobs, results, risk as risk_api, signal_tracks
 from . import paper as desk
 from .models import catalog
+from .access import Access
 from .resources import free_disk_bytes, load_resources
 
 STATIC = Path(__file__).parent / "static"
 MAX_BODY = 65536
 MAX_CASES = 6
 MAX_STRATEGIES = 8
+
+
+def _finite(value):
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError("JSON 数值必须有限")
+    return number
 
 
 async def request_json(request, *, allow_empty=False):
@@ -42,7 +53,7 @@ async def request_json(request, *, allow_empty=False):
             return {}
         raise ValueError("请求体不能为空")
     try:
-        return json.loads(raw, object_pairs_hook=_unique)
+        return json.loads(raw, object_pairs_hook=_unique, parse_float=_finite, parse_constant=_finite)
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise ValueError("请求 JSON 无效") from exc
 
@@ -125,6 +136,9 @@ def create_app(args):
     host = args.public_host
     if host and not re.fullmatch(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+", host):
         raise ValueError("--public-host 需要小写域名，不含协议、端口和路径")
+    access = Access() if host else None
+    script = (STATIC.parents[1] / "report.js").read_text(encoding="utf-8").encode()
+    report_hash = base64.b64encode(hashlib.sha256(script).digest()).decode()
     local = {f"127.0.0.1:{args.port}", f"localhost:{args.port}"}
 
     def active(body=None):
@@ -493,6 +507,7 @@ def create_app(args):
             return JSONResponse(get_factor(request.path_params["factor_id"]))
         return JSONResponse(lab_catalog())
 
+    @manager.lock("snapshot.lock", shared=True, wait=True)
     def daily_overview(request):
         params = request.query_params
         return JSONResponse(daily.overview(args.data, int(params.get("page", 1)), params.get("view", "current"),
@@ -502,6 +517,7 @@ def create_app(args):
         from .research_overview import overview
         return JSONResponse(overview())
 
+    @manager.lock("snapshot.lock", shared=True, wait=True)
     def combinations(request):
         from ..quality import calendar
         from .combinations import catalog, records
@@ -623,8 +639,7 @@ def create_app(args):
         target = h.get("host", "")
         if target in local:
             origin = "http://" + target
-        elif host and target == host and h.get("cf-access-jwt-assertion"):
-            # cloudflared must validate the signature and audience via Protect with Access.
+        elif access and target == host and await run_in_threadpool(access.valid, h.get("cf-access-jwt-assertion")):
             origin = "https://" + host
         else:
             return PlainTextResponse("无权访问", 403)
@@ -633,12 +648,22 @@ def create_app(args):
                 h.get("origin") != origin or h.get("x-quant-seed") != "1"
                 or (needs_json and h.get("content-type", "").split(";")[0] != "application/json")):
             return PlainTextResponse("请求来源或格式错误", 403)
+        if request.url.path.startswith("/api/"):
+            for part in request.url.path.split("/"):
+                if part.isdecimal() and (len(part) > 19 or int(part) > 2**63 - 1):
+                    return JSONResponse({"error": "编号超出范围"}, 400)
         try:
             response = await call_next(request)
         except FileNotFoundError:
             response = JSONResponse({"error": "找不到结果，可能已被清理"}, 404)
-        except sqlite3.OperationalError:
-            response = JSONResponse({"error": "任务数据库忙，请稍后重试"}, 503)
+        except sqlite3.IntegrityError:
+            response = JSONResponse({"error": "记录已存在或被其他记录引用，请刷新后重试"}, 409)
+        except sqlite3.OperationalError as exc:
+            if getattr(exc, "sqlite_errorcode", 0) & 255 in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                response = JSONResponse({"error": "任务数据库忙，请稍后重试"}, 503)
+            else:
+                logging.exception("数据库操作失败")
+                response = JSONResponse({"error": "数据库操作失败，请检查服务日志"}, 500)
         except jobs.Busy as exc:
             response = JSONResponse({"error": str(exc)}, 409)
         except PeriodError as exc:
@@ -649,7 +674,7 @@ def create_app(args):
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "no-referrer"
-        scripts = "'self' 'unsafe-inline'" if request.url.path.startswith("/reports/") else "'self'"
+        scripts = f"'self' 'sha256-{report_hash}'" if request.url.path.startswith("/reports/") else "'self'"
         response.headers["Content-Security-Policy"] = (
             f"default-src 'self'; script-src {scripts}; style-src 'self' 'unsafe-inline'; "
             "img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; object-src 'none'")

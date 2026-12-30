@@ -15,7 +15,7 @@ function managementEmpty(message, action = '') {
 
 function managementDelegate(container, handler) {
   container.onclick = event => {
-    const target = event.target.closest('button, a');
+    const target = event.target.closest('button, a, input[type=checkbox]');
     if (target && container.contains(target)) handler(event, target);
   };
 }

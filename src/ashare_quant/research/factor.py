@@ -71,8 +71,7 @@ def _member_matrix(spans, codes, signal_left, signal_right):
 
 
 def _score_matrix(data, days, codes, spans, signal_left, signal_right, name, params):
-    import qlib
-    from qlib.constant import REG_CN
+    from ..qlib_ops import initialize
     from qlib.data import D
 
     cls = load_signal(name)
@@ -83,7 +82,7 @@ def _score_matrix(data, days, codes, spans, signal_left, signal_right, name, par
     if signal_left < warmup:
         raise ValueError(f"信号起始日 {days[signal_left]} 之前不足 {warmup} 个交易日预热，请延后开始日期或减小窗口参数")
     field_map = cls.fields(args)
-    qlib.init(provider_uri=str(Path(data).resolve()), region=REG_CN, kernels=1, logging_level=40)
+    initialize(provider_uri=str(Path(data).resolve()))
     validate_expressions(field_map.values())
     signal_dates = pd.DatetimeIndex(days[signal_left:signal_right])
     # Reuse the validated membership intervals for coverage and scoring. Pass

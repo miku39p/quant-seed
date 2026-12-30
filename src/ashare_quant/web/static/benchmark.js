@@ -11,13 +11,13 @@ function activeBenchmark(r){
 }
 const benchmarkName=code=>opts.benchmarks[code??opts.default_benchmark]??code;
 function reportURL(r,key='',download=false){
-  const file=key?'cases/'+key+'/report.html':'comparison.html';
+  const file=key?'cases/'+encodeURIComponent(key)+'/report.html':'comparison.html';
   const params=new URLSearchParams();
   const code=activeBenchmark(r);
   if(code!==originalBenchmark(r))params.set('benchmark',code);
   if(download)params.set('download','1');
   const query=params.toString();
-  return '/reports/'+r.id+'/'+file+(query?'?'+query:'');
+  return '/reports/'+encodeURIComponent(r.id)+'/'+file+(query?'?'+query:'');
 }
 function benchmarkPicker(){
   return `<div class="benchmarkBar">

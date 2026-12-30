@@ -96,12 +96,18 @@ def download(release, target, progress, reserve):
     space(target.parent, required_space(release.size, reserve))
     url = f"https://github.com/{REPO}/releases/download/{release.version}/{ARCHIVE}"
     received, digest = 0, hashlib.sha256()
+    next_check = 16 * MIB
+    deadline = time.monotonic() + 30 * 60
     with fetch(url) as response, target.open("xb") as stream:
-        while chunk := response.read(MIB):
+        read = getattr(response, "read1", response.read)
+        while chunk := read(MIB):
+            if time.monotonic() > deadline:
+                raise ValueError("行情包下载超时，请重试")
             received += len(chunk)
             if received > release.size:
                 raise ValueError("下载数据超出发布文件大小")
-            if received % (16*MIB) == 0:
+            if received >= next_check:
+                next_check += 16 * MIB
                 space(target.parent, reserve + release.size - received + MIB)
             stream.write(chunk)
             digest.update(chunk)
