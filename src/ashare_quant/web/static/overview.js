@@ -27,7 +27,8 @@ function review(r) {
 }
 
 function account(a,sourceAvailable) {
-  const problem=a.error||a.comparison_error;
+  const problem=[a.error&&'推进失败 · '+a.error,a.comparison_error&&'核对失败 · '+a.comparison_error]
+    .filter(Boolean).join(' · ');
   const status=problem?'异常':a.pending?'待复核':a.days>=a.window?'跟踪中':'观察中';
   const text=`${a.day} · ${a.replay?'历史回放 · ':''}${a.auto?'自动推进':'手动推进'} · 累计净收益 ${pct(a.net_return)}`;
   const measure=`观察 ${a.days||0}/${a.window} 日 · 超额 ${pct(a.excess)} · 回撤 ${pct(a.drawdown)}`;
@@ -51,15 +52,18 @@ function groups(data) {
     const links=c.job?[link('#factor/screen/'+c.job,'最近筛选'),...tracking]:tracking;
     return {title:c.title, status:stages[c.lifecycle], href:'#factor/candidates/'+c.id, action:'查看候选',
       detail:`#${c.id} · ${sources[c.source]||c.source} · 筛选 ${c.screen_count} 次 · ${new Date(c.created).toLocaleDateString('zh-CN')} 创建`,
-      links:links.join('　'),tone:c.lifecycle==='failed'?'failed':['pending','rejected'].includes(c.lifecycle)?'queued':''};
+      links:links.join(''),tone:({failed:'failed',running:'running',pending:'queued',rejected:'queued'})[c.lifecycle]||''};
   });
   const combinations=data.combinations.map(c=>{
     const tracking=tracked.get(c.job)||[];
     const status={passed:tracking.length?'已跟踪':'通过待跟踪',rejected:'验证未通过',empty:'无合格组合'}[c.status]||labels[c.status];
-    const detail=`快照 ${c.snapshot} · ${c.pool_size} 个候选 · ${c.winners.join(' ＋ ')||c.stage}`;
+    const stage=c.status==='empty'?'本次筛选无符合条件的组合':
+      c.status==='running'?`${c.stage} · ${c.progress}%`:c.stage;
+    const detail=[`快照 ${c.snapshot}`,`${c.pool_size} 个候选`,c.winners.join(' ＋ '),
+      (!c.winners.length||c.status==='running')&&stage].filter(Boolean).join(' · ');
     const extra=c.net_return==null?'':`样本外净收益 ${pct(c.net_return)} · 最大回撤 ${pct(c.drawdown)}`;
     return {title:c.title,status,detail,extra,href:'#combinations/'+c.job,action:'查看研究',
-      links:tracking.join('　'),tone:['failed','rejected'].includes(c.status)?'failed':c.status==='passed'?'':'queued'};
+      links:tracking.join(''),tone:({failed:'failed',rejected:'failed',running:'running',passed:''})[c.status]??'queued'};
   });
   const sourcesAvailable=new Set([...data.candidates.map(c=>c.id),...data.combinations.map(c=>c.job)]);
   const accounts=data.accounts.map(a=>account(a,sourcesAvailable.has(a.candidate_id||a.job)));

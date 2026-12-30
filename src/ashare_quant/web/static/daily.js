@@ -121,6 +121,16 @@ export function dailyPage(current, container, job = null) {
     container.removeEventListener('click', handleAction);
   };
 
+  function poll() {
+    if (!mounted()) return;
+    const filter = job ? null : $('reportFilter');
+    if (document.hidden || (filter && (filter.contains(document.activeElement) || filter.elements.query.value !== query))) {
+      timer = setTimeout(poll, 3000);
+    } else {
+      refresh();
+    }
+  }
+
   async function refresh() {
     const request = ++sequence;
     clearTimeout(timer);
@@ -139,7 +149,7 @@ export function dailyPage(current, container, job = null) {
         container.innerHTML = `<div class="row"><a href="#research">← 研究总览</a><a href="#factor/daily">全部日报 →</a></div>
           <h1 class="title">研究日报</h1>` + (report ? reportCard(report, false, firstLoad || open.has(job)) :
           '<section class="empty">找不到这份日报。</section>');
-        if (report && active(report)) timer = setTimeout(refresh, 3000);
+        if (report && active(report)) timer = setTimeout(poll, 3000);
         return;
       }
       const automatic = enabled && !pinned;
@@ -185,13 +195,6 @@ export function dailyPage(current, container, job = null) {
         refresh();
       };
       filter.elements.view.onchange = () => filter.requestSubmit();
-      function poll() {
-        if (document.hidden || filter.contains(document.activeElement) || filter.elements.query.value !== query) {
-          timer = setTimeout(poll, 3000);
-        } else {
-          refresh();
-        }
-      }
       if (reports.some(active)) timer = setTimeout(poll, 3000);
       else if (automatic && pageNumber === 1) timer = setTimeout(poll, 60000);
     } catch (error) {

@@ -145,6 +145,8 @@ class CombinationFlow(unittest.TestCase):
         self.req(url+"/track", dict(self.track, start=self.days[36]), 400)
         account = self.req(url+"/track", self.track, 201)["id"]
         self.req(url+"/track", self.track, 409)
+        self.assertEqual(self.req("research/overview")["accounts"][0]["replay"], 1)
+        self.assertTrue(paper.history(account)["curve"][0]["replay"])
         paper.advance(Path("snapshot"), account, until=self.days[41])
         self.assertIsNone(paper.compare(Path("snapshot"), account)["first_difference"])
         info = paper.detail(account)
@@ -159,7 +161,16 @@ class CombinationFlow(unittest.TestCase):
         tracked, = overview["accounts"]
         self.assertEqual((tracked["id"], tracked["job"], tracked["candidate_id"]), (account, key, 0))
         self.assertEqual(tracked["day"], self.days[41])
+        self.assertEqual(tracked["replay"], 1)
         self.assertNotIn("spec", tracked)
+        paper.advance(Path("snapshot"), account, until=self.days[-1])
+        latest = self.req(url+"/track", dict(self.track, start=self.days[-1], name="最新日开户"), 201)["id"]
+        by_id = {a["id"]: a for a in self.req("research/overview")["accounts"]}
+        self.assertEqual(by_id[account]["day"], self.days[-1])
+        self.assertEqual(by_id[account]["replay"], 1)
+        self.assertTrue(paper.history(account)["curve"][-1]["replay"])
+        self.assertEqual(by_id[latest]["replay"], 0)
+        self.assertFalse(paper.history(latest)["curve"][0]["replay"])
 
     def test_validation_through_last_close_without_future_calendar(self):
         self.assertFalse(Path("snapshot/calendars/day_future.txt").exists())

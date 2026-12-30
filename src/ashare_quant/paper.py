@@ -590,6 +590,11 @@ def _benchmark_curve(data, code, wanted):
     return [float(c) / float(closes[0]) for c in closes]
 
 
+def is_replay(day, seq, opened_on):
+    """Day zero at the latest close is a forward account's opening balance."""
+    return day < opened_on or (day == opened_on and seq > 0)
+
+
 def history(key, data=None, benchmark=None):
     """Daily curve with each session's signal. A benchmark query only changes the displayed comparison."""
     with database() as db:
@@ -608,7 +613,8 @@ def history(key, data=None, benchmark=None):
                               benchmark_nav=row["benchmark_nav"], signal_date=signal["signal_date"] if signal else None,
                               signal=signal,
                               nav=nav, drawdown=nav / peak - 1, daily=nav / previous - 1,
-                              replay=row["day"] <= account["opened_on"], cancelled=bool(row["cancelled"])))
+                              replay=is_replay(row["day"], row["seq"], account["opened_on"]),
+                              cancelled=bool(row["cancelled"])))
             previous = nav
     code = account["benchmark"] if benchmark is None else benchmark_code(benchmark)
     if code != account["benchmark"]:

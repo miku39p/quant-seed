@@ -183,12 +183,12 @@ def _screen_rows():
     if not (jobs.STATE / "jobs.db").is_file():
         return []
     with jobs.database() as db:
-        has_screens = db.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='screens'"
-        ).fetchone()
-        if not has_screens:
+        schema = jobs.schema_names(db)
+        if not {"jobs", "screens"} <= schema:
             return []
-        archived_jobs = {r[0] for r in db.execute("SELECT job FROM daily_history WHERE archived=1")}
+        archived_jobs = set()
+        if {"daily_runs", "daily_history"} <= schema:
+            archived_jobs = {r[0] for r in db.execute("SELECT job FROM daily_history WHERE archived=1")}
         rows = db.execute("""
             SELECT id, created, label, status, stage, progress, error, seconds,
                    json_extract(payload, '$.screen') AS plan, result

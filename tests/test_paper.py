@@ -281,6 +281,7 @@ class PaperTests(unittest.TestCase):
         for f, values in files.items():
             f.write_bytes(values[:16])  # offset plus three sessions
         key = self.create(auto=True)
+        self.assertFalse(paper.history(key)["curve"][0]["replay"])
         self.assertEqual(paper.advance(self.root, key)["advanced"], 0)
         for f, values in files.items():
             f.write_bytes(values)

@@ -27,14 +27,16 @@ def _tracking():
         for row in db.execute("""
             SELECT a.id,a.name AS title,a.auto,a.start,a.error,m.error AS comparison_error,
                    m.candidate_id,m.job,json_extract(m.rules,'$.window') AS window,
-                   s.day,s.equity/a.initial-1 AS net_return,s.day<=a.opened_on AS replay,
+                   s.day,s.equity/a.initial-1 AS net_return,s.seq,a.opened_on,
                    o.days,o.excess,o.drawdown
             FROM monitors m JOIN accounts a ON a.id=m.account_id
             JOIN sessions s ON s.account_id=a.id AND s.day=(
                 SELECT max(day) FROM sessions WHERE account_id=a.id)
             LEFT JOIN observations o ON o.account_id=a.id AND o.day=s.day
             ORDER BY s.day DESC,a.id DESC"""):
-            accounts.append(dict(row, pending=pending[row["id"]]))
+            account = dict(row, pending=pending[row["id"]])
+            account["replay"] = int(paper.is_replay(account["day"], account.pop("seq"), account.pop("opened_on")))
+            accounts.append(account)
     return accounts, alerts
 
 
@@ -43,13 +45,20 @@ def _research():
         return [], []
     with jobs.database() as db:
         db.execute("BEGIN")
-        reports = [dict(row, kind="daily") for row in db.execute("""
-            SELECT job,snapshot,attempt,status,created,
-                   coalesce(json_extract(payload,'$.suggestions.topic'),
-                            json_extract(payload,'$.daily.prompt'),label) AS title
-            FROM daily_history JOIN jobs ON job=id
-            WHERE reviewed IS NULL AND archived=0 AND status IN ('success','failed','cancelled')
-            ORDER BY sequence DESC""")]
+        schema = jobs.schema_names(db)
+        if "jobs" not in schema:
+            return [], []
+        reports = []
+        if {"daily_runs", "daily_history"} <= schema:
+            reports = [dict(row, kind="daily") for row in db.execute("""
+                SELECT job,snapshot,attempt,status,created,
+                       coalesce(json_extract(payload,'$.suggestions.topic'),
+                                json_extract(payload,'$.daily.prompt'),label) AS title
+                FROM daily_history JOIN jobs ON job=id
+                WHERE reviewed IS NULL AND archived=0 AND status IN ('success','failed','cancelled')
+                ORDER BY sequence DESC""")]
+        if "combinations" not in schema:
+            return [], reports
         combinations = []
         # Skip the full ranking, curves, strategy definitions and account settings.
         for row in db.execute("""

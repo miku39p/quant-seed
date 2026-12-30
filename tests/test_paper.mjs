@@ -48,8 +48,18 @@ function setup() {
     await ctx.paperPage(1,mode,focus);
     await new Promise(resolve=>setImmediate(resolve));
   };
-  return {open, page, $, tabs, trade, account, monitor, responses, poll:()=>tick()};
+  return {open, page, $, tabs, trade, account, monitor, responses, poll:()=>tick(), ctx};
 }
+
+test('a missing alert shows a notice and leaves the account usable', async () => {
+  const {open,ctx,$}=setup();
+  let message;
+  ctx.notice=value=>{message=value;};
+  ctx.$=id=>id==='alert-999'?null:$(id);
+  await open('1','alert-999');
+  assert.match(message,/预警已不存在/);
+  assert.match($('strategyMonitor').innerHTML,/id="alert-1"/);
+});
 
 test('a dashboard link expands and locates an alert even after review', async () => {
   const {open, $, monitor} = setup();

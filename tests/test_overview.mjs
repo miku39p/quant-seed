@@ -99,3 +99,75 @@ test('a daily review from the overview stays on the exact report after saving',a
   assert.doesNotMatch(container.innerHTML,/编辑计划/);
   ctx.dispose();
 });
+
+test('account states, both errors, candidate links and percentage alerts',()=>{
+  const {ctx}=setup(data);
+  const a={...data.accounts[0],candidate_id:1,pending:0,replay:0};
+  const all=ctx.groups({...data,accounts:[
+    a,{...a,id:4,days:20,replay:1},{...a,id:5,error:'行情缺失',comparison_error:'账目不符'}
+  ]});
+  assert.deepEqual(Array.from(all.accounts,r=>r.status),['观察中','跟踪中','异常']);
+  assert.doesNotMatch(all.accounts[0].detail,/历史回放/);
+  assert.match(all.accounts[1].detail,/历史回放/);
+  assert.match(all.accounts[2].extra,/行情缺失.*账目不符/);
+  assert.match(all.accounts[0].links,/#factor\/candidates\/1/);
+  assert.match(all.candidates[0].links,/#paper\/3/);
+  assert.doesNotMatch(all.candidates[0].links,/　/);
+  for(const [metric,label] of [['excess','超额收益'],['drawdown','最大回撤']]){
+    const alert=ctx.review({...data.reviews[0],metric,value:-.075,threshold:-.05});
+    assert.ok(alert.detail.includes(label+' -7.50% · 阈值 -5.00%'));
+    assert.doesNotMatch(alert.detail,/¥/);
+  }
+});
+
+test('running states show progress and empty results explain why no winner is listed',()=>{
+  const {ctx}=setup(data);
+  const c={...data.combinations[0],status:'running',stage:'样本外验证',progress:92,net_return:null};
+  const all=ctx.groups({...data,candidates:[{...data.candidates[0],lifecycle:'running'}],
+    combinations:[c,{...c,status:'empty',winners:[],stage:'已完成'}],
+    accounts:[data.accounts[0],{...data.accounts[0],id:8}]});
+  assert.equal(all.candidates[0].tone,'running');
+  const [active,empty]=all.combinations;
+  assert.equal(active.tone,'running');
+  assert.match(active.detail,/动量.*样本外验证.*92%/);
+  assert.doesNotMatch(active.links,/　/);
+  assert.match(empty.detail,/无符合条件的组合/);
+  assert.doesNotMatch(empty.detail,/已完成/);
+});
+
+test('invalid tabs return to the dashboard and refresh fetches the current state',async()=>{
+  const state={...data};
+  const {ctx,get}=setup(state);
+  ctx.navigate=()=>ctx.researchPage(1);
+  await ctx.researchPage(1,'constructor');
+  assert.match(get('page').innerHTML,/复核日报/);
+  state.reviews=[];
+  await get('refreshResearch').onclick();
+  assert.match(get('page').innerHTML,/没有待复核/);
+  assert.doesNotMatch(get('page').innerHTML,/复核日报/);
+});
+
+test('a direct report skips requests while hidden and handles a missing report when visible',async()=>{
+  const source=(await read('daily')).replace(/^import .*;\n/,'').replace('export function','function');
+  const report={job:'r8',status:'running',created:1,attempt:1,items:[],windows:[],attempts:{},progress:5};
+  const container={isConnected:true,querySelectorAll:()=>[],addEventListener(){},removeEventListener(){}};
+  let timer,requests=0;
+  const ctx=vm.createContext({version:1,dispose:null,URLSearchParams,document:{hidden:false},
+    clearTimeout:()=>{timer=null;},setTimeout:fn=>{timer=fn;return 1;},esc:String,pill:String,fmt:String,
+    notice:assert.fail,api:async()=>({reports:++requests===1?[report]:[]})});
+  vm.runInContext(source,ctx);
+  ctx.dailyPage(1,container,'r8');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(requests,1);
+  ctx.document.hidden=true;
+  timer();
+  timer();
+  assert.equal(requests,1);
+  ctx.document.hidden=false;
+  timer();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(requests,2);
+  assert.match(container.innerHTML,/找不到这份日报/);
+  assert.equal(timer,null);
+  ctx.dispose();
+});

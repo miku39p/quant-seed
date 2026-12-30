@@ -134,7 +134,7 @@ function trackForm(report){
   const end=report.plan.windows[1].actual_end;
   if(!opts.last||opts.last<end)return '<p>当前行情未覆盖验证结束日，无法开户。</p>';
   return `<details class="panel"><summary>启动模拟跟踪</summary>
-    <p>开户行情快照 ${esc(opts.snapshot)}。锁定第一名的因子版本、权重设置、交易成本和风控。首个信号日不得早于验证结束日。开户时已有行情属于历史回放。</p>
+    <p>开户行情快照 ${esc(opts.snapshot)}。锁定第一名的因子版本、权重设置、交易成本和风控。首个信号日不得早于验证结束日。默认从最新交易日收盘开始，选择更早日期会回放至开户快照的最后一个交易日。</p>
     <form id="comboTrack"><div class="fields comboSetup">
       ${input('name','账户名称',report.label,'type="text" maxlength="64"')}
       ${dateField('start','首个信号日',opts.last,end)}</div>

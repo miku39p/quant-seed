@@ -53,6 +53,24 @@ class TrackingCase(unittest.TestCase):
 
 
 class TrackingTests(TrackingCase):
+    def test_overview_leaves_replay_after_new_data(self):
+        root = Path("snapshot")
+        calendar = root / "calendars/day.txt"
+        features = {p: p.read_bytes() for p in root.glob("features/*/*.bin")}
+        calendar.write_text("\n".join(self.days[:27]))
+        for p, raw in features.items():
+            p.write_bytes(raw[:28*4])  # Offset and 27 daily values.
+        key = self.request(self.url, self.body, 201)["id"]
+        paper.advance(root, key, until=self.days[26])
+        self.assertEqual(self.request("research/overview")["accounts"][0]["replay"], 1)
+        calendar.write_text("\n".join(self.days))
+        for p, raw in features.items():
+            p.write_bytes(raw)
+        paper.advance(root, key, until=self.days[27])
+        tracked, = self.request("research/overview")["accounts"]
+        self.assertEqual((tracked["day"], tracked["replay"]), (self.days[27], 0))
+        self.assertEqual([r["replay"] for r in paper.history(key)["curve"]], [True, True, True, False])
+
     def test_confirmation_atomicity_and_frozen_account(self):
         for invalid in [dict(confirm=1), dict(screen_job="unknown"), dict(start=self.days[23]),
                         dict(rules=dict(self.body["rules"], window=True)), dict(account_risk=None),
@@ -114,6 +132,12 @@ class TrackingTests(TrackingCase):
             paper.advance(Path("snapshot"), key, until=self.days[26])
         monitor = self.request(path)["monitor"]
         self.assertEqual(monitor["error"], "无法核对")
+        paper.toggle(key, True)
+        paper.record_error(key, "无法推进")
+        tracked, = self.request("research/overview")["accounts"]
+        self.assertEqual((tracked["error"], tracked["comparison_error"]), ("无法推进", "无法核对"))
+        self.assertEqual(tracked["candidate_id"], self.admitted["id"])
+        paper.toggle(key, False)
         self.assertEqual({a["metric"] for a in monitor["alerts"]}, {"drawdown", "excess"})
         self.assertIsNone(monitor["observations"][0]["fees"])
         # Historical revision changes the independent replay, never the frozen ledger.
@@ -127,6 +151,7 @@ class TrackingTests(TrackingCase):
         self.assertEqual(monitor["pending"], 4)
         dashboard = self.request("research/overview")
         self.assertEqual(dashboard["accounts"][0]["pending"], 4)
+        self.assertIsNone(dashboard["accounts"][0]["comparison_error"])
         self.assertEqual({a["id"] for a in dashboard["reviews"]}, {a["id"] for a in monitor["alerts"]})
         self.assertTrue(all(a["replay"] for a in dashboard["reviews"]))
         self.assertEqual({a["category"] for a in monitor["alerts"]}, {"performance", "execution"})

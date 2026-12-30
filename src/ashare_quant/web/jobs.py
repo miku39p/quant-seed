@@ -47,6 +47,11 @@ def database(timeout=5):
         yield db
 
 
+def schema_names(db):
+    """Read available tables and views without migrating an older job store."""
+    return {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type IN ('table','view')")}
+
+
 def initialize():
     STATE.mkdir(mode=0o700, exist_ok=True)
     with database() as db:

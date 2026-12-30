@@ -21,7 +21,8 @@ from unittest.mock import Mock, patch
 import uvicorn
 
 from ashare_quant.cli import parse_args, write_json
-from ashare_quant.web import jobs, results
+from ashare_quant.storage import sqlite_database
+from ashare_quant.web import candidates, jobs, results
 from ashare_quant.web.app import create_app, validate
 from ashare_quant.web.resources import Resources, load_resources
 
@@ -123,6 +124,39 @@ class WebTests(unittest.TestCase):
             self.assertEqual(result[field], [])
         self.assertFalse(Path("state/paper.db").exists())
         self.assertFalse(Path("state/factor-candidates.db").exists())
+
+    def test_legacy_overview_skips_missing_stores_without_migrating(self):
+        with sqlite_database(Path("state/paper.db")) as db:
+            db.execute("CREATE TABLE accounts (id INTEGER PRIMARY KEY)")
+            db.execute("INSERT INTO accounts VALUES (42)")
+        with candidates.database():
+            pass
+        with jobs.database() as db:
+            db.execute("DROP VIEW daily_history")
+            jobs.enqueue(db, dict(name="保留组合", combination=dict(snapshot="a", members=[])), 10)
+        status, body = self.request("/api/research/overview")
+        self.assertEqual(status, 200)
+        overview = json.loads(body)
+        self.assertEqual(overview["accounts"], [])
+        self.assertEqual(overview["reviews"], [])
+        self.assertEqual(overview["combinations"][0]["title"], "保留组合")
+        with sqlite_database(Path("state/paper.db")) as db:
+            self.assertEqual(db.execute("SELECT id FROM accounts").fetchone()[0], 42)
+            self.assertNotIn("monitors", jobs.schema_names(db))
+        with jobs.database() as db:
+            self.assertNotIn("daily_history", jobs.schema_names(db))
+            db.execute("DROP TABLE combinations")
+        self.assertEqual(json.loads(self.request("/api/research/overview")[1])["combinations"], [])
+
+    def test_legacy_overview_keeps_reports_without_combinations(self):
+        with jobs.database() as db:
+            db.execute("DROP TABLE combinations")
+            key = jobs.enqueue(db, dict(name="待复核", daily=dict(prompt="保留日报")), 10)
+            db.execute("INSERT INTO daily_runs(job,fingerprint,snapshot,attempt) VALUES(?, 'f', 'a', 1)", (key,))
+            db.execute("UPDATE jobs SET status='success' WHERE id=?", (key,))
+        status, body = self.request("/api/research/overview")
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["reviews"][0]["title"], "保留日报")
 
     def test_benchmark_options_validation_and_retry(self):
         self.closes("sh000905", [100, 101, 102])
