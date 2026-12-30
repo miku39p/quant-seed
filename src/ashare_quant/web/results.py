@@ -12,56 +12,17 @@ from pathlib import Path
 from ..attribution import attribute
 from ..config import DEFAULT_BENCHMARK, TRADING_DEFAULTS, benchmark_code
 from ..cleanup import archive_lock, finished_run_start
-from ..cli import write_json
 from ..periods import period_rows, save_period_summary
 from ..report_view import execution_label, render_case, render_comparison, render_periods
+from ..run_store import CASE as CASE, RUN_ID, RUNS, child, folder, load, read
+from ..runtime import Busy
 from ..stock_pnl import analyze
+from ..storage import write_json
 from .. import robustness, trials
-from .jobs import Busy, database
+from .jobs import database
 
-RUNS = Path("runs")
-RUN_ID = re.compile(r"backtest-[0-9]{8}T[0-9]{12}Z")
-CASE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 OPTIONS = ("start", "end", "cash", "snapshot", "benchmark", "quant_seed", "ruleset",
            "actual_start", "actual_end", *TRADING_DEFAULTS)
-
-
-def child(root, name):
-    path = root / name
-    if path.is_symlink() or not path.exists():
-        raise FileNotFoundError
-    return path
-
-
-def read(root, name):
-    return json.loads(child(root, name).read_bytes())
-
-
-def load(run_id):
-    if RUNS.is_symlink() or not RUN_ID.fullmatch(run_id):
-        raise FileNotFoundError
-    root = child(RUNS, run_id)
-    config = read(root, "config.json")
-    manifest = read(root, "manifest.json")
-    if (config["run_id"] != run_id or config["cases"].keys() != manifest["cases"].keys()
-            or not all(CASE.fullmatch(k) for k in config["cases"])):
-        raise FileNotFoundError
-    if "batch" in config:
-        if (not manifest.get("batch") or "periods" not in config or
-                len(config["batch"]["base"]) != 1 or not CASE.fullmatch(next(iter(config["batch"]["base"])))):
-            raise ValueError("批量测试记录不完整")
-    if "periods" in config:
-        periods = config["periods"]
-        if not isinstance(periods, list) or len(periods) < (1 if "batch" in config else 2) or any(
-                len(c["periods"]) != len(periods) for c in manifest["cases"].values()):
-            raise ValueError("多区间回测记录不完整")
-    return root, config, manifest
-
-
-def folder(root, key):
-    if not CASE.fullmatch(key):
-        raise FileNotFoundError
-    return child(child(root, "cases"), key)
 
 
 def account(root, manifest, token):

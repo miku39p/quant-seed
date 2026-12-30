@@ -14,7 +14,7 @@ from .batch import METRICS, expand_grid
 from .cleanup import auto_clean, clean_runs, load_retention
 from .config import BENCHMARKS, DEFAULT_BENCHMARK, UNIVERSES, parse_config, trading_options
 from .data import snapshot
-from .storage import atomic_text
+from .storage import write_json
 from .periods import case_status, resolve_periods, save_period_summary
 from .provenance import project_info, snapshot_info
 
@@ -191,10 +191,6 @@ def qlib_revision():
     return {"qlib_commit": commit.strip(), "qlib_dirty": bool(changes), "qlib_install": "editable"}
 
 
-def write_json(path, obj):
-    atomic_text(path, json.dumps(obj, default=str, indent=2, ensure_ascii=False, allow_nan=False) + "\n")
-
-
 def run_experiment(args, *, progress=None, raw=None, run_id=None, name=None, batch=None):
     run_id = run_id or datetime.now(timezone.utc).strftime("backtest-%Y%m%dT%H%M%S%fZ")
     if (Path("runs") / run_id).exists():
@@ -203,7 +199,7 @@ def run_experiment(args, *, progress=None, raw=None, run_id=None, name=None, bat
         return _execute(args, progress, raw, run_id, name, batch)
     except BaseException as exc:
         if (Path("runs") / run_id / "manifest.json").is_file():
-            from .web.jobs import reconcile
+            from .run_store import reconcile
             reconcile(run_id, str(exc) or "回测中断")
         raise
 
@@ -614,8 +610,8 @@ def format_signals_text(res):
 
 def run_signals(args):
     from .data import manager
+    from .runtime import engine_lock
     from .signals import export_signals_csv, generate_signals
-    from .web.jobs import engine_lock
 
     params = _parse_cli_params(args)
     single_strategy, specs = _parse_cli_strategies(args.strategy, params, args.topk if args.topk is not None else 10)
@@ -661,7 +657,7 @@ def run_signals(args):
 def run_paper(args):
     from . import paper
     from .data import manager
-    from .web.jobs import engine_lock
+    from .runtime import engine_lock
 
     op = args.operation
     if op == "logs":
@@ -670,7 +666,6 @@ def run_paper(args):
         with manager.lock("snapshot.lock", shared=True, wait=True), engine_lock():
             result = paper.bind_track(args.id, args.track)
     elif op == "delete":
-        from .web.jobs import engine_lock
         with engine_lock():
             result = paper.delete_account(args.id)
     elif op == "history":
@@ -697,6 +692,9 @@ def run_paper(args):
 
 def main():
     from .data import manager
+    from .run_store import recover_trials
+    from .runtime import engine_lock
+
     args = parse_args(defer_snapshot=True)
     try:
         if args.command == "serve":
@@ -715,12 +713,10 @@ def main():
             if args.list:
                 run_factor_cli(args)
             else:
-                from .web.jobs import engine_lock
                 with manager.lock("snapshot.lock", shared=True, wait=True), engine_lock():
                     args.data = args.data or snapshot.current()
                     run_factor_cli(args)
         else:
-            from .web.jobs import engine_lock, recover_trials
             with manager.lock("snapshot.lock", shared=True, wait=True), engine_lock():
                 args.data = args.data or snapshot.current()
                 recover_trials()

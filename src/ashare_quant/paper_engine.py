@@ -72,10 +72,12 @@ def _rebase(data, days, previous, pending):
     Keep the archived signal price in yuan and the holding's share basis. Compare
     factors within one snapshot so a scale change cannot create a fictitious bonus.
     """
+    from .paper_schedule import _index_of
+
     def factor(code, day):
-        if day not in days:
+        index = _index_of(days, day)
+        if index < 0:
             raise ValueError(f"{code} 缺少复权基准日 {day}")
-        index = days.index(day)
         value = float(quotes(data, code, "factor", index, index + 1, len(days))[0])
         if not math.isfinite(value) or value <= 0:
             raise ValueError(f"{code} 在 {day} 缺少有效复权因子，请核对新快照")

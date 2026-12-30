@@ -2,12 +2,14 @@
 
 from uuid import uuid4
 
-from .. import monitoring, paper
+from .. import monitoring, paper, signal_tracks
 from ..cleanup import archive_lock
 from ..data import manager
 from ..quality import calendar
 from ..research import lab
-from . import candidates, jobs, signal_tracks
+from ..runtime import Busy, engine_lock
+from ..storage import dump_json
+from . import candidates
 
 
 def _resolve(candidate_id, job, factor_key):
@@ -53,7 +55,7 @@ def _activate(candidate_id, body, active, *, combo_job=None):
     job = body["screen_job"] if combo_job is None else combo_job
     case_key = "candidate" if combo_job is None else "combination"
     start = body["start"]
-    with manager.lock("snapshot.lock", shared=True, wait=True), jobs.engine_lock(), candidates.guard():
+    with manager.lock("snapshot.lock", shared=True, wait=True), engine_lock(), candidates.guard():
         data = active(dict(body))
         if combo_job is None:
             title, spec, benchmark = _resolve(candidate_id, job, body["factor_key"])
@@ -70,17 +72,17 @@ def _activate(candidate_id, body, active, *, combo_job=None):
             db.execute("BEGIN IMMEDIATE")
             if db.execute("SELECT 1 FROM monitors WHERE candidate_id=? AND job=? AND start=?",
                           (candidate_id, job, start)).fetchone():
-                raise jobs.Busy("此方案已从该日期开始跟踪，请查看模拟盘")
+                raise Busy("此方案已从该日期开始跟踪，请查看模拟盘")
             label = name if name.startswith(title) else f"{title} · {name}"
             track_id = db.execute("""INSERT INTO signals.tracks(run_id,case_key,name,spec,start)
                                      VALUES (?,?,?,?,?)""",
-                                  ("tracking-" + uuid4().hex, case_key, label, paper._json(spec), start)).lastrowid
+                                  ("tracking-" + uuid4().hex, case_key, label, dump_json(spec, sort_keys=False), start)).lastrowid
             signal_tracks._save(db, track_id, signal, attached=True)
             track = dict(id=track_id, name=label, start=start, spec=spec, case_key=case_key)
             key = paper._open(db, data, track, name, spec["cash"], start, benchmark, body["auto"],
                               initial_signal=signal)
             db.execute("""INSERT INTO monitors(account_id,track_id,candidate_id,job,start,rules)
-                          VALUES (?,?,?,?,?,?)""", (key, track_id, candidate_id, job, start, paper._json(rules)))
+                          VALUES (?,?,?,?,?,?)""", (key, track_id, candidate_id, job, start, dump_json(rules, sort_keys=False)))
     if body["auto"]:
         from .paper import notify
         notify()

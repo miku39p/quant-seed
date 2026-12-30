@@ -364,35 +364,38 @@ def evaluate_factor_regimes(
     metas = []
     entry_rule = None
 
-    for a, b, members in _blocks(spans, codes, left, right):
-        labels = forward_returns(data, days, codes, a, b, (horizon_val,))
-        entry_rule = labels.entry_rule
-        block_dates = labels.signal_dates
-        block_ret = labels.returns[horizon_val]
-        total_const_overall += int(members.sum())
-        state_rows = {s: [r for r, d in enumerate(block_dates) if day_state.get(d) == s] for s in REGIME_ORDER}
-        for s, r_idx in state_rows.items():
-            if r_idx:
-                total_const_state[s] += int(members[r_idx].sum())
+    from .. import qlib_ops
 
-        for k, item in enumerate(parsed):
-            scores, meta = _item_scores(data, days, codes, spans, a, b, item)
-            if a == left:
-                label = meta["title"]
-                if any(m["label"] == label for m in metas):
-                    label += f"（{k + 1}）"
-                metas.append(dict(meta, label=label))
-            valid_overall[k] += int((members & np.isfinite(scores)).sum())
-            overall_samples[k].add(block_dates, members, scores, block_ret)
+    with qlib_ops.session(provider_uri=str(data.resolve())):
+        for a, b, members in _blocks(spans, codes, left, right):
+            labels = forward_returns(data, days, codes, a, b, (horizon_val,))
+            entry_rule = labels.entry_rule
+            block_dates = labels.signal_dates
+            block_ret = labels.returns[horizon_val]
+            total_const_overall += int(members.sum())
+            state_rows = {s: [r for r, d in enumerate(block_dates) if day_state.get(d) == s] for s in REGIME_ORDER}
             for s, r_idx in state_rows.items():
-                if not r_idx:
-                    continue
-                sub_m = members[r_idx]
-                sub_s = scores[r_idx]
-                sub_r = block_ret[r_idx]
-                sub_d = [block_dates[r] for r in r_idx]
-                valid_state[k][s] += int((sub_m & np.isfinite(sub_s)).sum())
-                state_samples[k][s].add(sub_d, sub_m, sub_s, sub_r)
+                if r_idx:
+                    total_const_state[s] += int(members[r_idx].sum())
+
+            for k, item in enumerate(parsed):
+                scores, meta = _item_scores(data, days, codes, spans, a, b, item)
+                if a == left:
+                    label = meta["title"]
+                    if any(m["label"] == label for m in metas):
+                        label += f"（{k + 1}）"
+                    metas.append(dict(meta, label=label))
+                valid_overall[k] += int((members & np.isfinite(scores)).sum())
+                overall_samples[k].add(block_dates, members, scores, block_ret)
+                for s, r_idx in state_rows.items():
+                    if not r_idx:
+                        continue
+                    sub_m = members[r_idx]
+                    sub_s = scores[r_idx]
+                    sub_r = block_ret[r_idx]
+                    sub_d = [block_dates[r] for r in r_idx]
+                    valid_state[k][s] += int((sub_m & np.isfinite(sub_s)).sum())
+                    state_samples[k][s].add(sub_d, sub_m, sub_s, sub_r)
 
     factors_out = []
     for k in range(n):

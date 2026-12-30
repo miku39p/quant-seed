@@ -3,7 +3,6 @@
 import json
 import re
 from contextlib import contextmanager
-from datetime import datetime, timezone
 from pathlib import Path
 
 from ..research import lab
@@ -56,23 +55,18 @@ def database():
 
 
 def _json(value):
-    return json.dumps(value, ensure_ascii=False, sort_keys=True, allow_nan=False, separators=(",", ":"))
+    from ..storage import dump_json
+    return dump_json(value)
 
 
 def _now():
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+    from ..storage import utc_now
+    return utc_now()
 
 
 def _text(value, label, lo, hi, *, multiline=False):
-    if not isinstance(value, str):
-        raise ValueError(f"{label}须为文本")
-    stripped = value.strip()
-    if not lo <= len(stripped) <= hi:
-        raise ValueError(f"{label}应为 {lo} 至 {hi} 个字符")
-    allowed = "\n\r\t" if multiline else ""
-    if any(not ch.isprintable() and ch not in allowed for ch in value):
-        raise ValueError(f"{label}不能包含控制字符")
-    return stripped
+    from ..storage import clean_text
+    return clean_text(value, label, lo, hi, multiline=multiline)
 
 
 def _clean_idea(raw):
@@ -167,15 +161,29 @@ def _live_factors():
     return {f["key"]: f for f in lab.list_factors()}
 
 
-def _screen_rows():
+def _live_expressions():
+    """Lightweight map of custom factor key -> compiled scored expression without warmup calls."""
+    if not lab.DATABASE.is_file():
+        return {}
+    with lab.database() as db:
+        rows = db.execute("SELECT key, spec FROM factors").fetchall()
+    expressions = {}
+    for row in rows:
+        spec = json.loads(row["spec"])
+        expressions[row["key"]] = lab.compile_factor(spec, calculate_warmup=False)["expression"]
+    return expressions
+
+
+def _screen_rows(jobs_db=None):
     from .screening import _set_peer_fingerprints
 
-    if not (jobs.STATE / "jobs.db").is_file():
+    if jobs_db is None and not (jobs.STATE / "jobs.db").is_file():
         return []
-    with jobs.database() as db:
+
+    def load(db):
         schema = jobs.schema_names(db)
         if not {"jobs", "screens"} <= schema:
-            return []
+            return set(), []
         archived_jobs = set()
         if {"daily_runs", "daily_history"} <= schema:
             archived_jobs = {r[0] for r in db.execute("SELECT job FROM daily_history WHERE archived=1")}
@@ -185,6 +193,13 @@ def _screen_rows():
             FROM jobs JOIN screens ON job = id WHERE json_valid(payload)
             ORDER BY jobs.rowid DESC
         """).fetchall()
+        return archived_jobs, rows
+
+    if jobs_db is not None:
+        archived_jobs, rows = load(jobs_db)
+    else:
+        with jobs.database() as db:
+            archived_jobs, rows = load(db)
     parsed = []
     for row in rows:
         try:
@@ -231,10 +246,33 @@ def _screen_rows():
     return parsed
 
 
-def _run_entry(screen, item):
+def _index_screens(screens):
+    """Build O(S * I) inverted maps so candidate run matching avoids O(C * S * I) scans."""
+    by_cid = {}
+    by_key = {}
+    by_expr = {}
+    for s_idx, screen in enumerate(screens):
+        seen_cid = set()
+        seen_expr = set()
+        for pos, item in enumerate(screen["items"]):
+            cid = item.get("candidate_id")
+            if cid is not None and cid not in seen_cid:
+                seen_cid.add(cid)
+                by_cid.setdefault(cid, []).append((s_idx, pos, item))
+            key = item.get("key")
+            if key is not None:
+                by_key.setdefault(key, []).append((s_idx, pos, item))
+            expr = item.get("expression")
+            if expr and expr not in seen_expr:
+                seen_expr.add(expr)
+                by_expr.setdefault(expr, []).append((s_idx, pos, item))
+    return dict(screens=screens, by_cid=by_cid, by_key=by_key, by_expr=by_expr)
+
+
+def _run_entry(screen, item, *, check_removed=True):
     plan = screen["plan"]
     run_id = item.get("run")
-    removed = bool(run_id and not (results.RUNS / run_id / "manifest.json").is_file())
+    removed = bool(run_id and not (results.RUNS / run_id / "manifest.json").is_file()) if check_removed else False
     return dict(
         job=screen["job"],
         label=screen["label"],
@@ -280,29 +318,39 @@ def _fingerprint_for(entry):
     return _json([entry.get("snapshot"), entry.get("universe"), entry.get("params"), windows, entry.get("rules")])
 
 
-def _match_runs(row, screens, *, factor_exists):
+def _match_screen_items(row, screen_index, *, factor_exists):
+    """Return matched (screen, item) pairs in screen order with exact legacy precedence."""
     cid = row["id"]
     ckey = row["key"]
     fkey = row["factor_key"]
     expr = row["expression"]
-    matched = []
-    for screen in screens:
-        hit = None
-        for item in screen["items"]:
-            if (item.get("candidate_id") == cid
-                    or item.get("key") == ckey
-                    or (factor_exists and fkey and item.get("key") == fkey
-                        and (not item.get("expression") or item.get("expression") == expr))):
-                hit = item
-                break
-        if hit is None:
-            for item in screen["items"]:
-                if item.get("expression") and item.get("expression") == expr:
-                    hit = item
-                    break
-        if hit is not None:
-            matched.append(_run_entry(screen, hit))
-    return matched
+    primary = {}
+    for s_idx, pos, item in screen_index["by_cid"].get(cid, ()):
+        if s_idx not in primary or pos < primary[s_idx][0]:
+            primary[s_idx] = (pos, item)
+    for s_idx, pos, item in screen_index["by_key"].get(ckey, ()):
+        if s_idx not in primary or pos < primary[s_idx][0]:
+            primary[s_idx] = (pos, item)
+    if factor_exists and fkey:
+        for s_idx, pos, item in screen_index["by_key"].get(fkey, ()):
+            if not item.get("expression") or item.get("expression") == expr:
+                if s_idx not in primary or pos < primary[s_idx][0]:
+                    primary[s_idx] = (pos, item)
+    fallback = {}
+    for s_idx, _pos, item in screen_index["by_expr"].get(expr, ()):
+        if s_idx not in primary and s_idx not in fallback:
+            fallback[s_idx] = item
+    screens = screen_index["screens"]
+    hit_indices = sorted(primary.keys() | fallback.keys())
+    return [(screens[i], primary[i][1] if i in primary else fallback[i]) for i in hit_indices]
+
+
+def _match_runs(row, screens, *, factor_exists, screen_index=None, check_removed=True):
+    idx = screen_index if screen_index is not None else _index_screens(screens)
+    return [
+        _run_entry(screen, item, check_removed=check_removed)
+        for screen, item in _match_screen_items(row, idx, factor_exists=factor_exists)
+    ]
 
 
 def _passed_variants(spec, default_expression, runs):
@@ -326,28 +374,36 @@ def _passed_variants(spec, default_expression, runs):
     return variants
 
 
-def _hydrate(row, screens, live_factors, *, include_runs=False):
-    fkey = row["factor_key"]
-    live = live_factors.get(fkey) if fkey else None
-    factor_exists = bool(live and live["expression"] == row["expression"])
-    runs = _match_runs(row, screens, factor_exists=factor_exists)
+def _lifecycle_for(row, factor_exists, runs, *, spec=None):
     active_job = any(r["job_status"] in ("queued", "running", "cancelling") for r in runs)
     finished = [r for r in runs if r["job_status"] not in ("queued", "running", "cancelling")]
     completed = [r for r in finished if r["status"] != "interrupted"]
-    spec = json.loads(row["spec"])
-    variants = _passed_variants(spec, row["expression"], completed)
     if factor_exists:
-        lifecycle = "admitted"
-    elif active_job:
-        lifecycle = "running"
-    elif variants:
-        lifecycle = "passed"
-    elif completed and completed[0]["status"] == "rejected":
-        lifecycle = "rejected"
-    elif completed:
-        lifecycle = "failed"
-    else:
-        lifecycle = "pending"
+        return "admitted", active_job, []
+    if active_job:
+        return "running", active_job, []
+    parsed_spec = json.loads(row["spec"]) if spec is None else spec
+    variants = _passed_variants(parsed_spec, row["expression"], completed)
+    if variants:
+        return "passed", active_job, variants
+    if completed and completed[0]["status"] == "rejected":
+        return "rejected", active_job, variants
+    if completed:
+        return "failed", active_job, variants
+    return "pending", active_job, variants
+
+
+def _hydrate(row, screens, live_factors, *, include_runs=False, screen_index=None):
+    fkey = row["factor_key"]
+    live = live_factors.get(fkey) if fkey else None
+    factor_exists = bool(live and live["expression"] == row["expression"])
+    runs = _match_runs(row, screens, factor_exists=factor_exists, screen_index=screen_index)
+    spec = json.loads(row["spec"])
+    lifecycle, active_job, variants = _lifecycle_for(row, factor_exists, runs, spec=spec)
+    if include_runs and lifecycle in ("admitted", "running"):
+        finished = [r for r in runs if r["job_status"] not in ("queued", "running", "cancelling")]
+        completed = [r for r in finished if r["status"] != "interrupted"]
+        variants = _passed_variants(spec, row["expression"], completed)
     non_interrupted = [r for r in runs if r["status"] != "interrupted"]
     distinct = {_fingerprint_for(r) for r in non_interrupted}
     screen_count = len(runs)
@@ -491,7 +547,11 @@ def create(body):
                 row = _fetch_row(db, cid)
                 by_expr[expr] = row
                 results_list.append((row, False))
-        hydrated = [_hydrate(row, screens, live_factors) | {"duplicate": is_dup} for row, is_dup in results_list]
+        screen_index = _index_screens(screens)
+        hydrated = [
+            _hydrate(row, screens, live_factors, screen_index=screen_index) | {"duplicate": is_dup}
+            for row, is_dup in results_list
+        ]
         return {"items": hydrated} if batch_mode else hydrated[0]
 
 
@@ -544,11 +604,12 @@ def listing(status=None, query="", *, include_archived=False, include_runs=False
     if not DATABASE.is_file():
         return []
     screens = _screen_rows()
+    screen_index = _index_screens(screens)
     live_factors = _live_factors()
     with database() as db:
         rows = db.execute("SELECT * FROM candidates ORDER BY id DESC").fetchall()
     archived = set() if include_archived else _archived_ids(screens)
-    items = [_hydrate(row, screens, live_factors, include_runs=include_runs)
+    items = [_hydrate(row, screens, live_factors, include_runs=include_runs, screen_index=screen_index)
              for row in rows if not _retired(row, archived)]
     if status and status != "all":
         items = [item for item in items if item["lifecycle"] == status]
@@ -564,6 +625,50 @@ def listing(status=None, query="", *, include_archived=False, include_runs=False
     return items
 
 
+def overview_listing(*, jobs_db=None):
+    """Lightweight candidate projection for the research overview dashboard."""
+    if not DATABASE.is_file():
+        return []
+    screens = _screen_rows(jobs_db=jobs_db)
+    screen_index = _index_screens(screens)
+    live_exprs = _live_expressions()
+    with database() as db:
+        rows = db.execute(
+            "SELECT id, key, title, source, created, note, factor_key, expression, spec "
+            "FROM candidates ORDER BY id DESC"
+        ).fetchall()
+    archived = _archived_ids(screens)
+    out = []
+    for row in rows:
+        if _retired(row, archived):
+            continue
+        fkey = row["factor_key"]
+        factor_exists = bool(fkey and live_exprs.get(fkey) == row["expression"])
+        matched = _match_screen_items(row, screen_index, factor_exists=factor_exists)
+        runs = [
+            dict(
+                job=screen["job"],
+                label=screen["label"],
+                job_status=screen["job_status"],
+                status=item.get("status", "pending"),
+                expression=item.get("expression"),
+                params=item.get("params", {}),
+            )
+            for screen, item in matched
+        ]
+        lifecycle, _, _ = _lifecycle_for(row, factor_exists, runs)
+        out.append(dict(
+            id=row["id"],
+            title=row["title"],
+            source=row["source"],
+            created=row["created"],
+            lifecycle=lifecycle,
+            screen_count=len(runs),
+            job=runs[0]["job"] if runs else None,
+        ))
+    return out
+
+
 def by_expression():
     """Read-only index for annotating existing candidates during AI generation."""
     if not DATABASE.is_file():
@@ -576,13 +681,14 @@ def states_for_ids(ids):
     if not unique_ids or not DATABASE.is_file():
         return {}
     screens = _screen_rows()
+    screen_index = _index_screens(screens)
     live_factors = _live_factors()
     marks = ", ".join("?" for _ in unique_ids)
     with database() as db:
         rows = db.execute(f"SELECT * FROM candidates WHERE id IN ({marks})", unique_ids).fetchall()
     result = {}
     for row in rows:
-        item = _hydrate(row, screens, live_factors)
+        item = _hydrate(row, screens, live_factors, screen_index=screen_index)
         admitted = item["lifecycle"] == "admitted"
         result[item["id"]] = {
             "id": item["id"],

@@ -514,7 +514,8 @@ class ScheduleTests(MarketFixture):
         self.assertEqual(task["stage"], "新快照已启用")
 
     def test_pending_backtest_defers_without_running(self):
-        with patch.object(jobs, "has_pending", return_value=True):
+        from ashare_quant import runtime
+        with patch.object(runtime, "has_pending_jobs", return_value=True):
             plan, task = self.tick("2026-12-18T22:00")
             self.assertEqual(plan["last_auto"]["state"], "deferred")
             self.assertIn("推迟", plan["last_auto"]["stage"])

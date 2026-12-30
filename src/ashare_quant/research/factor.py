@@ -371,14 +371,17 @@ def evaluate_factor(
     t_count = len(signal_dates)
     total_constituent_days = factor_valid_days = 0
     samples = {h: _Horizon(groups) for h in horizons}
+    from .. import qlib_ops
+
     item = dict(key=key, params=params)
-    for a, b, members in _blocks(spans, codes, left, right):
-        factor_mat, meta = _item_scores(data, days, codes, spans, a, b, item)
-        labels = forward_returns(data, days, codes, a, b, horizons)
-        total_constituent_days += int(members.sum())
-        factor_valid_days += int((members & np.isfinite(factor_mat)).sum())
-        for h in horizons:
-            samples[h].add(labels.signal_dates, members, factor_mat, labels.returns[h])
+    with qlib_ops.session(provider_uri=str(data.resolve())):
+        for a, b, members in _blocks(spans, codes, left, right):
+            factor_mat, meta = _item_scores(data, days, codes, spans, a, b, item)
+            labels = forward_returns(data, days, codes, a, b, horizons)
+            total_constituent_days += int(members.sum())
+            factor_valid_days += int((members & np.isfinite(factor_mat)).sum())
+            for h in horizons:
+                samples[h].add(labels.signal_dates, members, factor_mat, labels.returns[h])
     horizon_results = {str(h): _evaluate_horizon(h, samples[h], total_constituent_days) for h in horizons}
 
     if all(item["evaluated_days"] == 0 for item in horizon_results.values()):
@@ -448,6 +451,8 @@ def evaluate_correlation(data, *, items, universe="csi300", start, end, threshol
         raise ValueError("高相关阈值必须大于 0 且不超过 1")
     threshold = float(threshold)
 
+    from .. import qlib_ops
+
     days, spans, codes, left, right = _window(data, universe, start, end)
     n = len(parsed)
     valid_counts = np.zeros(n, dtype=int)
@@ -458,40 +463,41 @@ def evaluate_correlation(data, *, items, universe="csi300", start, end, threshol
     pear_days = np.zeros((n, n), dtype=int)
     overlap_sum = np.zeros((n, n), dtype=int)
     metas = []
-    for a, b, members in _blocks(spans, codes, left, right):
-        total += int(members.sum())
-        matrices = []
-        for i, item in enumerate(parsed):
-            scores, meta = _item_scores(data, days, codes, spans, a, b, item)
-            scores[~members] = np.nan
-            matrices.append(scores)
-            valid_counts[i] += np.isfinite(scores).sum()
-            if a == left:
-                label = meta["title"]
-                if any(m["label"] == label for m in metas):
-                    label += f"（{i + 1}）"
-                metas.append(dict(key=meta["key"], label=label,
-                                  title=meta["title"], params=meta["params"]))
+    with qlib_ops.session(provider_uri=str(data.resolve())):
+        for a, b, members in _blocks(spans, codes, left, right):
+            total += int(members.sum())
+            matrices = []
+            for i, item in enumerate(parsed):
+                scores, meta = _item_scores(data, days, codes, spans, a, b, item)
+                scores[~members] = np.nan
+                matrices.append(scores)
+                valid_counts[i] += np.isfinite(scores).sum()
+                if a == left:
+                    label = meta["title"]
+                    if any(m["label"] == label for m in metas):
+                        label += f"（{i + 1}）"
+                    metas.append(dict(key=meta["key"], label=label,
+                                      title=meta["title"], params=meta["params"]))
 
-        for i in range(n):
-            for j in range(i, n):
-                both = np.isfinite(matrices[i]) & np.isfinite(matrices[j])
-                for row in range(b - a):
-                    idx = np.flatnonzero(both[row])
-                    if len(idx) < MIN_CROSS_SECTION:
-                        continue
-                    x, y = matrices[i][row, idx], matrices[j][row, idx]
-                    p = _pearson(x, y)
-                    s = _spearman(x, y) if i != j else p
-                    if p is None and s is None:
-                        continue
-                    overlap_sum[i, j] += len(idx)
-                    if p is not None:
-                        pear_sum[i, j] += p
-                        pear_days[i, j] += 1
-                    if s is not None:
-                        rank_sum[i, j] += s
-                        rank_days[i, j] += 1
+            for i in range(n):
+                for j in range(i, n):
+                    both = np.isfinite(matrices[i]) & np.isfinite(matrices[j])
+                    for row in range(b - a):
+                        idx = np.flatnonzero(both[row])
+                        if len(idx) < MIN_CROSS_SECTION:
+                            continue
+                        x, y = matrices[i][row, idx], matrices[j][row, idx]
+                        p = _pearson(x, y)
+                        s = _spearman(x, y) if i != j else p
+                        if p is None and s is None:
+                            continue
+                        overlap_sum[i, j] += len(idx)
+                        if p is not None:
+                            pear_sum[i, j] += p
+                            pear_days[i, j] += 1
+                        if s is not None:
+                            rank_sum[i, j] += s
+                            rank_days[i, j] += 1
 
     for arr in (rank_sum, pear_sum, rank_days, pear_days):
         arr += np.triu(arr, 1).T

@@ -6,7 +6,6 @@ import math
 import sqlite3
 import threading
 from contextlib import contextmanager
-from datetime import datetime, timezone
 from pathlib import Path
 
 from ..config import BENCHMARKS, DEFAULT_BENCHMARK, UNIVERSES, benchmark_code
@@ -45,31 +44,18 @@ SCHEMA = """
 
 
 def _now():
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    from ..storage import utc_now
+    return utc_now()
 
 
 def _text(value, label, min_len, max_len, *, multiline=False):
-    if not isinstance(value, str):
-        raise ValueError(f"{label}必须为文本")
-    if multiline:
-        text = value.replace("\r\n", "\n").replace("\r", "\n").replace("\t", " ").strip()
-        if any((ord(ch) < 32 and ch != "\n") or ord(ch) == 127 for ch in text):
-            raise ValueError(f"{label}包含无效控制字符")
-    else:
-        text = value.strip()
-        if any(ord(ch) < 32 or ord(ch) == 127 for ch in text):
-            raise ValueError(f"{label}必须为单行文本")
-    if len(text) < min_len or len(text) > max_len:
-        if min_len > 0:
-            raise ValueError(f"{label}长度应为 {min_len} 至 {max_len} 字")
-        raise ValueError(f"{label}最多 {max_len} 字")
-    return text
+    from ..storage import clean_text
+    return clean_text(value, label, min_len, max_len, multiline=multiline, normalize=True)
 
 
 def _valid_id(value):
-    if type(value) is not int or value < 1:
-        raise ValueError("规则编号无效")
-    return value
+    from ..storage import sqlite_id
+    return sqlite_id(value, "规则编号")
 
 
 @contextmanager

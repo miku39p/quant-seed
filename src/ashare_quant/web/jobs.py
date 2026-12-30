@@ -10,35 +10,19 @@ import subprocess
 import sys
 import threading
 import time
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from hashlib import sha256
-from pathlib import Path
 from uuid import uuid4
 
-from ..periods import case_status
-from .resources import Resources, available_mb, free_disk_mb, worker_memory
-from ..cli import parse_args, run_experiment, write_json
+from ..cli import parse_args, run_experiment
+from ..resources import Resources, available_mb, free_disk_mb, worker_memory
+from ..run_store import reconcile, recover_trials
+from ..runtime import STATE, Busy, engine_lock, has_pending_jobs
 from ..storage import sqlite_database
 
-STATE = Path("state")
-
-
-@contextmanager
-def engine_lock(name="engine"):
-    import fcntl
-
-    STATE.mkdir(mode=0o700, exist_ok=True)
-    with (STATE / f"{name}.lock").open("a") as handle:
-        try:
-            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as exc:
-            raise Busy("已有回测或服务在运行") from exc
-        yield handle
-
-
-class Busy(ValueError):
-    pass
+has_pending = has_pending_jobs
+recover_trials = recover_trials
 
 
 @contextmanager
@@ -163,28 +147,6 @@ def retry_options(key):
     return data
 
 
-def has_pending():
-    # The external updater sees a read-only state directory. Never create the store
-    # or ignore a live WAL (it may contain newly queued jobs).
-    path = STATE / "jobs.db"
-    if not path.is_file():
-        return False
-    query = "SELECT 1 FROM jobs WHERE status IN ('queued','running','cancelling') LIMIT 1"
-    uri = path.resolve().as_uri() + "?mode=ro"
-    try:
-        with closing(sqlite3.connect(uri, uri=True)) as db:
-            return db.execute(query).fetchone() is not None
-    except sqlite3.OperationalError as exc:
-        if getattr(exc, "sqlite_errorcode", 0) & 255 not in (sqlite3.SQLITE_READONLY, sqlite3.SQLITE_CANTOPEN):
-            raise
-        # Closed, checkpointed WAL stores can require creating sidecars even for mode=ro.
-        wal = path.with_name("jobs.db-wal")
-        if wal.exists():
-            return True
-        with closing(sqlite3.connect(uri + "&immutable=1", uri=True)) as db:
-            return db.execute(query).fetchone() is not None or wal.exists()
-
-
 def recent():
     with database() as db:
         return [dict(row) for row in db.execute("""
@@ -205,56 +167,6 @@ def cancel(key):
             WHERE id=? AND status IN ('queued','running')""", (key,)).rowcount
     if not changed:
         raise Busy("任务不存在或已经结束")
-
-
-def reconcile(run_id, reason):
-    if not run_id:
-        return False, None
-    root = Path("runs") / run_id
-    path = root / "manifest.json"
-    if not re.fullmatch(r"backtest-[0-9]{8}T[0-9]{12}Z", run_id) or any(
-            p.is_symlink() for p in (root.parent, root, path, path.with_suffix(".tmp"))):
-        raise ValueError("运行路径无效")
-    if not path.is_file():
-        return False, None
-    manifest = json.loads(path.read_bytes())
-    cases = manifest["cases"]
-    if not isinstance(cases, dict) or not cases or not all(isinstance(c, dict) for c in cases.values()):
-        raise ValueError("无效的方案记录")
-    if manifest["status"] == "success":
-        if any(c.get("status") != "success" for c in cases.values()):
-            raise ValueError("方案与回测状态不一致")
-        return True, None
-    from .. import trials
-    trials.interrupt(run_id, reason)
-    if manifest["status"] == "running":
-        manifest["status"] = "incomplete"
-        for case in [*cases.values(), *manifest.get("stress", [])]:
-            for part in case.get("periods", [case]):
-                if part.get("status") in ("pending", "running"):
-                    part.update(status="failed", error=reason)
-            if "periods" in case:
-                case["status"] = case_status(case["periods"])
-        write_json(path, manifest)
-    errors = [s["error"] for s in manifest.get("stress", []) if s.get("error")]
-    for key, case in cases.items():
-        for index, part in enumerate(case.get("periods", [case]), 1):
-            if part.get("error"):
-                label = f"第 {index} 段 · {key}" if "periods" in case else key
-                errors.append(f"{label} · {part['error']}")
-    return False, " / ".join(errors)[:600] or manifest.get("error")
-
-
-def recover_trials():
-    """Recover CLI and worker attempts left by a hard stop. Caller holds engine_lock."""
-    from .. import trials
-    for run in trials.unfinished():
-        reason = "回测进程中断"
-        try:
-            reconcile(run, reason)
-        except (OSError, ValueError, KeyError, TypeError):
-            logging.exception("无法核对回测归档 %s", run)
-        trials.interrupt(run, reason)
 
 
 def finish(key, reason, peak=0, seconds=None):

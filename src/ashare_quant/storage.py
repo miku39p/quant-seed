@@ -1,13 +1,86 @@
-"""Small SQLite helpers shared by local state stores."""
+"""Small SQLite, atomic file, serialization and validation helpers shared by local state stores."""
 
+import json
 import os
 import re
-import tempfile
 import sqlite3
+import tempfile
 from contextlib import closing, contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 
 _IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+SQLITE_MAX_INT = 2**63 - 1
+
+
+def dump_json(value, *, sort_keys=True, compact=True):
+    """Serialize JSON canonically without NaN/Infinity or ASCII-escaping Chinese text."""
+    return json.dumps(
+        value,
+        ensure_ascii=False,
+        sort_keys=sort_keys,
+        allow_nan=False,
+        separators=(",", ":") if compact else None,
+    )
+
+
+def write_json(path, obj):
+    """Atomically write pretty-printed UTF-8 JSON without NaN/Infinity."""
+    atomic_text(Path(path), json.dumps(obj, default=str, indent=2, ensure_ascii=False, allow_nan=False) + "\n")
+
+
+def utc_now():
+    """Return an explicit UTC ISO-8601 timestamp (seconds precision, +00:00)."""
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def clean_text(
+    value,
+    label,
+    minimum,
+    maximum,
+    *,
+    multiline=False,
+    normalize=False,
+    check_raw_length=False,
+):
+    """Validate and trim a single-line or multi-line string without unsafe control characters."""
+    if not isinstance(value, str):
+        raise ValueError(f"{label}须为文本")
+    if multiline:
+        if normalize:
+            text = value.replace("\r\n", "\n").replace("\r", "\n").replace("\t", " ").strip()
+            if any((ord(ch) < 32 and ch != "\n") or ord(ch) == 127 or (not ch.isprintable() and ch != "\n") for ch in text):
+                raise ValueError(f"{label}不能包含控制字符")
+        else:
+            text = value.strip()
+            if any((not ch.isprintable() or ord(ch) == 127) and ch not in "\n\r\t" for ch in value):
+                raise ValueError(f"{label}不能包含控制字符")
+    else:
+        text = value.strip()
+        checked = text if normalize else value
+        if any(ord(ch) < 32 or ord(ch) == 127 or not ch.isprintable() for ch in checked):
+            raise ValueError(f"{label}必须为单行且不能包含控制字符")
+    measured = value if check_raw_length else text
+    if not minimum <= len(measured) <= maximum:
+        if minimum > 0:
+            raise ValueError(f"{label}应为 {minimum} 至 {maximum} 个字符")
+        raise ValueError(f"{label}最多 {maximum} 个字符")
+    return text
+
+
+def bounded_int(value, label, minimum, maximum=SQLITE_MAX_INT):
+    """Validate an integer (excluding bool) within an inclusive range."""
+    if type(value) is not int or not minimum <= value <= maximum:
+        raise ValueError(f"{label}应为 {minimum} 至 {maximum} 的整数")
+    return value
+
+
+def sqlite_id(value, label="编号"):
+    """Validate a positive 64-bit signed SQLite integer identifier."""
+    if type(value) is not int or not 1 <= value <= SQLITE_MAX_INT:
+        raise ValueError(f"{label}无效")
+    return value
 
 
 @contextmanager
@@ -72,6 +145,7 @@ def row_dict(row):
 
 def atomic_text(path, text):
     """Publish a complete UTF-8 file, including a durable directory entry."""
+    path = Path(path)
     tmp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False, mode="w", encoding="utf-8")
     try:
         with tmp:

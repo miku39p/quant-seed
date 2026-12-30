@@ -85,8 +85,19 @@ class ReleaseTests(unittest.TestCase):
                     self.assertIn("ashare_quant/_build_info.json", archive.namelist())
                     self.assertIn("ashare_quant/report.css", archive.namelist())
                     self.assertIn("ashare_quant/report.js", archive.namelist())
-                    for module in ("qlib_ops.py", "web/access.py", "allocation.py", "signals.py", "paper.py", "paper_engine.py", "monitoring.py", "web/tracking.py", "web/combinations.py", "web/research_overview.py", "web/paper.py", "web/factor_ai.py", "web/ai_config.py", "web/candidates.py", "web/regimes.py", "web/daily.py", "web/research_memory.py",
-                                   "research/factor.py", "research/labels.py", "research/regime.py", "strategies/_expressions.py"):
+                    for module in (
+                        "qlib_ops.py", "runtime.py", "resources.py", "run_store.py", "signal_tracks.py",
+                        "risk.py", "risk_store.py", "risk_engine.py",
+                        "allocation.py", "signals.py", "paper.py", "paper_store.py", "paper_schedule.py", "paper_engine.py",
+                        "monitoring.py", "web/access.py", "web/tracking.py", "web/combinations.py",
+                        "web/research_overview.py", "web/paper.py", "web/factor_ai.py", "web/ai_config.py",
+                        "web/candidates.py", "web/regimes.py", "web/daily.py", "web/research_memory.py",
+                        "web/routes/__init__.py", "web/routes/system.py", "web/routes/runs.py",
+                        "web/routes/research.py", "web/routes/trading.py",
+                        "research/factor.py", "research/labels.py", "research/regime.py",
+                        "research/lab.py", "research/lab_catalog.py", "research/lab_compiler.py", "research/lab_store.py",
+                        "strategies/_expressions.py",
+                    ):
                         self.assertIn(f"ashare_quant/{module}", archive.namelist())
                     for name in ("low_volatility", "multi_factor", "volume_momentum", "amplitude", "ma_deviation",
                                  "volume_ratio", "rsv", "rank", "corr", "sump", "beta", "kmid"):

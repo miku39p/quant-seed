@@ -5,82 +5,52 @@ import logging
 import math
 import re
 from bisect import bisect_left
-from contextlib import contextmanager
-from datetime import date, datetime, timedelta, timezone
-from pathlib import Path
+from datetime import date
 
-from . import monitoring
+from . import monitoring, signal_tracks
 from .config import BENCHMARKS, DEFAULT_BENCHMARK, benchmark_code, parse_config
+from .paper_schedule import (
+    _benchmark_curve,
+    _calendar,
+    _index_of,
+    _is_signal_day,
+    _project_day,
+    _rebalance_end,
+    _schedule,
+    is_replay,
+    preview_open,
+)
+from .paper_store import (
+    DATABASE,
+    LOG_KINDS,
+    SCHEMA,
+    SCHEMA_VERSION,
+    _account,
+    _bind,
+    _binding,
+    _bindings,
+    _get,
+    _json,
+    _last,
+    _lock_track,
+    _log,
+    _name,
+    _now,
+    _spec,
+    database,
+    due_accounts,
+    has_automatic,
+    record_error,
+)
 from .quality import calendar
 from .risk import AccountRiskTracker, resolve_risk_input, summarize_risk
 from .rules import round_fee
-from .storage import create_schema, migrate, preserve_legacy, sqlite_database
 
-DATABASE = Path("state/paper.db")
-SCHEMA_VERSION = 4
-LOG_KINDS = ("开户", "调仓", "风控", "分红送转", "切换信号", "切换风控")
-
-SCHEMA = """
-    CREATE TABLE IF NOT EXISTS accounts (
-        id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL,
-        initial REAL NOT NULL, benchmark TEXT NOT NULL, start TEXT NOT NULL, opened_on TEXT NOT NULL,
-        created TEXT NOT NULL, auto INTEGER NOT NULL, error TEXT, account_risk TEXT);
-    CREATE TABLE IF NOT EXISTS bindings (
-        id INTEGER PRIMARY KEY, account_id INTEGER NOT NULL REFERENCES accounts,
-        track_id INTEGER NOT NULL, track_name TEXT NOT NULL, track_start TEXT NOT NULL,
-        case_key TEXT NOT NULL, spec TEXT NOT NULL, day TEXT NOT NULL, created TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS sessions (
-        account_id INTEGER NOT NULL REFERENCES accounts, day TEXT NOT NULL, seq INTEGER NOT NULL,
-        snapshot TEXT NOT NULL, created TEXT NOT NULL, binding_id INTEGER NOT NULL REFERENCES bindings,
-        signal TEXT, cancelled TEXT, equity REAL NOT NULL, cash REAL NOT NULL, benchmark_nav REAL NOT NULL,
-        turnover REAL NOT NULL, fee REAL NOT NULL, book TEXT NOT NULL,
-        PRIMARY KEY(account_id, day), UNIQUE(account_id, seq));
-    CREATE TABLE IF NOT EXISTS logs (
-        id INTEGER PRIMARY KEY, account_id INTEGER NOT NULL REFERENCES accounts, day TEXT NOT NULL,
-        kind TEXT NOT NULL, created TEXT NOT NULL, detail TEXT NOT NULL);
-    CREATE INDEX IF NOT EXISTS logs_account_day ON logs(account_id, day);
-"""
-
-
-def _upgrade(db, version):
-    if version < 3:
-        preserve_legacy(db, ("sessions", "logs", "bindings", "signals", "accounts", "plans"))
-        create_schema(db, SCHEMA)
-    create_schema(db, monitoring.SCHEMA)
-
-
-@contextmanager
-def database():
-    with sqlite_database(DATABASE, foreign_keys=True) as db:
-        migrate(db, SCHEMA_VERSION, _upgrade)
-        yield db
-
-
-def _json(obj):
-    return json.dumps(obj, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
-
-
-def _now():
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
-
-
-def _name(value):
-    if not isinstance(value, str) or not 1 <= len(value.strip()) <= 64 or any(ord(c) < 32 for c in value):
-        raise ValueError("名称应为 1 至 64 个字符")
-    return value.strip()
-
-
-def _get(db, sql, *args):
-    row = db.execute(sql, args).fetchone()
-    if row is None:
-        raise ValueError("找不到指定的模拟账户记录")
-    return dict(row)
+COMPARE_SWITCHED = "账户切换过信号记录，无法与单一策略的回测对照"
 
 
 def _track(track_id):
     """Validate a signal track and freeze its definition for the binding."""
-    from .web import signal_tracks
-
     track = signal_tracks.bound_track(track_id)
     spec = track["spec"]
     base = dict(portfolio=spec["portfolio"], strategies=spec["strategies"], trading=spec["trading"])
@@ -93,94 +63,7 @@ def _track(track_id):
     return dict(track, spec=base)
 
 
-def _binding(db, key):
-    return _get(db, "SELECT * FROM bindings WHERE account_id=? ORDER BY id DESC LIMIT 1", key)
-
-
-def _bindings(db, key):
-    return [dict(row) for row in db.execute("SELECT * FROM bindings WHERE account_id=? ORDER BY id", (key,))]
-
-
-def _spec(binding):
-    return json.loads(binding["spec"])
-
-
-def _calendar(data):
-    days = calendar(data)
-    path = data / "calendars/day_future.txt"
-    future = path.read_text().split() if path.is_file() else []
-    schedule = future if future[:len(days)] == days and future == sorted(set(future)) else days
-    return days, schedule
-
-
-def _is_signal_day(schedule, track_start, interval, day):
-    """Signal days start on track_start and repeat every interval sessions going forward."""
-    base, index = bisect_left(schedule, track_start), bisect_left(schedule, day)
-    if schedule[base:base+1] != [track_start] or schedule[index:index+1] != [day]:
-        return False
-    offset = index - base
-    return offset >= 0 and offset % interval == 0
-
-
-def _project_day(schedule, idx):
-    """Return (YYYY-MM-DD, estimated) for index idx in schedule, projecting weekdays past schedule end."""
-    if idx < len(schedule):
-        return schedule[idx], False
-    candidate = date.fromisoformat(schedule[-1])
-    steps = idx - (len(schedule) - 1)
-    while steps > 0:
-        candidate += timedelta(days=1)
-        if candidate.weekday() < 5:
-            steps -= 1
-    return candidate.isoformat(), True
-
-
-def preview_open(data, track_id, start):
-    """Project the first signal day and first execution day for opening an account on start."""
-    from .web import signal_tracks
-
-    if not isinstance(start, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", start):
-        raise ValueError("开始日期格式应为 YYYY-MM-DD")
-    track = signal_tracks.bound_track(track_id)
-    days, schedule = _calendar(data)
-    if not days:
-        raise ValueError("暂无本地行情")
-    latest = days[-1]
-    interval = track["spec"]["portfolio"]["interval"]
-    track_start = track["start"]
-    base_result = dict(track_id=track["id"], start=start, track_start=track_start, interval=interval,
-                       latest=latest, is_trading_day=False, warning=None,
-                       first_signal=None, signal_estimated=False,
-                       first_execution=None, execution_estimated=False,
-                       wait_days=None, beyond_latest=False, before_track_start=False)
-    if start < days[0] or start > latest:
-        return base_result | dict(warning=f"开始日期需在本地行情区间 {days[0]} 至 {latest} 内")
-    if start not in days:
-        return base_result | dict(warning=f"{start} 不是交易日，开户需选择交易日")
-    if track_start not in schedule:
-        return base_result | dict(is_trading_day=True, warning="信号记录开始日期不在当前交易日历中")
-    base = schedule.index(track_start)
-    here = schedule.index(start)
-    if here <= base:
-        signal_idx = base
-    else:
-        rem = (here - base) % interval
-        signal_idx = here if rem == 0 else here + (interval - rem)
-    first_signal, signal_estimated = _project_day(schedule, signal_idx)
-    first_execution, execution_estimated = _project_day(schedule, signal_idx + 1)
-    return base_result | dict(
-        is_trading_day=True,
-        first_signal=first_signal, signal_estimated=signal_estimated,
-        first_execution=first_execution, execution_estimated=execution_estimated,
-        wait_days=signal_idx - here,
-        beyond_latest=first_signal > latest,
-        before_track_start=here < base,
-    )
-
-
 def _signal(data, binding, spec, day):
-    from .web import signal_tracks
-
     result = signal_tracks.ensure_signal(data, binding["track_id"], day)
     return _signal_record(binding, day, result)
 
@@ -198,27 +81,6 @@ def _signal_record(binding, day, result):
 def _with_remaining(orders, positions):
     """Each order with the shares still held in that instrument after the day's trades."""
     return [dict(o, remaining_shares=positions.get(o["instrument"], {}).get("shares", 0)) for o in orders]
-
-
-def _log(db, key, day, kind, detail):
-    db.execute("INSERT INTO logs(account_id,day,kind,created,detail) VALUES(?,?,?,?,?)",
-               (key, day, kind, _now(), _json(detail)))
-
-
-def _lock_track(db, track_id):
-    """Serialize the final binding with deletion in the attached track store."""
-    from .web import signal_tracks
-    db.execute("ATTACH DATABASE ? AS signals", (str(signal_tracks.DATABASE),))
-    db.execute("BEGIN IMMEDIATE")
-    if not db.execute("SELECT 1 FROM signals.tracks WHERE id=?", (track_id,)).fetchone():
-        raise ValueError("信号记录已删除，请重新选择")
-
-
-def _bind(db, key, track, day):
-    return db.execute("""INSERT INTO bindings(account_id,track_id,track_name,track_start,case_key,spec,day,created)
-                         VALUES(?,?,?,?,?,?,?,?)""", (key, track["id"], track["name"], track["start"],
-                                                      track["case_key"], _json(track["spec"]), day,
-                                                      _now())).lastrowid
 
 
 def open_account(data, *, name, track_id, cash, start=None, benchmark=DEFAULT_BENCHMARK, auto=False,
@@ -240,7 +102,8 @@ def _open(db, data, track, name, cash, start, benchmark, auto, account_risk="inh
     cash = round_fee(cash)
     days = calendar(data)
     start = days[-1] if start is None else start
-    if start not in days:
+    start_idx = _index_of(days, start)
+    if start_idx < 0:
         raise ValueError("开始日期必须是已有行情的交易日")
     if account_risk == "inherit":
         risk_snap = resolve_risk_input(track["spec"].get("account_risk"), "account")
@@ -249,7 +112,7 @@ def _open(db, data, track, name, cash, start, benchmark, auto, account_risk="inh
     if db.execute("SELECT 1 FROM accounts WHERE name=?", (name,)).fetchone():
         raise ValueError("模拟账户名称已存在")
     from .paper_engine import benchmark_prices
-    benchmark_prices(data, benchmark, days.index(start), days.index(start), len(days))
+    benchmark_prices(data, benchmark, start_idx, start_idx, len(days))
     spec = track["spec"]
     signal = None
     if _is_signal_day(_calendar(data)[1], track["start"], spec["portfolio"]["interval"], start):
@@ -274,14 +137,6 @@ def _open(db, data, track, name, cash, start, benchmark, auto, account_risk="inh
                                     track_name=track["name"], signal=bool(signal),
                                     account_risk=summarize_risk(risk_snap)))
     return key
-
-
-def _last(db, key):
-    return _get(db, "SELECT * FROM sessions WHERE account_id=? ORDER BY day DESC LIMIT 1", key)
-
-
-def _account(db, key):
-    return _get(db, "SELECT * FROM accounts WHERE id=?", key)
 
 
 def delete_account(key):
@@ -383,24 +238,6 @@ def bind_track(key, track_id):
     return dict(track_id=track["id"], track_name=track["name"], settled=last["day"], cancelled_signal=cancelled)
 
 
-def _rebalance_end(db, key, days, schedule, i, last):
-    """Index in days of the next rebalance execution day, capped at the latest local market day."""
-    if last["signal"] and not last["cancelled"]:
-        return min(i + 1, len(days) - 1)
-    binding = _binding(db, key)
-    interval = json.loads(binding["spec"])["portfolio"]["interval"]
-    if binding["track_start"] not in schedule or last["day"] not in schedule:
-        return len(days) - 1
-    base = schedule.index(binding["track_start"])
-    for k in range(max(schedule.index(last["day"]) + 1, base), len(schedule)):
-        if (k - base) % interval == 0:
-            if k + 1 >= len(schedule):
-                return len(days) - 1
-            execution = schedule[k + 1]
-            return days.index(execution) if execution in days else len(days) - 1
-    return len(days) - 1
-
-
 def advance(data, key, *, until=None, to_rebalance=False, automatic=False, limit=5):
     """Commit each close and any resulting signal together. A retry resumes on the following session.
 
@@ -411,9 +248,12 @@ def advance(data, key, *, until=None, to_rebalance=False, automatic=False, limit
     days = calendar(data)
     if type(to_rebalance) is not bool or (to_rebalance and until is not None):
         raise ValueError("推进方式无效")
-    if until is not None and until not in days:
-        raise ValueError("截止日必须是已有行情的交易日")
-    end = len(days) - 1 if until is None else days.index(until)
+    if until is None:
+        end = len(days) - 1
+    else:
+        end = _index_of(days, until)
+        if end < 0:
+            raise ValueError("截止日必须是已有行情的交易日")
     schedule = _calendar(data)[1]
     with database() as db:
         account = _account(db, key)
@@ -422,7 +262,7 @@ def advance(data, key, *, until=None, to_rebalance=False, automatic=False, limit
         if automatic and (not account["auto"] or account["error"]):
             return
         last = _last(db, key)
-        first = days.index(account["start"]) if account["start"] in days else -1
+        first = _index_of(days, account["start"])
         i = first + last["seq"]
         if first < 0 or i >= len(days) or days[i] != last["day"]:
             raise ValueError("交易日历已改变，请核对历史快照")
@@ -501,34 +341,6 @@ def advance(data, key, *, until=None, to_rebalance=False, automatic=False, limit
     return dict(day=last["day"], advanced=last["seq"] + first - i, remaining=end - first - last["seq"])
 
 
-def _schedule(schedule, days, account_start, binding, interval, last, pending):
-    """Next dates of the currently bound track. A cancelled or absent signal waits for the next signal day."""
-    offset = bisect_left(days, account_start)
-    seq = last["seq"]
-    here = offset + seq
-
-    def at(i):
-        return schedule[i] if 0 <= i < len(schedule) else None
-
-    upcoming = []
-    if binding["track_start"] in schedule and last["day"] in schedule:
-        base = schedule.index(binding["track_start"])
-        k = schedule.index(last["day"])
-        step = max(k + 1, base)
-        while len(upcoming) < 6 and step < len(schedule):
-            if (step - base) % interval == 0:
-                upcoming.append(dict(signal=at(step), execution=at(step + 1)))
-            step += 1
-    next_signal = upcoming[0]["signal"] if upcoming else None
-    return dict(tomorrow=at(here + 1), remaining=len(days) - here - 1,
-                next_signal=next_signal,
-                next_execution=upcoming[0]["execution"] if upcoming else None,
-                upcoming=upcoming,
-                pending=at(here + 1) if pending else None,
-                until_signal=(schedule.index(next_signal) - schedule.index(last["day"]))
-                if next_signal and last["day"] in schedule else None)
-
-
 def _pending_signal(last):
     if last["signal"] and not last["cancelled"]:
         return json.loads(last["signal"])
@@ -548,14 +360,14 @@ def _describe(db, row, days, schedule):
     pending = _pending_signal(last)
     if pending is None and _risk_pending(json.loads(last["book"])):
         pending = dict(signal_date=last["day"])
-    history = _bindings(db, row["id"])
+    history_bindings = _bindings(db, row["id"])
     acc_risk = json.loads(row["account_risk"]) if row.get("account_risk") else None
     account = dict(row, account_risk=acc_risk, account_risk_summary=summarize_risk(acc_risk),
                    day=last["day"], equity=last["equity"], cash=last["cash"],
                    net_return=last["equity"] / row["initial"] - 1,
                    track_id=binding["track_id"], track_name=binding["track_name"],
                    track_start=binding["track_start"], interval=interval,
-                   switched=len({b["track_id"] for b in history}) > 1,
+                   switched=len({b["track_id"] for b in history_bindings}) > 1,
                    has_pending=pending is not None,
                    signal_date=pending["signal_date"] if pending else None,
                    cancelled_signal=json.loads(last["cancelled"]) if last["cancelled"] else None,
@@ -573,8 +385,6 @@ def _describe(db, row, days, schedule):
 
 
 def overview(data):
-    from .web import signal_tracks
-
     days, schedule = _calendar(data) if (data / "calendars/day.txt").is_file() else ([], [])
     with database() as db:
         accounts = [_describe(db, dict(row), days, schedule)
@@ -592,24 +402,6 @@ def session(key, day=None):
         row["signal"] = json.loads(row["signal"]) if row["signal"] else None
         row["cancelled"] = json.loads(row["cancelled"]) if row["cancelled"] else None
         return row
-
-
-def _benchmark_curve(data, code, wanted):
-    """Benchmark NAV starting at 1 on the account start close, like the stored account benchmark."""
-    from .paper_engine import benchmark_prices
-
-    days = calendar(data)
-    benchmark_code(code)
-    index = [days.index(d) if d in days else -1 for d in wanted]
-    if index[0] < 0 or any(b != a + 1 for a, b in zip(index, index[1:])):
-        raise ValueError("当前行情交易日与账户记录不一致，无法切换基准")
-    closes = benchmark_prices(data, code, index[0], index[-1], len(days))
-    return [float(c) / float(closes[0]) for c in closes]
-
-
-def is_replay(day, seq, opened_on):
-    """Day zero at the latest close is a forward account's opening balance."""
-    return day < opened_on or (day == opened_on and seq > 0)
 
 
 def history(key, data=None, benchmark=None):
@@ -640,9 +432,10 @@ def history(key, data=None, benchmark=None):
         for row, nav in zip(curve, _benchmark_curve(data, code, [r["day"] for r in curve]), strict=True):
             row["benchmark_nav"] = nav
     last = curve[-1]
-    return dict(curve=curve, benchmark=code, account_benchmark=account["benchmark"], stats=dict(net_return=last["nav"] - 1, benchmark_return=last["benchmark_nav"] - 1,
-                    excess_return=last["nav"] - last["benchmark_nav"], max_drawdown=min(x["drawdown"] for x in curve),
-                    pnl=last["equity"] - account["initial"], fees=round(math.fsum(x["fee"] for x in curve), 2)))
+    return dict(curve=curve, benchmark=code, account_benchmark=account["benchmark"], stats=dict(
+        net_return=last["nav"] - 1, benchmark_return=last["benchmark_nav"] - 1,
+        excess_return=last["nav"] - last["benchmark_nav"], max_drawdown=min(x["drawdown"] for x in curve),
+        pnl=last["equity"] - account["initial"], fees=round(math.fsum(x["fee"] for x in curve), 2)))
 
 
 def stock_pnl(key, instrument=None):
@@ -676,16 +469,15 @@ def detail(key):
         current = _binding(db, key)
         monitor = monitoring.report(db, key, full=True)
         rows = db.execute("SELECT * FROM logs WHERE account_id=? ORDER BY day, id", (key,)).fetchall()
-        history = [dict(b, spec=json.loads(b["spec"])) for b in _bindings(db, key)]
+        history_bindings = [dict(b, spec=json.loads(b["spec"])) for b in _bindings(db, key)]
         grouped = {}
         for r in rows:
             grouped.setdefault(r["day"], []).append(dict(id=r["id"], day=r["day"], kind=r["kind"],
                                                          created=r["created"], detail=json.loads(r["detail"])))
-    from .web import signal_tracks
     return dict(account_id=key, account_name=account["name"], monitor=monitor,
                 logs=[dict(day=d, kinds=sorted({e["kind"] for e in items}, key=LOG_KINDS.index), entries=items)
                       for d, items in grouped.items()],
-                bindings=history, backtest=signal_tracks.source_reference(current["track_id"]))
+                bindings=history_bindings, backtest=signal_tracks.source_reference(current["track_id"]))
 
 
 def bindings(key):
@@ -727,9 +519,6 @@ def logs(key, month=None, day=None):
         result["day"] = day
         result["entries"] = grouped.get(day, [])
     return result
-
-
-COMPARE_SWITCHED = "账户切换过信号记录，无法与单一策略的回测对照"
 
 
 def compare(data, key):
@@ -775,9 +564,9 @@ def compare(data, key):
 def _estimate(data, signal, book, costs, risk, *, exits=False):
     """Estimate next-open orders from the account's own cash and holdings at the signal close."""
     import pandas as pd
-    from .qlib_ops import initialize
     from qlib.data import D
 
+    from .qlib_ops import initialize
     from .signals import PREVIOUS, _quotes, _rebalance
 
     day = pd.Timestamp(signal["signal_date"])
@@ -858,28 +647,53 @@ def pending(data, key):
     return result
 
 
-def has_automatic():
-    if not DATABASE.is_file():
-        return False
-    with sqlite_database(DATABASE) as db:
-        if db.execute("PRAGMA user_version").fetchone()[0] < SCHEMA_VERSION:
-            return False
-        return db.execute("SELECT 1 FROM accounts WHERE auto=1 AND error IS NULL LIMIT 1").fetchone() is not None
-
-
-def due_accounts(latest):
-    """Only the dashboard worker consumes this list, one session per turn."""
-    if not DATABASE.is_file():
-        return []
-    with sqlite_database(DATABASE) as db:
-        if db.execute("PRAGMA user_version").fetchone()[0] < SCHEMA_VERSION:
-            return []
-        return [row[0] for row in db.execute("""
-            SELECT a.id FROM accounts a JOIN sessions s ON s.account_id=a.id
-            WHERE a.auto=1 AND a.error IS NULL GROUP BY a.id
-            HAVING MAX(s.day) < ? ORDER BY MAX(s.created),a.id""", (latest,))]
-
-
-def record_error(key, message):
-    with database() as db:
-        db.execute("UPDATE accounts SET error=? WHERE id=? AND auto=1", (message[:350], key))
+__all__ = [
+    "COMPARE_SWITCHED",
+    "DATABASE",
+    "LOG_KINDS",
+    "SCHEMA",
+    "SCHEMA_VERSION",
+    "_account",
+    "_benchmark_curve",
+    "_bind",
+    "_binding",
+    "_bindings",
+    "_calendar",
+    "_estimate",
+    "_get",
+    "_is_signal_day",
+    "_json",
+    "_last",
+    "_lock_track",
+    "_log",
+    "_name",
+    "_now",
+    "_open",
+    "_project_day",
+    "_rebalance_end",
+    "_schedule",
+    "_signal",
+    "_signal_record",
+    "_spec",
+    "advance",
+    "bind_track",
+    "bindings",
+    "compare",
+    "database",
+    "delete_account",
+    "detail",
+    "due_accounts",
+    "has_automatic",
+    "history",
+    "is_replay",
+    "logs",
+    "open_account",
+    "overview",
+    "pending",
+    "preview_open",
+    "record_error",
+    "session",
+    "set_account_risk",
+    "stock_pnl",
+    "toggle",
+]

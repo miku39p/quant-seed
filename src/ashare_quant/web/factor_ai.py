@@ -111,17 +111,8 @@ def _tree(value, depth=1):
 
 
 def _text(value, limit, *, multiline=False):
-    if not isinstance(value, str):
-        raise ValueError
-    if multiline:
-        clean = value.replace("\r\n", "\n").replace("\r", "\n").replace("\t", " ").strip()
-        if not 0 < len(clean) <= limit or any(not ch.isprintable() and ch != "\n" for ch in clean):
-            raise ValueError
-        return clean
-    clean = value.strip()
-    if not 0 < len(clean) <= limit or any(ord(ch) < 32 or not ch.isprintable() for ch in clean):
-        raise ValueError
-    return clean
+    from ..storage import clean_text
+    return clean_text(value, "文本", 1, limit, multiline=multiline, normalize=True)
 
 
 def _candidate(mode, row, models):

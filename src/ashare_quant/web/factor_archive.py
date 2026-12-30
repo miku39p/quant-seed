@@ -2,11 +2,10 @@
 
 import json
 from contextlib import contextmanager
-from datetime import datetime
 from pathlib import Path
 
 from . import jobs
-from ..storage import create_schema, migrate, insert_row, sqlite_database, update_row
+from ..storage import clean_text, create_schema, dump_json, insert_row, migrate, sqlite_database, update_row, utc_now
 
 DATABASE = Path("state/factor-research.db")
 SCHEMA_VERSION = 1
@@ -49,11 +48,11 @@ def database():
 
 
 def _json(value):
-    return json.dumps(value, ensure_ascii=False, sort_keys=True, allow_nan=False)
+    return dump_json(value, sort_keys=True, compact=False)
 
 
 def _now():
-    return datetime.now().astimezone().isoformat(timespec="seconds")
+    return utc_now()
 
 
 def _years(start, end):
@@ -170,11 +169,8 @@ def detail(archive_id):
 
 
 def _text(value, field, limit):
-    if not isinstance(value, str) or len(value) > limit or "\x00" in value:
-        raise ValueError(f"{'名称' if field == 'name' else '备注'}须为文本，最多 {limit} 字")
-    if field == "name" and any(ord(c) < 32 for c in value):
-        raise ValueError("名称须为单行文本")
-    return value.strip()
+    label = "名称" if field == "name" else "备注"
+    return clean_text(value, label, 0, limit, multiline=(field != "name"), check_raw_length=True)
 
 
 def update(archive_id, body):

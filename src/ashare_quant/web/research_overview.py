@@ -40,11 +40,11 @@ def _tracking():
     return accounts, alerts
 
 
-def _research():
-    if not (jobs.STATE / "jobs.db").is_file():
+def _research(jobs_db=None):
+    if jobs_db is None and not (jobs.STATE / "jobs.db").is_file():
         return [], []
-    with jobs.database() as db:
-        db.execute("BEGIN")
+
+    def load(db):
         schema = jobs.schema_names(db)
         if "jobs" not in schema:
             return [], []
@@ -83,17 +83,24 @@ def _research():
             if item["status"] == "success" and done:
                 item["status"] = "empty" if not ids else "passed" if passed else "rejected"
             combinations.append(item)
-    return combinations, reports
+        return combinations, reports
+
+    if jobs_db is not None:
+        return load(jobs_db)
+    with jobs.database() as db:
+        db.execute("BEGIN")
+        return load(db)
 
 
 def overview():
     accounts, alerts = _tracking()
-    combinations, reports = _research()
-    pool = []
-    for c in candidates.listing():
-        item = {k: c[k] for k in ("id", "title", "source", "created", "lifecycle", "screen_count")}
-        latest = c["latest_screen"]
-        item["job"] = latest["job"] if latest else None
-        pool.append(item)
+    if (jobs.STATE / "jobs.db").is_file():
+        with jobs.database() as db:
+            db.execute("BEGIN")
+            combinations, reports = _research(db)
+            pool = candidates.overview_listing(jobs_db=db)
+    else:
+        combinations, reports = [], []
+        pool = candidates.overview_listing()
     return dict(created=int(time.time()), reviews=alerts + reports, candidates=pool,
                 combinations=combinations, accounts=accounts)

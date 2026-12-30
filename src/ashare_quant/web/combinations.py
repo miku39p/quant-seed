@@ -13,6 +13,7 @@ from ..periods import resolve_periods
 from ..quality import benchmark_windows, calendar
 from ..research import lab
 from ..risk import signal_risk_history
+from ..storage import dump_json
 from . import candidates, jobs
 
 MAX_POOL = 12
@@ -23,7 +24,7 @@ DEFAULTS = dict(size=2, limit=20, correlation=.8, method="equal", cap=100,
 
 
 def _json(obj):
-    return json.dumps(obj, sort_keys=True, ensure_ascii=False, allow_nan=False)
+    return dump_json(obj, sort_keys=True, compact=False)
 
 
 def _template_key(value):

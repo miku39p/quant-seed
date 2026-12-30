@@ -12,17 +12,17 @@
 | 当前快照、下载校验与自动更新 | `data/snapshot.py`、`data/providers/github.py`、`data/manager.py`、`data/schedule.py` |
 | 策略评分、参数表单、因子窗口 | `strategies/` 中同名的 Python 和 JSON 文件、`strategy_display.py`、`qlib_ops.py` |
 | 回测执行、目标合并、资金分配 | `backtest.py`、`portfolio.py`、`allocation.py` |
-| 成交约束、交易规则与风控 | `exchange.py`、`rules.py`、`risk.py` |
+| 成交约束、交易规则与风控 | `exchange.py`、`rules.py`、`risk.py`、`risk_store.py`、`risk_engine.py` |
 | 绩效、策略归因、个股盈亏与数据检查 | `metrics.py`、`attribution.py`、`stock_pnl.py`、`quality.py` |
 | 批量测试、稳健性与实验记录 | `batch.py`、`robustness.py`、`trials.py` |
-| 自定义因子、标签、分组检验与市场状态 | `research/lab.py`、`research/labels.py`、`research/factor.py`、`research/regime.py` |
+| 自定义因子、标签、分组检验与市场状态 | `research/lab.py`、`research/lab_catalog.py`、`research/lab_compiler.py`、`research/lab_store.py`、`research/labels.py`、`research/factor.py`、`research/regime.py` |
 | 候选、筛选、组合、日报与总览 | `web/candidates.py`、`web/screening.py`、`web/combinations.py`、`web/daily.py`、`web/research_overview.py` |
 | AI 接口、生成与研究记忆 | `web/ai_config.py`、`web/factor_ai.py`、`web/research_memory.py` |
-| 每日选股与跟踪开户 | `signals.py`、`web/signal_tracks.py`、`web/tracking.py` |
-| 模拟盘账本、每日推进、监控与后台调度 | `paper.py`、`paper_engine.py`、`monitoring.py`、`web/paper.py` |
-| HTTP 路由、访问校验、任务调度、资源上限 | `web/app.py`、`web/access.py`、`web/jobs.py`、`web/resources.py` |
+| 每日选股与跟踪开户 | `signals.py`、`signal_tracks.py`、`web/tracking.py` |
+| 模拟盘账本、每日推进、监控与后台调度 | `paper.py`、`paper_store.py`、`paper_schedule.py`、`paper_engine.py`、`monitoring.py`、`web/paper.py` |
+| HTTP 路由、访问校验、任务调度、运行锁与资源上限 | `web/app.py`、`web/routes/`、`web/access.py`、`web/jobs.py`、`runtime.py`、`resources.py` |
 | 网页入口、导航与各页面交互 | `web/static/index.html`、`web/static/app.js`、`web/static/style.css` 和同目录各功能脚本 |
-| 历史结果、离线报告与图表 | `web/results.py`、`report.py`、`report_view.py`、`report.js`、`report.css` |
+| 历史结果、归档核对、离线报告与图表 | `run_store.py`、`web/results.py`、`report.py`、`report_view.py`、`report.js`、`report.css` |
 | 版本记录、状态写入与历史清理 | `provenance.py`、`storage.py`、`cleanup.py` |
 
 ## 仓库中的配置与工具

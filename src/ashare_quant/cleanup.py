@@ -78,8 +78,8 @@ def archive_lock():
 
 
 def _referenced(run_id):
+    from .signal_tracks import DATABASE
     from .storage import sqlite_database
-    from .web.signal_tracks import DATABASE
     if not DATABASE.is_file():
         return False
     with sqlite_database(DATABASE) as db:

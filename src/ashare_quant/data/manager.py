@@ -13,9 +13,10 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from .. import runtime
+from ..resources import load_resources
+from ..runtime import Busy, engine_lock
 from ..storage import atomic_text
-from ..web import jobs
-from ..web.resources import load_resources
 from . import snapshot
 from .providers import PROVIDERS, github
 from .schedule import load_settings, next_run
@@ -63,7 +64,7 @@ def lock(name, *, shared=False, wait=False):
             mode = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
             fcntl.flock(f, mode if wait else mode | fcntl.LOCK_NB)
         except BlockingIOError:
-            raise jobs.Busy("行情更新任务正在运行") from None
+            raise Busy("行情更新任务正在运行") from None
         yield
 
 
@@ -71,7 +72,7 @@ def online():
     try:
         with lock("ready.lock"):
             return False
-    except jobs.Busy:
+    except Busy:
         return True
 
 
@@ -104,7 +105,7 @@ def backtest_submission():
     # Hold the same gate from snapshot selection through the SQLite commit.
     with lock("submit.lock", shared=True, wait=True):
         if read(REQUEST).get("action") in ("update", "cleanup"):
-            raise jobs.Busy("正在更新或清理行情，请完成后再提交回测")
+            raise Busy("正在更新或清理行情，请完成后再提交回测")
         yield
 
 
@@ -114,12 +115,12 @@ def submit(body, pinned=None):
     if body not in ({"action": "check"}, {"action": "update"}, {"action": "cleanup"}):
         raise ValueError("仅支持检查更新、更新行情或重试清理")
     if not online():
-        raise jobs.Busy("行情更新进程未启动，请检查服务状态")
+        raise Busy("行情更新进程未启动，请检查服务状态")
     with lock("submit.lock", wait=True):
         if REQUEST.exists():
-            raise jobs.Busy("已有行情任务，请等待完成")
-        if body["action"] != "check" and jobs.has_pending():
-            raise jobs.Busy("队列中还有未完成的回测，请等回测结束后再更新行情")
+            raise Busy("已有行情任务，请等待完成")
+        if body["action"] != "check" and runtime.has_pending_jobs():
+            raise Busy("队列中还有未完成的回测，请等回测结束后再更新行情")
         prior = read(STATUS)
         task = dict(action=body["action"], state="queued", stage="等待更新进程", progress=0,
                     started=now(), latest=prior.get("latest"), checked=prior.get("checked"), trigger="manual")
@@ -223,7 +224,7 @@ def queue_auto(reserve, moment):
         plan["done"] = True
         record_auto(plan, "skipped", "今天已更新过行情，跳过定时更新", attempt)
         return False
-    if jobs.has_pending():
+    if runtime.has_pending_jobs():
         message = "有回测排队或运行，已推迟定时更新" + ("，今天不再重试" if plan["done"] else "，稍后重试")
         record_auto(plan, "deferred", message, attempt)
         return False
@@ -246,7 +247,7 @@ def schedule_tick(reserve, stop, moment=None):
     try:
         with lock("pinned.lock"), lock("submit.lock"):
             queued = queue_auto(reserve, moment or clock())
-    except jobs.Busy:
+    except Busy:
         return
     if queued:
         process(reserve, stop)
@@ -348,7 +349,7 @@ def execute(task, reserve, stop):
             save(STATUS, task)
     if task["action"] == "cleanup":
         progress("重新校验当前行情", 0)
-        with jobs.engine_lock():
+        with engine_lock():
             active = snapshot.current()
             snapshot.validate(active, None, snapshot.expected_end(active))
             progress("清理旧行情", 90)
@@ -368,7 +369,7 @@ def execute(task, reserve, stop):
     if task["action"] == "check":
         return "发现新版本"
     progress("准备下载", 0)
-    with jobs.engine_lock():
+    with engine_lock():
         install(PROVIDER, release, reserve, progress)
         try:
             task.update(stage="新快照已启用，正在清理旧行情", progress=99)
@@ -384,7 +385,7 @@ def process(reserve, stop):
     try:
         stage = execute(task, reserve, stop)
         task.update(state="success", stage=stage, progress=100)
-    except jobs.Busy:
+    except Busy:
         task.update(state="failed", stage="回测或行情检查正在运行，请稍后重试")
     except ValueError as exc:
         task.update(state="failed", stage=str(exc)[:200])
@@ -442,7 +443,7 @@ def local_worker(pinned, reserve_mb):
             try:
                 worker(reserve_mb, stop)
                 return
-            except jobs.Busy:
+            except Busy:
                 return
             except Exception:
                 logging.exception("行情更新线程意外退出，稍后重启")
