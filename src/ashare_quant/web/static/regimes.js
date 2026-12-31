@@ -258,8 +258,8 @@ function openRuleDialog(meta, existing, onSaved) {
     };
     try {
       const saved = existing
-        ? await factorApi('regimes/rules/' + existing.id, 'PUT', payload)
-        : await factorApi('regimes/rules', 'POST', payload);
+        ? await requestJSON('regimes/rules/' + existing.id, 'PUT', payload)
+        : await requestJSON('regimes/rules', 'POST', payload);
       dialog.close();
       notice(`已保存市场状态规则「${saved.name}」（生效日期 ${saved.effective_date}）`);
       onSaved(saved);
@@ -290,7 +290,7 @@ function openDeleteRuleDialog(rule, onDeleted) {
     btn.disabled = true;
     q('#rdError').textContent = '';
     try {
-      await factorApi('regimes/rules/' + rule.id, 'DELETE');
+      await requestJSON('regimes/rules/' + rule.id, 'DELETE');
       dialog.close();
       notice(`已删除市场状态规则「${rule.name}」`);
       onDeleted();

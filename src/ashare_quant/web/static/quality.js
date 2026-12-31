@@ -93,7 +93,7 @@ function bindQualityReport(output,r){
     dialog.showModal();
     dialog.scrollTop=0;
     try{
-      const {records}=await api('quality',{...query,issue:key,code:s.code});
+      const {records}=await requestJSON('quality','POST',{...query,issue:key,code:s.code},{pageRead:true,key:'qualityDetail'});
       if(token!==request||!dialog.open)return;
       if(records.length!==s.count)throw Error('行情记录已变化，请重新检查。');
       const fullGap=records.filter(row=>row.fields&&['open','high','low','close','volume','amount'].every(k=>row.fields[k]==null)).length;
@@ -239,7 +239,7 @@ function qualityPage(id){
   form.onsubmit=e=>{
     e.preventDefault();
     const body=Object.fromEntries(new FormData(form));
-    return run(form,()=>api('quality',{...body,snapshot:opts.snapshot}),qualityReport);
+    return run(form,()=>requestJSON('quality','POST',{...body,snapshot:opts.snapshot},{pageRead:true}),qualityReport);
   };
   form.oninput=()=>output.innerHTML='';
   if(list.length){

@@ -103,7 +103,8 @@ class ReleaseTests(unittest.TestCase):
                                  "volume_ratio", "rsv", "rank", "corr", "sump", "beta", "kmid"):
                         for ext in ("json", "py"):
                             self.assertIn(f"ashare_quant/strategies/{name}.{ext}", archive.namelist())
-                    for asset in ("index.html", "app.js", "benchmark.js", "batch.js", "market.js", "quality.js", "attribution.js", "factor.js", "factor-ai.js", "candidates.js", "combinations.js", "overview.js", "regimes.js", "screening.js", "daily.js", "signals.js", "paper.js", "style.css"):
+                    from ashare_quant.web.routes.system import STATIC_ASSETS
+                    for asset in STATIC_ASSETS:
                         self.assertIn(f"ashare_quant/web/static/{asset}", archive.namelist())
         self.assertEqual(set(packages), {"pyqlib", "quant-seed"})
         version = packages["pyqlib"]["Version"]

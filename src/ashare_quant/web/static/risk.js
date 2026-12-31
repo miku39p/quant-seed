@@ -1,19 +1,5 @@
 'use strict';
 
-async function riskRequest(url, method, body) {
-  const response = await fetch('/api/' + url, {
-    method,
-    headers: { 'Content-Type': 'application/json', 'X-Quant-Seed': '1' },
-    body: JSON.stringify(body ?? {}),
-  });
-  if (!response.headers.get('Content-Type')?.includes('application/json')) {
-    throw Error('连接中断或登录已过期，请刷新页面');
-  }
-  const data = await response.json();
-  if (!response.ok) throw Error(data.error || '请求失败');
-  return data;
-}
-
 function riskRuleTags(kind, cfg) {
   if (!cfg) return [];
   const tags = [];
@@ -284,7 +270,7 @@ async function riskPage(current) {
       const btn = e.currentTarget;
       btn.disabled = true;
       try {
-        await riskRequest('risk/' + item.id, 'DELETE', {});
+        await requestJSON('risk/' + item.id, 'DELETE', {});
         dialog.close();
         data = await api('risk');
         if (opts) opts.risk_presets = { signal: data.signal, account: data.account };
@@ -493,9 +479,9 @@ async function riskPage(current) {
             }
           }
           if (isEdit) {
-            await riskRequest('risk/' + item.id, 'PUT', { name, description, config });
+            await requestJSON('risk/' + item.id, 'PUT', { name, description, config });
           } else {
-            await riskRequest('risk', 'POST', { name, kind, description, config });
+            await requestJSON('risk', 'POST', { name, kind, description, config });
           }
           dialog.close();
           riskFilter.tab = kind;

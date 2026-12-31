@@ -281,8 +281,10 @@ async function signalsPage(current, id, event){
     dialog.showModal();
   };
 
+  let refreshing = false;
   const refreshRecords = async () => {
-    if (pending || document.hidden || dialog.open) return;
+    if (refreshing || pending || document.hidden || dialog.open) return;
+    refreshing = true;
     const previous = records;
     try {
       const latest = await api(signalRecordsApi + '?records=1');
@@ -293,6 +295,8 @@ async function signalsPage(current, id, event){
       }
     } catch (error) {
       if (current === version) showError(recordError, error.message);
+    } finally {
+      refreshing = false;
     }
   };
   const timer = setInterval(refreshRecords, 30000);

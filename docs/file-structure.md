@@ -21,7 +21,9 @@
 | 每日选股与跟踪开户 | `signals.py`、`signal_tracks.py`、`web/tracking.py` |
 | 模拟盘账本、每日推进、监控与后台调度 | `paper.py`、`paper_store.py`、`paper_schedule.py`、`paper_engine.py`、`monitoring.py`、`web/paper.py` |
 | HTTP 路由、访问校验、任务调度、运行锁与资源上限 | `web/app.py`、`web/routes/`、`web/access.py`、`web/jobs.py`、`runtime.py`、`resources.py` |
-| 网页入口、导航与各页面交互 | `web/static/index.html`、`web/static/app.js`、`web/static/style.css` 和同目录各功能脚本 |
+| 网页入口、导航、请求与轮询 | `web/static/index.html`、`web/static/app.js`、`web/static/requests.js`、`web/static/management.js` |
+| 回测表单、对比图与账户明细 | `web/static/backtest-form.js`、`web/static/comparison.js`、`web/static/account-view.js` |
+| 因子管理、实验、检验与图表 | `web/static/factor.js`、`web/static/factor-lab.js`、`web/static/factor-create.js`、`web/static/factor-charts.js` |
 | 历史结果、归档核对、离线报告与图表 | `run_store.py`、`web/results.py`、`report.py`、`report_view.py`、`report.js`、`report.css` |
 | 版本记录、状态写入与历史清理 | `provenance.py`、`storage.py`、`cleanup.py` |
 

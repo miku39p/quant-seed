@@ -32,7 +32,7 @@ async function setup(windows, preferredJob) {
       return label;
     },
     api: async path => path === 'options' ? {} : cand,
-    factorApi: async (path, method, body) => {
+    requestJSON: async (path, method, body) => {
       requests.push({path, method, body});
       return {title: cand.title, factor_key: 'custom_1'};
     },

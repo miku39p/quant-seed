@@ -107,14 +107,14 @@ function matchesFilter(c, filter) {
   return words.every(w => hay.includes(w));
 }
 
-export async function renderCandidates(current, container, focusId = null) {
+export async function renderCandidates(current, container, focusId = null, initialItems = null) {
   let stopped = false;
   const prevDispose = dispose;
   dispose = () => { stopped = true; prevDispose?.(); };
   const active = () => !stopped && current === version && container.isConnected && factorFilter.tab === 'candidates';
   let items;
   try {
-    items = await api('factor/candidates');
+    items = initialItems ?? await api('factor/candidates');
   } catch (err) {
     if (active()) container.innerHTML = `<section class="error" role="alert">${esc(err.message)}</section>`;
     return;
@@ -296,7 +296,7 @@ function openEditDialog(cand, onDone) {
     saveBtn.disabled = true;
     q('#candEditError').textContent = '';
     try {
-      const updated = await factorApi('factor/candidates/' + cand.id, 'PATCH', {
+      const updated = await requestJSON('factor/candidates/' + cand.id, 'PATCH', {
         title: q('#candEditName').value.trim(),
         note: q('#candEditNote').value.trim(),
       });
@@ -329,7 +329,7 @@ function openDeleteDialog(cand, onDone) {
     btn.disabled = true;
     q('#candDelError').textContent = '';
     try {
-      await factorApi('factor/candidates/' + cand.id, 'DELETE');
+      await requestJSON('factor/candidates/' + cand.id, 'DELETE');
       picked.delete(cand.key);
       dialog.close();
       onDone?.();
@@ -402,7 +402,7 @@ export async function openAdmitDialog(candOrState, onAdmitted, preferredJob = nu
     q('#admitError').textContent = '';
     let updated;
     try {
-      updated = await factorApi('factor/candidates/' + cand.id + '/admit', 'POST', {
+      updated = await requestJSON('factor/candidates/' + cand.id + '/admit', 'POST', {
         title: q('#admitName').value.trim(),
         description: q('#admitDesc').value.trim(),
         note: q('#admitNote').value.trim(),
