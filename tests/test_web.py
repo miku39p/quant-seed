@@ -121,7 +121,8 @@ class WebTests(unittest.TestCase):
             jobs.worker(key)
         self.assertEqual(run.call_args.args[0].benchmark, "SH000905")
 
-    def test_switch_benchmark_reads_only_selected_index_and_keeps_archive(self):
+    def test_switch_benchmark_reads_only_archive(self):
+        from ashare_quant.benchmarks import archive_benchmarks
         root = Path("runs") / RUN
         root.mkdir(parents=True)
         config = dict(self.payload["config"], run_id=RUN, snapshot=Path.cwd().name,
@@ -130,6 +131,10 @@ class WebTests(unittest.TestCase):
         write_json(root / "manifest.json", dict(status="success", cases={"mix60_40": {"status": "success"}}))
         self.closes("sh000905", [100, 101, 102])
         url = f"/api/runs/{RUN}/benchmark"
+        self.assertEqual(self.request(url + "?code=SH000905")[0], 400)
+        archive_benchmarks(root, config, Path("."))
+        self.closes("sh000905", [100, 200, 300])
+        Path("calendars/day.txt").unlink()
         for query in ("", "?code=SH600001", "?code=../all", "?code=SH000905&period=0",
                       "?code=SH000905&period=2", "?code=SH000905&period=bogus"):
             self.assertEqual(self.request(url + query)[0], 400)
@@ -276,12 +281,13 @@ class WebTests(unittest.TestCase):
                       actual_start="2025-01-02", actual_end="2025-01-03")
         write_json(root / "config.json", config)
         write_json(root / "manifest.json", dict(status="success", cases={"mix60_40": {"status": "success"}}))
-        self.assertEqual(self.request(f"/api/runs/{RUN}/benchmark?code=SH000300")[0], 200)
+        from ashare_quant.benchmarks import archive_benchmarks
+        archive_benchmarks(root, config, original)
         original.rename(original.with_name("removed"))
-        for url in (f"/api/runs/{RUN}/benchmark?code=SH000300", f"/api/runs/{RUN}/mix60_40/audit"):
-            status, body = self.request(url)
-            self.assertEqual(status, 400)
-            self.assertIn("原行情快照", json.loads(body)["error"])
+        self.assertEqual(self.request(f"/api/runs/{RUN}/benchmark?code=SH000300")[0], 200)
+        status, body = self.request(f"/api/runs/{RUN}/mix60_40/audit")
+        self.assertEqual(status, 400)
+        self.assertIn("原行情快照", json.loads(body)["error"])
 
     def test_market_update_and_backtests_exclude_each_other(self):
         from ashare_quant.data import manager, snapshot

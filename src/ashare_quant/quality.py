@@ -90,6 +90,30 @@ def _value(value):
     return float(value)
 
 
+def benchmark_range(days, period, index):
+    """Return the validated half-open trading-day slice."""
+    start = bisect_left(days, str(period["actual_start"]))
+    end = bisect_right(days, str(period["actual_end"]))
+    if (start >= end or days[start] != str(period["actual_start"]) or days[end-1] != str(period["actual_end"])
+            or period.get("trading_days", end-start) != end-start):
+        raise PeriodError(index, "的交易日历与当前行情不一致")
+    return start, end
+
+
+def benchmark_prices(days, closes, code, start, end, index):
+    """Validate only this period. Other periods may still have complete coverage."""
+    if not start:
+        raise PeriodError(index, "缺少前一交易日，无法计算期初收益")
+    prices = closes[start-1:end]
+    missing = np.flatnonzero(~np.isfinite(prices) | (prices <= 0))
+    if len(missing):
+        date_text = days[start-1+missing[0]]
+        hint = "（期初前一交易日）" if missing[0] == 0 else ""
+        raise PeriodError(index, f"的基准 {BENCHMARKS[code]} 缺少 {len(missing)} 天有效收盘价，"
+                          f"首次缺失于 {date_text}{hint}。请更换基准。")
+    return prices
+
+
 def benchmark_windows(data, code, periods, *, curve=None):
     """Calculate independent returns, keeping daily points for at most one window."""
     benchmark_code(code)
@@ -99,24 +123,12 @@ def benchmark_windows(data, code, periods, *, curve=None):
         raise ValueError("回测区间不存在")
     days = calendar(data)
     closes = quotes(data, code, "close", 0, len(days), len(days))
-    invalid = ~np.isfinite(closes) | (closes <= 0)
     for index, period in enumerate(periods, 1):
-        start = bisect_left(days, period["actual_start"])
-        end = bisect_right(days, period["actual_end"])
-        if (start >= end or days[start] != period["actual_start"] or days[end-1] != period["actual_end"]
-                or period.get("trading_days", end-start) != end-start):
-            raise PeriodError(index, "的交易日历与当前行情不一致")
-        if not start:
-            raise PeriodError(index, "缺少前一交易日，无法计算期初收益")
-        missing = np.flatnonzero(invalid[start-1:end])
-        if len(missing):
-            date_text = days[start-1+missing[0]]
-            hint = "（期初前一交易日）" if missing[0] == 0 else ""
-            raise PeriodError(index, f"的基准 {BENCHMARKS[code]} 缺少 {len(missing)} 天有效收盘价，"
-                              f"首次缺失于 {date_text}{hint}。请更换基准。")
-        returns.append(float(closes[end-1] / closes[start-1] - 1))
+        start, end = benchmark_range(days, period, index)
+        prices = benchmark_prices(days, closes, code, start, end, index)
+        returns.append(float(prices[-1] / prices[0] - 1))
         if index == curve:
-            result.update(dates=days[start:end], nav=(closes[start:end] / closes[start-1]).tolist())
+            result.update(dates=days[start:end], nav=(prices[1:] / prices[0]).tolist())
     return result
 
 

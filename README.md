@@ -56,7 +56,7 @@ uv run --locked quant-seed serve
 uv run --locked quant-seed backtest --config configs/strategies/compare.json --start 2025-01-01 --end 2025-12-31 --cash 1000000 --benchmark SH000905 --data data/qlib/2026-12-14
 ```
 
-- **基准**：`--benchmark` 指定归档基准，默认沪深 300（`SH000300`），另支持中证 500（`SH000905`）、中证 800（`SH000906`）、中证 1000（`SH000852`）和中证全指（`SH000985`）。网页「收益走势」中可切换基准而无需重跑。选择前请留意[基准行情覆盖](docs/web.md#回测基准)。
+- **基准**：`--benchmark` 指定归档基准，默认沪深 300（`SH000300`），另支持中证 500（`SH000905`）、中证 800（`SH000906`）、中证 1000（`SH000852`）和中证全指（`SH000985`）。可用的指数净值曲线随回测归档。网页「收益走势」中可直接切换基准。历史回测可用[补录命令](docs/market-data.md#补录回测基准)添加缺少的曲线。选择前请留意[基准行情覆盖](docs/web.md#回测基准)。
 - **多时间段**：重复传入 `--period 开始 结束`（与 `--start`、`--end` 互斥），每段账户从初始资金和零持仓开始，结果汇总到 `periods.csv`。
 
   ```bash

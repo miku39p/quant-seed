@@ -10,6 +10,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from ..attribution import attribute
+from ..benchmarks import benchmark_view as benchmark_view
 from ..config import DEFAULT_BENCHMARK, TRADING_DEFAULTS, benchmark_code
 from ..cleanup import archive_lock, finished_run_start
 from ..periods import period_rows, save_period_summary
@@ -300,16 +301,7 @@ def _filter_comparison(root, stage, key, config):
         (stage / "comparison.html").write_text(html, encoding="utf-8")
 
 
-def benchmark_view(data, config, code, curve=None):
-    from ..quality import benchmark_windows
-    if data is None or config.get("snapshot") != data.resolve().name:
-        raise ValueError("当前行情与回测快照不同，无法切换基准")
-    if not (data / "calendars/day.txt").is_file():
-        raise ValueError("原行情快照已清理或不可用，无法切换基准。仍可查看归档结果。")
-    return benchmark_windows(data, code, config.get("periods", [config]), curve=curve)
-
-
-def report(run_id, key, *, link_cases=True, data=None, benchmark=None):
+def report(run_id, key, *, link_cases=True, benchmark=None):
     root, config, manifest = load(run_id)
     if "batch" in config:
         raise FileNotFoundError
@@ -322,7 +314,7 @@ def report(run_id, key, *, link_cases=True, data=None, benchmark=None):
         period = None if "periods" in config else 1
         if key and "~" in key:
             period = int(key.partition("~")[2])
-        view = benchmark_view(data, config, code, period)
+        view = benchmark_view(root, config, code, period)
         config = dict(config, benchmark=code)
     if key:
         return render_case(out, name, config, read(out, "metrics.json"), view=view)

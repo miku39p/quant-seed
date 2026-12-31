@@ -182,8 +182,10 @@ class BacktestTests(unittest.TestCase):
         root = self.execute(cases)
         files = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
         reference = self.execute(cases, extra=["--benchmark", "SH000905"])
+        Path("calendars").rename("removed-calendar")
+        Path("features").rename("removed-quotes")
         for key in ("a", None):
-            switched = results.report(root.name, key, data=Path("."), benchmark="SH000905")
+            switched = results.report(root.name, key, benchmark="SH000905")
             expected = results.report(reference.name, key)
             self.assertIn("中证 500", switched)
             self.assertIn("+50.00%", switched)
@@ -196,7 +198,72 @@ class BacktestTests(unittest.TestCase):
         self.assertEqual(files, {p: p.read_bytes() for p in root.rglob("*") if p.is_file()})
         self.assertIn("SH000300", results.report(root.name, "a"))
         with self.assertRaisesRegex(ValueError, "回测基准"):
-            results.report(root.name, "a", data=Path("."), benchmark="../bad")
+            results.report(root.name, "a", benchmark="../bad")
+
+    def test_missing_curves_backfilled_once_and_verified_against_equity(self):
+        from ashare_quant.benchmarks import archive_benchmarks
+
+        root = self.execute({"a": case()})
+        archive = root / "benchmarks.json"
+        config = results.read(root, "config.json")
+        manifest = results.read(root, "manifest.json")
+        before = results.read(root, archive.name)["periods"][0]["curves"]
+        self.assertEqual(set(before), {"SH000300", "SH000905"})
+        archive.unlink()
+        with self.assertRaisesRegex(ValueError, "补录"):
+            results.report(root.name, "a", benchmark="SH000905")
+        data = Path("fresh")
+        data.mkdir()
+        snapshot(data)
+
+        def fill(**kwargs):
+            return archive_benchmarks(root, config, data, manifest=manifest, **kwargs)
+
+        self.assertEqual(fill(dry_run=True)[0], 2)
+        self.assertFalse(archive.exists())
+        source = data / "features/sh000300/close.day.bin"
+        prices = np.fromfile(source, dtype="<f4")
+        prices[5] = 90  # Mismatch in the middle, with an unchanged final return.
+        prices.tofile(source)
+        with self.assertRaisesRegex(ValueError, "原基准曲线"):
+            fill()
+        self.assertFalse(archive.exists())
+        prices[5] = 100
+        prices.tofile(source)
+        self.assertEqual(fill()[0], 2)
+        folder = data / "features/sh000906"
+        folder.mkdir()
+        prices.tofile(folder / "close.day.bin")
+        (prices * np.arange(9, dtype="<f4")).tofile(data / "features/sh000905/close.day.bin")
+        self.assertEqual(fill()[0], 1)
+        saved = results.read(root, archive.name)["periods"][0]["curves"]
+        self.assertEqual(saved["SH000300"]["snapshot"], config["snapshot"])
+        self.assertEqual(saved["SH000905"]["snapshot"], "fresh")
+        self.assertEqual(saved["SH000905"]["nav"], before["SH000905"]["nav"])
+        self.assertEqual(saved["SH000906"]["nav"], [1.0] * 5)
+        stamp = archive.stat().st_mtime_ns
+        self.assertEqual(fill()[0], 0)
+        self.assertEqual(archive.stat().st_mtime_ns, stamp)
+
+    def test_partial_coverage_is_per_period_and_never_repaired_on_read(self):
+        raw = json.dumps({"version": 1, "cases": {"a": case()}}).encode()
+        args = parse_args("backtest --config test.json --data . --period 2025-01-09 2025-01-10 "
+                          "--period 2025-01-13 2025-01-15".split())
+        path = Path("features/sh000905/close.day.bin")
+        prices = np.fromfile(path, dtype="<f4")
+        prices[-1] = np.nan
+        prices.tofile(path)
+        root = run_experiment(args, raw=raw)
+        config = results.read(root, "config.json")
+        prices[-1] = 150
+        prices.tofile(path)
+        view = results.benchmark_view(root, config, "SH000905", 1)
+        self.assertEqual(view["nav"], [1.1, 1.2])
+        self.assertIsNone(view["returns"][1])
+        for period in (None, 2):
+            with self.assertRaisesRegex(ValueError, "第 2 段.*2025-01-15"):
+                results.benchmark_view(root, config, "SH000905", period)
+        self.assertIn("中证 500", results.report(root.name, "a~1", benchmark="SH000905"))
 
     def test_benchmark_requires_previous_and_daily_closes(self):
         for index in (2, 4):
@@ -282,15 +349,25 @@ class BacktestTests(unittest.TestCase):
         root = run_experiment(args, raw=raw, batch=batch)
         self.assertFalse((root / "cases").exists())
         self.assertTrue((root / "manifest.json").is_file())
-        self.assertEqual(len(list(root.iterdir())), 3)
+        self.assertEqual({f.name for f in root.iterdir()}, {"manifest.json", "input.json", "config.json", "benchmarks.json"})
         item, = results.history()
         self.assertEqual(item["options"]["benchmark"], "SH000905")
         self.assertEqual(item["batch"]["completed"], 8)
+        from ashare_quant.benchmarks import archive_benchmarks
+        cfg = results.read(root, "config.json")
+        manifest = results.read(root, "manifest.json")
+        (root / "benchmarks.json").unlink()
+        part = next(iter(manifest["cases"].values()))["periods"][1]
+        part["metrics"]["benchmark_return"] = -0.5
+        with self.assertRaisesRegex(ValueError, "第 2 段.*原基准收益"):
+            archive_benchmarks(root, cfg, Path("."), manifest=manifest)
+        self.assertFalse((root / "benchmarks.json").exists())
+        archive_benchmarks(root, cfg, Path("."), manifest=results.read(root, "manifest.json"))
         self.assertEqual(item["batch"]["groups"], 4)
         saved = results.read(root, "config.json")
-        summary = results.benchmark_view(Path("."), saved, "SH000300")
+        summary = results.benchmark_view(root, saved, "SH000300")
         self.assertEqual(summary["returns"], [0, 0])
-        series = results.benchmark_view(Path("."), saved, "SH000905", 2)
+        series = results.benchmark_view(root, saved, "SH000905", 2)
         np.testing.assert_allclose(series["returns"], [0.2, 0.25])
         self.assertEqual(series["dates"][0], "2025-01-13")
         self.assertEqual(series["nav"][-1], 1.25)
@@ -351,12 +428,12 @@ class BacktestTests(unittest.TestCase):
         self.assertEqual(list(summary["benchmark"]), ["SH000905"] * 4)
         self.assertIn("中证 500", results.report(root.name, None))
         self.assertAlmostEqual(summary.benchmark_return.iloc[-1], 150 / 120 - 1)
-        switched = results.report(root.name, None, data=Path("."), benchmark="SH000300")
+        switched = results.report(root.name, None, benchmark="SH000300")
         self.assertIn('href="cases/a~2/report.html?benchmark=SH000300"', switched)
         self.assertIn(f'href="/#periods/{root.name}/2"', switched)
         self.assertNotIn('class="periodLink"', results.report(root.name, None, link_cases=False))
         self.assertNotIn("SH000905", switched)
-        self.assertIn("SH000300", results.report(root.name, "a~2", data=Path("."), benchmark="SH000300"))
+        self.assertIn("SH000300", results.report(root.name, "a~2", benchmark="SH000300"))
         self.assertEqual(list(summary["period"]), [1, 1, 2, 2])
         self.assertEqual(list(summary["case"]), ["a", "b"] * 2)
         self.assertEqual(list(summary["initial_cash"]), [100000] * 4)

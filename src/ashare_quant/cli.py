@@ -35,6 +35,8 @@ def parse_args(argv=None, *, defer_snapshot=False):
     serve.add_argument("--data", type=Path)
     serve.add_argument("--public-host", help="Cloudflare Access 保护的 HTTPS 域名，不含协议和路径")
     serve.add_argument("--min-free-mb", type=int, help="启动回测所需的最低可用内存（MiB）")
+    fill = commands.add_parser("backfill-benchmarks", help="用当前行情补录已结束回测缺少的基准净值曲线", allow_abbrev=False)
+    fill.add_argument("--dry-run", action="store_true", help="只核对并预览可补录的曲线")
     clean = commands.add_parser("clean", help="清理过期的历史回测", allow_abbrev=False)
     clean.add_argument("--dry-run", action="store_true", help="仅预览待删除目录和预计释放空间")
     clean.add_argument("--days", type=int, help="覆盖本次清理的保留天数，至少 1 天")
@@ -122,7 +124,7 @@ def parse_args(argv=None, *, defer_snapshot=False):
         if not 1 <= args.port <= 65535 or (args.min_free_mb is not None and args.min_free_mb < 0):
             serve.error("端口或内存下限无效")
         return args
-    if args.command == "paper":
+    if args.command in ("paper", "backfill-benchmarks"):
         return args
     if args.command == "signals":
         if args.config and (args.strategy or args.params):
@@ -275,6 +277,8 @@ def _execute(args, progress, raw, run_id, name, batch):
         manifest["stress"] = stresses
     status_file = root / "manifest.json"
     write_json(status_file, manifest)
+    from .benchmarks import archive_benchmarks
+    archive_benchmarks(root, config, args.data)
     trials.register(config, name, cases)
     results = {}
     total_accounts = len(periods) * len(cases) + len(plan)
@@ -706,6 +710,10 @@ def main():
             run_paper(args)
         elif args.command == "signals":
             run_signals(args)
+        elif args.command == "backfill-benchmarks":
+            from .benchmarks import backfill_runs
+            with manager.lock("snapshot.lock", shared=True, wait=True), engine_lock():
+                backfill_runs(snapshot.current(), args.dry_run)
         elif args.command == "clean":
             policy = load_retention()
             if args.days is not None:
@@ -724,6 +732,6 @@ def main():
                 recover_trials()
                 run_experiment(args)
     except (ValueError, OSError) as exc:
-        action = {"clean": "清理", "serve": "启动服务", "backtest": "回测", "factor": "因子检验",
+        action = {"backfill-benchmarks": "补录基准", "clean": "清理", "serve": "启动服务", "backtest": "回测", "factor": "因子检验",
                   "signals": "选股信号生成", "paper": "模拟账户操作"}[args.command]
         raise SystemExit(f"{action}失败，{exc}") from exc

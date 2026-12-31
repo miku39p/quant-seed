@@ -8,7 +8,7 @@ from starlette.routing import Route
 
 from ...batch import MAX_ACCOUNTS, expand_grid, study_metadata
 from ...config import DEFAULT_BENCHMARK, TRADING_DEFAULTS, benchmark_code, parse_config, trading_options
-from ...data import manager, snapshot
+from ...data import manager
 from ...periods import resolve_periods
 from ...resources import free_disk_bytes
 from ...risk import resolve_risk_input
@@ -149,16 +149,14 @@ def routes(ctx: AppContext):
     def series(request):
         return JSONResponse(results.series(**request.path_params, daily=request.query_params.get("daily") == "1"))
 
-    @manager.lock("snapshot.lock", shared=True, wait=True)
     def benchmark(request):
         query = request.query_params
         curve = int(query["period"]) if "period" in query else None
-        _, config, _ = results.load(request.path_params["run_id"])
+        root, config, _ = results.load(request.path_params["run_id"])
         return JSONResponse(results.benchmark_view(
-            snapshot.for_run(ctx.args.data, config), config, query.get("code"), curve,
+            root, config, query.get("code"), curve,
         ))
 
-    @manager.lock("snapshot.lock", shared=True, wait=True)
     def report(request):
         key = request.path_params.get("key")
         run_id = request.path_params["run_id"]
@@ -167,7 +165,6 @@ def routes(ctx: AppContext):
                 run_id,
                 key,
                 link_cases=request.query_params.get("download") != "1",
-                data=ctx.archived(run_id),
                 benchmark=request.query_params.get("benchmark"),
             )
         except (KeyError, IndexError, TypeError, OSError):
