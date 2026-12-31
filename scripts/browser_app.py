@@ -59,14 +59,16 @@ def main():
         body = data.get(request.path_params["path"])
         return Response(body, media_type="application/json", status_code=200 if body else 404)
 
-    with socket.socket() as sock:
+    # Match the TCP protocol that asyncio uses for Uvicorn host/port listeners.
+    # A socket with proto=0 skips TCP_NODELAY and distorts keep-alive timings.
+    with socket.socket(proto=socket.IPPROTO_TCP) as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
         app = create_app(parse_args(["serve", "--port", str(port), "--data", "."]))
         # Keep the real middleware and assets. Never start workers or expose business routes.
         app.routes[:] = [r for r in app.routes if r.path == "/" or r.path.startswith("/static/")]
         app.routes.append(Route("/api/{path:path}", fixture))
-        server = uvicorn.Server(uvicorn.Config(app, log_level="error", lifespan="off"))
+        server = uvicorn.Server(uvicorn.Config(app, log_level="error", lifespan="off", proxy_headers=False, ws="none"))
         thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
         thread.start()
         try:

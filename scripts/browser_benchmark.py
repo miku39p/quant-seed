@@ -116,6 +116,16 @@ def sample(page, cdp, name, target=None, selector="", count=1, **extra):
         result[field] = (after[field] - before.get(field, 0)) * 1000
     if target:
         result.pop("fcp", None)
+    elif result.get("fcp") is None:
+        # Paint timing can be published after the chart frames. Keep the original end timestamp.
+        result["fcp"] = page.evaluate("""async () => {
+          for (let i=0; i<5; i++) {
+            const paint=performance.getEntriesByName('first-contentful-paint')[0];
+            if (paint) return paint.startTime;
+            await new Promise(resolve=>requestAnimationFrame(resolve));
+          }
+          return null;
+        }""")
     return dict(scenario=name, **result)
 
 

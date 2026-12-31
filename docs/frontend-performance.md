@@ -1,5 +1,7 @@
 # 工作台前端性能实测
 
+本文记录引入分页、脚本打包和服务端压缩前的实验。正式实现的对比结果和 `--app` 复测方法见[前端交付和切页复测](frontend-delivery.md)。
+
 2026-12-31，使用 Playwright 1.66.1 和 Chromium 161.0.8219.4。在单逻辑核心、约 2 GiB 内存的 Linux 测试机上使用文泉驿正黑字体。原版为 `master` 的 `689d5e3`，远端为 `origin/refactor/frontend-and-backend-opt` 的 `f95661e`，合并版为 `perf/market-backtest-review` 的 `9183c32`。所有样本均使用相同的合成接口数据。
 
 ## 建议优先处理的两处开销
