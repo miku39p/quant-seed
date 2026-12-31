@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from contextlib import chdir, redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
@@ -58,6 +59,85 @@ class BacktestTests(unittest.TestCase):
         data = np.fromfile(path, dtype="<f4")
         data[index + 1] = value
         data.tofile(path)
+
+    def test_valuation_uses_stock_code_order_even_when_qlib_returns_an_unordered_list(self):
+        from qlib.backtest.position import Position
+        from ashare_quant.portfolio import OrderedPosition
+
+        position = OrderedPosition(cash=0, position_dict={
+            code: {"amount": 1, "price": price} for code, price in (("C", 1e16), ("A", 1.), ("B", 1.))
+        })
+        with patch.object(Position, "get_stock_list", return_value=["C", "B", "A"]):
+            self.assertEqual(position.get_stock_list(), ["A", "B", "C"])
+            self.assertEqual(position.calculate_value(), 1e16 + 2)
+
+    def test_shared_period_matches_independent_cases_and_preserves_account_isolation(self):
+        from qlib.data import D
+        from ashare_quant.backtest import prepare_period, simulate
+        from ashare_quant.config import parse_config
+        from ashare_quant.portfolio import OrderedPosition
+
+        args = parse_args("backtest --config test.json --start 2025-01-09 --end 2025-01-15 --data .".split())
+        _, cases = parse_config(json.dumps(dict(version=1, cases={
+            "a": case(windows=(1,)), "b": case(), "mix": case(windows=(1, 2)),
+        })))
+        period = prepare_period(args)
+        shared = period.with_cache()
+        first = simulate(args, cases["a"], shared)
+        simulate(args, cases["b"], shared)
+        with patch.object(D, "features", wraps=D.features) as read:
+            mix = simulate(args, cases["mix"], shared)
+            read.assert_not_called()
+        self.assertIsNot(first[3].trade_exchange, mix[3].trade_exchange)
+        self.assertIsNot(first[3].trade_exchange.audit, mix[3].trade_exchange.audit)
+        self.assertIs(first[3].trade_exchange.quote, mix[3].trade_exchange.quote)
+        self.assertTrue(all(isinstance(p, OrderedPosition) for p in mix[2].values()))
+        expected = simulate(args, cases["mix"], period)
+        self.assertEqual(mix[0], expected[0])
+        pd.testing.assert_frame_equal(mix[1], expected[1])
+        self.assertEqual(mix[3].orders, expected[3].orders)
+        args.slippage_bps = 80
+        changed = simulate(args, cases["mix"], shared)
+        self.assertNotEqual(mix[3].orders, changed[3].orders)
+        pd.testing.assert_frame_equal(changed[1], simulate(args, cases["mix"], period)[1])
+
+    def test_quote_cache_fetches_only_new_codes_and_respects_capacity_fields(self):
+        from qlib.data import D
+        from ashare_quant.backtest import prepare_period
+        from ashare_quant.exchange import OpenExchange, PREVIOUS_AMOUNT
+
+        args = parse_args("backtest --config test.json --start 2025-01-09 --end 2025-01-15 --data .".split())
+        period = prepare_period(args).with_cache()
+        options = dict(start_time=period.days[0], end_time=period.days[-1], slippage_bps=0)
+        a, b = "SH600001", "SH600002"
+        OpenExchange(**options, codes=[a], quote_cache=period.quotes)
+        with patch.object(D, "features", wraps=D.features) as read:
+            both = OpenExchange(**options, codes=[a, b], quote_cache=period.quotes)
+            only_b = OpenExchange(**options, codes=[b], quote_cache=period.quotes)
+            self.assertEqual([c.args[0] for c in read.call_args_list], [[b]])
+        for codes, cached in (([a, b], both), ([b], only_b)):
+            independent = OpenExchange(**options, codes=codes)
+            pd.testing.assert_frame_equal(cached.quote_df, independent.quote_df)
+            self.assertEqual(set(cached.quote.get_all_stock()), set(codes))
+        limited = OpenExchange(**options, codes=[a], max_participation=.1, quote_cache=period.quotes)
+        self.assertIn(PREVIOUS_AMOUNT, limited.quote_df)
+        self.assertNotIn(PREVIOUS_AMOUNT, both.quote_df)
+
+    def test_signal_cache_is_bounded_and_grid_specific(self):
+        from ashare_quant.backtest import SignalCache
+        cache = SignalCache()
+        frame = pd.DataFrame({"$close": [1.0], "$factor": [2.0]})
+        grid = ("csi300", (1, 3))
+        fields = list(frame)
+        self.assertIsNone(cache.lookup(grid, fields))
+        cache.store(frame)
+        frame.iloc[0, 0] = 99
+        self.assertEqual(cache.lookup(grid, fields).iloc[0, 0], 1)
+        self.assertIsNone(cache.lookup(grid, ["$close"]))
+        self.assertIsNone(cache.lookup(("csi300", (1, 2)), fields))
+        cache.max_bytes = 1
+        cache.store(frame)
+        self.assertIsNone(cache.lookup(("csi300", (1, 2)), fields))
 
     def execute(self, cases, end="2025-01-15", extra=(), export=True, name=None):
         config = {"version": 1, "cases": cases}

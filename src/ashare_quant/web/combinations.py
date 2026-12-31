@@ -174,7 +174,8 @@ def _period(payload, index):
     args = SimpleNamespace(data=Path(payload["data"]), cash=template["cash"], benchmark=template["benchmark"],
                            start=date.fromisoformat(window["actual_start"]),
                            end=date.fromisoformat(window["actual_end"]), **template["trading"])
-    return args, prepare_replay_period(args)
+    period = prepare_replay_period(args)
+    return args, period.with_cache() if index == 0 else period
 
 
 def _run(context, spec):

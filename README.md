@@ -145,10 +145,10 @@ node --test tests/*.mjs
 复测性能时，用同一份行情快照和依赖环境运行[基准脚本](scripts/benchmark.py)。脚本在临时目录中测量沪深 300 单因子检验、三因子相关性、每日调仓的动量回测和 5 万条合成任务的队列查询。输出为耗时中位数和结果摘要，计时不含生成测试任务和计算摘要的时间。
 
 ```bash
-PYTHONHASHSEED=0 uv run --locked python scripts/benchmark.py --data data/qlib/2026-12-14 --start 2025-01-01 --end 2025-12-31
+uv run --locked python scripts/benchmark.py --config configs/strategies/compare.json --data data/qlib/2026-12-14 --start 2025-01-01 --end 2025-12-31
 ```
 
-跨进程对比时固定 `PYTHONHASHSEED`。Qlib 用集合遍历持仓，求和顺序变化可能使账户浮点数末位不同，导致摘要变化。
+可选的 `--config` 会对比同一区间内各方案独立加载和复用行情的耗时，结果摘要不一致时会报错。信号样本和成交行情仅在同一快照和区间内复用，按数据表估算各缓存最多 32 MiB，交易账户和费用计算保持独立。回测和模拟盘均按证券代码顺序估值，跨进程复测无需再固定 `PYTHONHASHSEED`。与旧版本相比，浮点数末位可能变化。
 
 发布前先提交主仓库和子模块的改动，确保两个工作区干净，再执行 `uv run --locked python scripts/build_release.py`。发布包的构建和验证可在本地手动执行。普通 `uv build` 不会锁定定制的 Qlib。构建产物为 `dist/quant-seed-版本-提交号/`，详见[发布安装与验证](docs/references/qlib.md#发布安装与验证)。
 

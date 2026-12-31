@@ -6,13 +6,12 @@ from datetime import date
 from types import SimpleNamespace
 
 import pandas as pd
-from qlib.backtest.position import Position
 from qlib.data.data import LocalCalendarProvider
 
 from .backtest import prepare_period, simulate
 from .exchange import OpenExchange
 from .monitoring import fills
-from .portfolio import PortfolioStrategy
+from .portfolio import OrderedPosition, PortfolioStrategy
 from .quality import quotes
 from .qlib_ops import initialize
 from .risk import AccountRiskTracker
@@ -39,7 +38,7 @@ class SessionStrategy(PortfolioStrategy):
             last_close_date=last_close_date,
         )
         lots = previous["positions"]
-        self.position = Position(cash=previous["cash"], position_dict={
+        self.position = OrderedPosition(cash=previous["cash"], position_dict={
             code: dict(amount=p["shares"], price=p["price"]) for code, p in lots.items()})
         self.anchors = {code: p["anchor"] for code, p in lots.items()}
         self.exchange = exchange

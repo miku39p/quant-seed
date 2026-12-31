@@ -5,8 +5,11 @@ from decimal import Decimal
 from math import isclose
 
 import numpy as np
+import pandas as pd
 from qlib.backtest.decision import Order
 from qlib.backtest.exchange import Exchange
+from qlib.backtest.high_performance_ds import NumpyQuote
+from qlib.config import C
 
 from .rules import (ACTION_THRESHOLD, RULESET, TICK_CNY, corporate_action, infer_action,
                     affordable_shares, opening_bounds, price_bounds, round_fee, rule_for, slipped_price,
@@ -25,16 +28,71 @@ PREVIOUS = "Ref($close, 1)"
 ADJ_FACTOR = "$adj_factor"
 
 
+class QuoteCache:
+    """Converted daily prices scoped to one period. No account or execution state."""
+
+    def __init__(self, max_bytes=32 * 2**20):
+        self.max_bytes = max_bytes
+        self.key = self.frame = self.quote = None
+
+    def store(self, key, frame):
+        self.key = self.frame = self.quote = None
+        if int(frame.memory_usage(deep=True).sum()) <= self.max_bytes:
+            self.key, self.frame = key, frame.copy()
+
+    def build(self, frame, freq):
+        # Qlib invokes this factory after get_quote_from_qlib().
+        if self.frame is None or not frame.index.equals(self.frame.index):
+            return NumpyQuote(frame, freq)
+        if self.quote is None:
+            self.quote = NumpyQuote(frame, freq)
+        return self.quote
+
+
 class OpenExchange(Exchange):
     """Use only opening information for orders. Closing quotes are for valuation."""
 
-    def __init__(self, *, slippage_bps, min_slippage_ticks=1, max_participation=0.0, **kwargs):
+    def __init__(self, *, slippage_bps, min_slippage_ticks=1, max_participation=0.0,
+                 quote_cache=None, **kwargs):
         self.min_slippage_ticks = min_slippage_ticks
         self.max_participation = max_participation
         self.slippage = Decimal(str(slippage_bps)) / 10000
         self.audit = {}
         fields = [PREVIOUS, PREVIOUS_AMOUNT] if max_participation else [PREVIOUS]
+        self._quote_cache = quote_cache
+        if quote_cache is not None:
+            kwargs["quote_cls"] = quote_cache.build
         super().__init__(deal_price="open", subscribe_fields=fields, **kwargs)
+        if quote_cache is not None:
+            self._quote_cache = None
+            self.quote_cls = NumpyQuote
+
+    def get_quote_from_qlib(self):
+        cache = self._quote_cache
+        if cache is None:
+            return super().get_quote_from_qlib()
+        key = str(C.dpm.provider_uri), self.start_time, self.end_time, self.freq, tuple(self.all_fields)
+        if cache.key != key:
+            super().get_quote_from_qlib()
+            cache.store(key, self.quote_df)
+            return
+
+        # Never convert prices twice or expose stocks belonging only to other cases.
+        codes = self.codes
+        known = cache.frame.index.get_level_values("instrument")
+        missing = sorted(set(codes).difference(known))
+        if missing:
+            self.codes = missing
+            try:
+                super().get_quote_from_qlib()
+            finally:
+                self.codes = codes
+            combined = pd.concat([cache.frame, self.quote_df]).sort_index()
+            self.quote_df = combined.loc[combined.index.get_level_values("instrument").isin(codes)]
+            cache.store(key, combined)
+        else:
+            self.quote_df = cache.frame.loc[known.isin(codes)].copy()
+        self.trade_w_adj_price = False
 
     def _update_limit(self, limit_threshold):
         # Qlib calls this hook before constructing NumpyQuote. Check limits on

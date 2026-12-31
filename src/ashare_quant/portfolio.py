@@ -6,11 +6,19 @@ from math import fsum
 
 import pandas as pd
 from qlib.backtest.decision import Order, TradeDecisionWO
+from qlib.backtest.position import Position
 from qlib.strategy.base import BaseStrategy
 
 from .strategies._base import InsufficientCandidates
 from .exchange import ACTION_THRESHOLD, corporate_action, infer_action, rule_for
 from .risk import AccountRiskTracker, apply_liquidity_filter, apply_weight_cap
+
+
+class OrderedPosition(Position):
+    """Keep Qlib's valuation and account updates independent of the process hash seed."""
+
+    def get_stock_list(self):
+        return sorted(super().get_stock_list())
 
 
 def rank_portfolio(case, sample, signal_date, trade_date, *, scores_out=None,

@@ -1,21 +1,65 @@
 """Daily Qlib backtest with a fresh exchange, strategy and account for each case."""
 
 import warnings
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 import pandas as pd
 from qlib.contrib.evaluate import backtest_daily
+from qlib.config import C
 from qlib.data import D
 
 from .allocation import allocate, allocation_history
 from .config import BENCHMARKS, benchmark_code
-from .exchange import OpenExchange
-from .portfolio import PortfolioStrategy, rank_portfolio
+from .exchange import OpenExchange, QuoteCache
+from .portfolio import OrderedPosition, PortfolioStrategy, rank_portfolio
 from .provenance import case_digest
 from .qlib_ops import initialize
 from .risk import load_benchmark_ma, signal_risk_fields, signal_risk_history
 from .strategies._expressions import validate_expressions
+
+
+class SignalCache:
+    """Reuse complete panels only within one immutable period and rebalance grid."""
+
+    def __init__(self, max_bytes=32 * 2**20):
+        self.max_bytes = max_bytes
+        self.grid = None
+        self.panels = {}
+        self.size = 0
+
+    def lookup(self, grid, fields):
+        if grid != self.grid:
+            self.grid = grid
+            self.panels.clear()
+            self.size = 0
+        exact = self.panels.get(frozenset(fields))
+        if exact is not None:
+            return exact[fields].copy()
+        # Combine prior strategies only if their entire field sets were requested.
+        # An extra expression can extend Qlib's index on sparse histories.
+        columns = {}
+        index = None
+        for names, panel in self.panels.items():
+            if not names.issubset(fields):
+                continue
+            if index is not None and not index.equals(panel.index):
+                continue
+            index = panel.index
+            columns.update(panel.items())
+            if len(columns) == len(fields):
+                return pd.DataFrame({name: columns[name] for name in fields}, index=index)
+        return None
+
+    def store(self, samples):
+        size = int(samples.memory_usage(deep=True).sum())
+        if size > self.max_bytes:
+            return
+        if self.size + size > self.max_bytes:
+            self.panels.clear()
+            self.size = 0
+        self.panels[frozenset(samples.columns)] = samples.copy()
+        self.size += size
 
 
 @dataclass(frozen=True)
@@ -24,6 +68,12 @@ class Period:
     previous: pd.Timestamp
     history: int
     benchmark: pd.Series
+    signals: SignalCache | None = field(default=None, compare=False, repr=False)
+    quotes: QuoteCache | None = field(default=None, compare=False, repr=False)
+
+    def with_cache(self):
+        """Opt in for a sequence of accounts on this snapshot and window only."""
+        return replace(self, signals=SignalCache(), quotes=QuoteCache())
 
 
 def prepare_period(args, *, calendar_provider="LocalCalendarProvider"):
@@ -54,7 +104,7 @@ def prepare_period(args, *, calendar_provider="LocalCalendarProvider"):
     return Period(days, previous, first - 1, prices.astype(float).pct_change().iloc[1:])
 
 
-def load_signal_samples(case, signals, extra_fields=()):
+def load_signal_samples(case, signals, extra_fields=(), *, cache=None):
     """Load only the historical constituents and signal days requested."""
     # The factor converts the adjusted signal close into a share count.
     fields = ["$close", "$factor", *signal_risk_fields(getattr(case, "signal_risk", None)), *extra_fields]
@@ -65,6 +115,10 @@ def load_signal_samples(case, signals, extra_fields=()):
     members = D.list_instruments(D.instruments(case.universe), signals[0], signals[-1])
     if not members:
         raise ValueError(f"{case.universe} 在 {signals[0].date()} 起的区间内无历史成分")
+    if cache is not None:
+        cached = cache.lookup((str(C.dpm.provider_uri), case.universe, tuple(signals)), fields)
+        if cached is not None:
+            return members, cached
     chunks = []
     codes = sorted(members)
     for offset in range(0, len(codes), 500):
@@ -73,20 +127,22 @@ def load_signal_samples(case, signals, extra_fields=()):
         chunks.append(data.loc[data.index.get_level_values("datetime").isin(signals)])
     samples = pd.concat(chunks)
     samples = samples.loc[~samples.index.duplicated()].swaplevel().sort_index()
+    if cache is not None:
+        cache.store(samples)
     return members, samples
 
 
-def load_inputs(case, signals, interval, extra_fields=()):
+def load_inputs(case, signals, interval, extra_fields=(), *, cache=None):
     """Load ranking inputs once, extending the grid backwards for dynamic allocation."""
     if not getattr(case, "allocation", None):
-        return *load_signal_samples(case, signals, extra_fields), None
+        return *load_signal_samples(case, signals, extra_fields, cache=cache), None
     calendar = pd.DatetimeIndex(D.calendar(freq="day"))
     first = calendar.get_loc(signals[0])
     warmup = max(signal_risk_history(case.signal_risk), *(s.history for s in case.signals))
     periods = (case.allocation["window"] + interval) // interval
     prior = [i for i in range(first - periods * interval, first, interval) if i >= warmup]
     grid = calendar[prior].append(pd.DatetimeIndex(signals))
-    members, samples = load_signal_samples(case, grid, extra_fields)
+    members, samples = load_signal_samples(case, grid, extra_fields, cache=cache)
     history = allocation_history(case, calendar, grid, samples, first, interval)
     return members, samples, history
 
@@ -98,7 +154,7 @@ def make_plan(case, period, *, plan_dates_out=None, signal_risk_out=None, alloca
     required_history = max([*(s.history for s in case.signals), signal_risk_history(getattr(case, "signal_risk", None))])
     if required_history > period.history:
         raise ValueError(f"{period.previous.date()} 之前没有足够的历史交易日预热")
-    members, samples, history = load_inputs(case, signals, case.interval)
+    members, samples, history = load_inputs(case, signals, case.interval, cache=period.signals)
     bm_ma = load_benchmark_ma(getattr(case, "signal_risk", None), signals)
     plan, contributions, coverage = {}, [], []
     for signal_date, trade_date in zip(signals, trade_dates, strict=True):
@@ -162,6 +218,7 @@ def simulate(args, case, period, progress=None):
     strategy.signal_risk_events = signal_risk_events
     exchange = OpenExchange(
         start_time=days[0], end_time=days[-1], codes=codes,
+        quote_cache=period.quotes,
         open_cost=args.open_cost, close_cost=args.close_cost, min_cost=args.min_cost,
         slippage_bps=args.slippage_bps, min_slippage_ticks=args.min_slippage_ticks,
         max_participation=args.max_participation,
@@ -173,6 +230,7 @@ def simulate(args, case, period, progress=None):
                                 module=r"qlib\.utils\.index_data")
         daily, positions = backtest_daily(
             days[0], days[-1], strategy=strategy, account=args.cash,
+            pos_type=OrderedPosition,
             benchmark=period.benchmark.copy(), exchange_kwargs={"exchange": exchange},
         )
     if not daily.index.equals(days) or not np.isfinite(daily.to_numpy()).all():

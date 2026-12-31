@@ -294,6 +294,8 @@ def _execute(args, progress, raw, run_id, name, batch):
                 period = prepare_period(current)
             except Exception as exc:
                 prep_error = str(exc)
+        if prep_error is None and len(tasks) > 1:
+            period = period.with_cache()
         for index, (key, case, change) in enumerate(tasks):
             out = root / "cases" / key
             if change:
