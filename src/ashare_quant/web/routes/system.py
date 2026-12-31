@@ -17,7 +17,7 @@ MAX_STRATEGIES = 8
 STATIC_ASSETS = frozenset({
     "index.html", "app.js", "benchmark.js", "batch.js", "robustness.js",
     "market.js", "quality.js", "attribution.js", "management.js",
-    "requests.js", "comparison.js", "backtest-form.js", "account-view.js",
+    "http.js", "backtest-views.js", "comparison.js", "backtest-form.js", "account-view.js",
     "factor-lab.js", "factor-charts.js", "factor-create.js",
     "factor.js", "factor-ai.js", "candidates.js", "combinations.js",
     "overview.js", "regimes.js", "daily.js", "screening.js",

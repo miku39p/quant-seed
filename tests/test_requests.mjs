@@ -61,7 +61,8 @@ test('a superseded page cannot render late or unregister its replacement', async
   for (const r of requests) r.resolve(r.path);
   await assert.rejects(second,{name:'AbortError'});
   assert.deepEqual(await Promise.all([positions,last]),['/api/positions?page=1','/api/orders?page=3']);
-  assert.equal(vm.runInContext('pageReads.size',ctx),0);
+  vm.runInContext('navRequests.abortAll()',ctx);
+  assert.equal(requests[3].signal.aborted,false);
 });
 
 test('all HTTP verbs share validation errors and JSON headers',async()=>{

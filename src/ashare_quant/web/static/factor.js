@@ -411,7 +411,7 @@ async function renderFactorManagePage(current, tabParam, focusId = null) {
     const btn = e.target.closest('button[data-tab]');
     if (!btn) return;
     if (factorFilter.tab === btn.dataset.tab) return;
-    cancelPageReads();
+    navRequests.abortAll();
     focusId = null;
     factorFilter.tab = btn.dataset.tab;
     history.replaceState(null, '', '#factor/' + factorFilter.tab);

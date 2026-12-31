@@ -76,7 +76,7 @@ function memorySummary(report) {
     <b>选题依据</b><p>${esc(report.rationale)}</p>
     <p>样本内截至 ${esc(market.date)} · 市场状态 ${esc(market.label)} · 近 ${memory.days} 天参考 ${memory.total} 条不同公式</p>
     ${memory.total ? `<p>${outcomes.join(' · ')}</p>
-      <details><summary>查看本轮使用的研究记忆</summary>
+      <details data-memory="${esc(report.job)}"><summary>查看本轮使用的研究记忆</summary>
         ${[memory.families, memory.regimes].map(groups => `<p>${Object.entries(groups).map(([name, stats]) =>
           esc(name) + ' · 样本内通过 ' + stats.passed + ' / ' + stats.total).join('　')}</p>`).join('')}
         ${memory.examples.map(item => `<p><code>${esc(item.expression)}</code> · ${esc(item.result)}</p>`).join('')}
@@ -114,10 +114,12 @@ function reportCard(report, retryable, expanded) {
 export function dailyPage(current, container, job = null) {
   let view = 'current', query = '';
   let state, timer, stopped = false, saving = false, editing = false, pageNumber = 1, sequence = 0;
+  const req = typeof createRequestScope === 'function' ? createRequestScope() : null;
   const mounted = () => !stopped && current === version && container.isConnected;
   dispose = () => {
     stopped = true;
     clearTimeout(timer);
+    req?.abortAll();
     container.removeEventListener('click', handleAction);
   };
 
@@ -127,19 +129,22 @@ export function dailyPage(current, container, job = null) {
     if (document.hidden || (filter && (filter.contains(document.activeElement) || filter.elements.query.value !== query))) {
       timer = setTimeout(poll, 3000);
     } else {
-      refresh();
+      refresh(true);
     }
   }
 
-  async function refresh() {
+  async function refresh(background = false) {
     const request = ++sequence;
     clearTimeout(timer);
     try {
       const params = new URLSearchParams({page:pageNumber, view, q:query});
       if (job) params.set('job',job);
-      const data = await api(endpoint + '?' + params);
+      const data = await api(endpoint + '?' + params, undefined, undefined, {
+        signal: req?.next('list'), priority: background ? 'low' : undefined
+      });
       if (!mounted() || sequence !== request || editing) return;
       const open = new Set([...container.querySelectorAll('[data-report][open]')].map(node => node.dataset.report));
+      const openMemory = new Set([...container.querySelectorAll('[data-memory][open]')].map(node => node.dataset.memory));
       const firstLoad = !state;
       state = data;
       const {plan, market, enabled, reports, pinned} = data;
@@ -149,6 +154,9 @@ export function dailyPage(current, container, job = null) {
         container.innerHTML = `<div class="row"><a href="#research">← 研究总览</a><a href="#factor/daily">全部日报 →</a></div>
           <h1 class="title">研究日报</h1>` + (report ? reportCard(report, false, firstLoad || open.has(job)) :
           '<section class="empty">找不到这份日报。</section>');
+        for (const el of container.querySelectorAll('[data-memory]')) {
+          if (openMemory.has(el.dataset.memory)) el.open = true;
+        }
         if (report && active(report)) timer = setTimeout(poll, 3000);
         return;
       }
@@ -186,6 +194,9 @@ export function dailyPage(current, container, job = null) {
           open.has(report.job) || (firstLoad && i === 0))).join('') || '<section class="empty">当前条件下暂无研究日报。</section>'}
         <div class="tools list">${pageNumber > 1 ? '<button data-action="prev">上一页</button>' : ''}
           ${data.more ? '<button data-action="next">下一页</button>' : ''}</div>`;
+      for (const el of container.querySelectorAll('[data-memory]')) {
+        if (openMemory.has(el.dataset.memory)) el.open = true;
+      }
       const filter = $('reportFilter');
       filter.onsubmit = event => {
         event.preventDefault();
@@ -198,6 +209,7 @@ export function dailyPage(current, container, job = null) {
       if (reports.some(active)) timer = setTimeout(poll, 3000);
       else if (automatic && pageNumber === 1) timer = setTimeout(poll, 60000);
     } catch (error) {
+      if (typeof isAbortError === 'function' && isAbortError(error)) return;
       if (mounted()) notice(error.message);
     }
   }

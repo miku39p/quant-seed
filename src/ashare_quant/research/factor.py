@@ -420,8 +420,9 @@ def evaluate_factor(
     from .. import qlib_ops
 
     with qlib_ops.session(provider_uri=str(data.resolve())):
+        scorer = _prepare_scorer(days, left, dict(key=key, params=params))
         for a, b, members in _blocks(spans, codes, left, right):
-            factor_mat, meta = _score_matrix(data, days, codes, spans, a, b, key, params)
+            factor_mat, meta = next(_block_scores(days, codes, spans, a, b, [scorer]))
             labels = forward_returns(data, days, codes, a, b, horizons)
             total_constituent_days += int(members.sum())
             factor_valid_days += int((members & np.isfinite(factor_mat)).sum())

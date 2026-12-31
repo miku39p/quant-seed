@@ -1,13 +1,5 @@
 'use strict';
 
-function money(value, digits=2){
-  if(value==null || value==='' || !Number.isFinite(+value))return '—';
-  return Number(value).toLocaleString('zh-CN',{minimumFractionDigits:digits,maximumFractionDigits:digits});
-}
-function shares(value){
-  if(value==null || value==='')return '—';
-  return +value>0 && +value<0.01 ? '&lt;0.01' : num(value);
-}
 function accountTable(name,rows,all){
   const positions=name==='positions';
   const headings=positions?['证券','股数','含费成本/股','市值','占比']:
@@ -275,7 +267,7 @@ async function detail(c){
     else $('allDays').onclick=()=>{all=!all;load('orders');};
     const records=container.querySelector('.records');
     if(!total){
-      cancelPageRead(name);
+      navRequests.abort(name);
       records.innerHTML=`<div class="empty">${index<0?'尚未开始交易':positions?'当日收盘空仓':'当日没有委托'}</div>`;
       return;
     }

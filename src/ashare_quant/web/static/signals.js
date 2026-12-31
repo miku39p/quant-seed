@@ -287,7 +287,7 @@ async function signalsPage(current, id, event){
     refreshing = true;
     const previous = records;
     try {
-      const latest = await api(signalRecordsApi + '?records=1');
+      const latest = await api(signalRecordsApi + '?records=1', undefined, undefined, {priority: 'low'});
       if (current === version && !pending && !dialog.open && records === previous &&
           JSON.stringify(records) !== JSON.stringify(latest.records)) {
         records = latest.records;

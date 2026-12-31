@@ -115,7 +115,7 @@ function homeChart(initial,list){
     for(const button of picker.querySelectorAll('button'))button.setAttribute('aria-pressed',+button.value===period);
     // Invalidate pending series requests before replacing the chart.
     ++version;
-    cancelPageReads();
+    navRequests.abortAll();
     dispose?.();dispose=null;
     page.querySelector('.hero').outerHTML=hero(next);
     $('fallback').textContent='正在读取曲线…';

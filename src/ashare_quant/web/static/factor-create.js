@@ -43,7 +43,8 @@ function bindFactorPicker(savedKeysList, onSelection) {
   document.addEventListener('pointerdown', event => {
     if (!picker.contains(event.target)) picker.open = false;
   }, {signal: listeners.signal});
-  dispose = () => listeners.abort();
+  const previous = dispose;
+  dispose = () => { previous?.(); listeners.abort(); };
 
   function filterChoices() {
     const query = cSearch.value.trim().toLowerCase();

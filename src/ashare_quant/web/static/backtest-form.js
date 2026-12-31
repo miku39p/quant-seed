@@ -72,7 +72,10 @@ async function refreshModels(){
   loadingModelsFor=current;
   let next;
   try{
-    next=await api('models');
+    next=await api('models',undefined,undefined,{priority:'low',signal:pollRequests.next('models')});
+  }catch(error){
+    if(isAbortError(error))return;
+    throw error;
   }finally{
     if(loadingModelsFor===current)loadingModelsFor=undefined;
   }

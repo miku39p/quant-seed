@@ -7,24 +7,28 @@ const periodLabel = (p,i) => `第 ${i+1} 段 · ${esc(p.actual_start)} 至 ${esc
 
 function watch(current, path, render){
   let stopped=false, timer;
-  dispose=()=>{stopped=true;clearTimeout(timer);};
-  async function tick(){
+  const req=typeof createRequestScope==='function'?createRequestScope():null;
+  dispose=()=>{stopped=true;clearTimeout(timer);req?.abortAll();};
+  async function tick(background=false){
     if(stopped||current!==version)return;
     if(!document.hidden){
       try{
-        const result=await api(path);
+        const result=await api(path,undefined,undefined,{
+          signal:req?.next('poll'),priority:background?'low':undefined
+        });
         if(stopped||current!==version)return;
         render(result);
         if(!(Array.isArray(result)?result:[result]).some(pending))return;
       }catch(error){
+        if(typeof isAbortError==='function'&&isAbortError(error))return;
         if(stopped||current!==version)return;
         notice(error.message);
         if(error.message.includes('找不到结果'))return;
       }
     }
-    timer=setTimeout(tick,2500);
+    timer=setTimeout(()=>tick(true),2500);
   }
-  tick();
+  tick(false);
 }
 
 export function screenList(current,container){
@@ -172,6 +176,7 @@ function formPage(history,previous,ideas=[],candidates=[]){
   const source=()=>sources.find(s=>s.value===$('screenSource').value);
   const settings=new Map();
   let checkTimer, checkSeq=0, exactKeys=new Set();
+  const checkReq=typeof createRequestScope==='function'?createRequestScope():null;
   function periodsValidSilent(){
     const rows=[...$('periods').children];
     return rows.length>0&&rows.every(row=>{
@@ -191,6 +196,7 @@ function formPage(history,previous,ideas=[],candidates=[]){
   }
   function clearDupUI(){
     ++checkSeq;
+    checkReq?.abort('check');
     exactKeys=new Set();
     $('dupSummary').hidden=true;
     $('dupSummary').innerHTML='';
@@ -208,7 +214,8 @@ function formPage(history,previous,ideas=[],candidates=[]){
     checkTimer=setTimeout(async()=>{
       const seq=++checkSeq;
       try{
-        const res=await api(endpoint+'/check',buildPayload());
+        const signal=checkReq?.next('check');
+        const res=await (signal?api(endpoint+'/check',buildPayload(),undefined,{signal}):api(endpoint+'/check',buildPayload()));
         if(seq!==checkSeq||!form.isConnected)return;
         exactKeys=new Set();
         for(const item of res.items){
@@ -241,7 +248,8 @@ function formPage(history,previous,ideas=[],candidates=[]){
           $('skipDupWrap').hidden=true;
           $('skipDuplicates').checked=false;
         }
-      }catch{
+      }catch(err){
+        if(typeof isAbortError==='function'&&isAbortError(err))return;
         if(seq===checkSeq&&form.isConnected)clearDupUI();
       }
     },300);
@@ -281,7 +289,7 @@ function formPage(history,previous,ideas=[],candidates=[]){
     scheduleCheck();
   });
   const stopPicker=dispose;
-  dispose=()=>{stopPicker?.();clearTimeout(checkTimer);};
+  dispose=()=>{stopPicker?.();clearTimeout(checkTimer);checkReq?.abortAll();};
   form.addEventListener('periodchange',()=>{preview();scheduleCheck();});
   periodPreview();
   form.oninput=e=>{

@@ -520,6 +520,7 @@ async function paperPage(current, mode, id){
   let removeChart = null, cursor = null, dayIndex = curve.length-1, bookRequest = 0, shownIndex = null;
   let bookTimer = null, syncingTimeline = false, draggingGraph = false;
   const sessionCache = new Map();
+  const req = typeof createRequestScope === 'function' ? createRequestScope() : null;
   const previousDispose = dispose;
   const finishGraphDrag = () => {
     if (!draggingGraph) return;
@@ -530,6 +531,7 @@ async function paperPage(current, mode, id){
   window.addEventListener('pointercancel', finishGraphDrag);
   dispose = () => {
     previousDispose?.();
+    req?.abortAll();
     observer.disconnect();
     removeChart?.();
     clearTimeout(bookTimer);
@@ -602,12 +604,16 @@ async function paperPage(current, mode, id){
     error.hidden = true;
     select.disabled = true;
     try{
-      const result = next === account.benchmark ? null : await api(base + 'history?benchmark=' + encodeURIComponent(next));
+      const signal = req?.next('benchmark');
+      const result = next === account.benchmark ? null : await (signal
+        ? api(base + 'history?benchmark=' + encodeURIComponent(next), undefined, undefined, {signal})
+        : api(base + 'history?benchmark=' + encodeURIComponent(next)));
       if(!live()) return;
       benchNav = result ? result.curve.map(c=>c.benchmark_nav) : curve.map(c=>c.benchmark_nav);
       benchCode = next;
       drawChart();
     }catch(err){
+      if(typeof isAbortError === 'function' && isAbortError(err)) return;
       if(!live()) return;
       error.hidden = false;
       error.textContent = err.message + ' 已保留原基准。';
@@ -624,10 +630,26 @@ async function paperPage(current, mode, id){
 
   async function refreshAccountView({automatic=false}={}){
     const selected = benchCode;
-    const [nextDesk, nextHistory, nextDetail, comparison] = await Promise.all([
-      api('paper'), api(base+'history'), api(`paper/accounts/${key}`),
-      selected === account.benchmark ? null : api(base+'history?benchmark='+encodeURIComponent(selected))
-    ]);
+    const reqOpt = channel => {
+      const signal = req?.next(channel);
+      return signal ? {signal, ...(automatic ? {priority:'low'} : {})} : undefined;
+    };
+    const get = (path, channel) => {
+      const opt = reqOpt(channel);
+      return opt ? api(path, undefined, undefined, opt) : api(path);
+    };
+    let nextDesk, nextHistory, nextDetail, comparison;
+    try {
+      [nextDesk, nextHistory, nextDetail, comparison] = await Promise.all([
+        get('paper', 'refresh-paper'),
+        get(base+'history', 'refresh-history'),
+        get(`paper/accounts/${key}`, 'refresh-detail'),
+        selected === account.benchmark ? null : get(base+'history?benchmark='+encodeURIComponent(selected), 'refresh-bench')
+      ]);
+    } catch (err) {
+      if (typeof isAbortError === 'function' && isAbortError(err)) return;
+      throw err;
+    }
     if (!live() || selected !== benchCode || $('benchmark').disabled) return;
     if (comparison && comparison.curve.at(-1)?.day !== nextHistory.curve.at(-1)?.day) return;
     // Don't interrupt input method composition or a review submission during catch-up.
@@ -667,7 +689,8 @@ async function paperPage(current, mode, id){
       metric('下一信号日', esc(account.next_signal || '待日历更新'), until),
       metric('下一调仓日', esc(account.next_execution || '待日历更新'), '按交易日历推算'),
     ].join('');
-    $('paperUpcoming').innerHTML = account.upcoming.length ? `<details class="list"><summary>查看后续信号日期</summary>
+    const upcomingOpen = Boolean($('paperUpcoming').querySelector?.('details')?.open);
+    $('paperUpcoming').innerHTML = account.upcoming.length ? `<details class="list" data-details-key="paper-upcoming" ${upcomingOpen ? 'open' : ''}><summary>查看后续信号日期</summary>
       ${table(['收盘信号日','预计执行日'], account.upcoming.map(row => [esc(row.signal), esc(row.execution || '待日历更新')]), '')}</details>` : '';
     const autoError = $('paperAutoError');
     autoError.hidden = !account.error;
@@ -775,6 +798,7 @@ async function paperPage(current, mode, id){
     const row = curve[i], seq = ++bookRequest;
     const cacheKey = `${row.day}@${row.snapshot}`;
     if(sessionCache.has(cacheKey)){
+      req?.abort('book');
       renderBook(row, sessionCache.get(cacheKey));
       return;
     }
@@ -782,7 +806,10 @@ async function paperPage(current, mode, id){
     $('balance').replaceChildren();
     $('positions').innerHTML = '<p>正在读取…</p>';
     $('orders').replaceChildren();
-    const s = await api(base+'session?day='+row.day);
+    const signal = req?.next('book');
+    const s = await (signal
+      ? api(base+'session?day='+row.day, undefined, undefined, {signal})
+      : api(base+'session?day='+row.day));
     if(!live()||seq!==bookRequest) return;
     sessionCache.set(cacheKey, s);
     renderBook(row, s);
@@ -820,11 +847,17 @@ async function paperPage(current, mode, id){
     if(debounce && !sessionCache.has(cacheKey)){
       bookTimer = setTimeout(() => {
         bookTimer = null;
-        book(i).catch(err=>{ if(live()) notice(err.message); });
+        book(i).catch(err=>{
+          if(typeof isAbortError === 'function' && isAbortError(err)) return;
+          if(live()) notice(err.message);
+        });
       }, 100);
       return;
     }
-    book(i).catch(err=>{ if(live()) notice(err.message); });
+    book(i).catch(err=>{
+      if(typeof isAbortError === 'function' && isAbortError(err)) return;
+      if(live()) notice(err.message);
+    });
   }
   $('date').onclick = () => showCalendar(dates, calendarDays(), dayIndex, selectDay,
     '高亮带点的日期有调仓或操作，灰色日期不可选');

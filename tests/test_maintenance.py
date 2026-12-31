@@ -288,3 +288,86 @@ class OptimizationTests(unittest.TestCase):
                 "待筛候选": "pending",
             })
             self.assertNotIn("归档候选", by_title)
+
+    def test_batched_score_matrices_matches_single_and_reduces_feature_loads(self):
+        import numpy as np
+        from qlib.data import D
+
+        from ashare_quant.quality import calendar, membership
+        from ashare_quant.research import factor as factor_mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "snap"
+            make_snapshot(root)
+            days = calendar(root)
+            spans = membership(root, "csi300", days)
+            codes = sorted(spans)
+            items = [
+                {"key": "momentum", "params": {"lookback": 2}},
+                {"key": "reversal", "params": {"lookback": 2}},
+                {"key": "ma_deviation", "params": {"lookback": 3}},
+            ]
+            # Compare the shared panel with independent per-factor reads.
+            with qlib_ops.session(provider_uri=str(root.resolve())):
+                scorers = [factor_mod._prepare_scorer(days, 4, item) for item in items]
+                batched = list(factor_mod._block_scores(days, codes, spans, 4, len(days), scorers))
+            for item, (b_mat, b_meta) in zip(items, batched, strict=True):
+                s_mat, s_meta = factor_mod._score_matrix(
+                    root, days, codes, spans, 4, len(days), item["key"], item["params"]
+                )
+                np.testing.assert_array_equal(b_mat, s_mat)
+                self.assertEqual(b_meta, s_meta)
+
+            # evaluate_correlation batches D.features once per chunk instead of N times per chunk.
+            feature_calls = 0
+            orig_features = D.features
+
+            def counting_features(*args, **kwargs):
+                nonlocal feature_calls
+                feature_calls += 1
+                return orig_features(*args, **kwargs)
+
+            block_size = max(1, len(codes) * 2)  # 2 days per chunk across days[4..end]
+            with patch.object(factor_mod, "BLOCK_CELLS", block_size):
+                expected_chunks = len(list(factor_mod._blocks(spans, codes, 4, len(days))))
+            with patch.object(D, "features", counting_features), patch.object(factor_mod, "BLOCK_CELLS", block_size):
+                result = factor_mod.evaluate_correlation(
+                    root, items=items, universe="csi300", start=days[4], end=days[-1]
+                )
+            self.assertGreaterEqual(expected_chunks, 2)
+            self.assertEqual(len(result["items"]), 3)
+            self.assertEqual(feature_calls, expected_chunks)
+
+    def test_candidates_and_screening_split_reexports(self):
+        from ashare_quant.web import candidates_lifecycle, screening, screening_plan
+
+        self.assertIs(candidates._hydrate, candidates_lifecycle._hydrate)
+        self.assertIs(candidates._index_screens, candidates_lifecycle._index_screens)
+        self.assertIs(screening.prepare, screening_plan.prepare)
+        self.assertIs(screening.check, screening_plan.check)
+        self.assertIs(screening._rules, screening_plan._rules)
+        self.assertEqual(screening.STANDARD_SOURCE, screening_plan.STANDARD_SOURCE)
+
+    def test_index_html_static_assets_are_all_served(self):
+        import re
+        from starlette.testclient import TestClient
+
+        from ashare_quant.cli import parse_args
+        from ashare_quant.web import app as web_app
+
+        with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
+            root = Path(tmp) / "snap"
+            make_snapshot(root)
+            client = TestClient(
+                web_app.create_app(parse_args(["serve", "--data", str(root)])),
+                base_url="http://127.0.0.1:8765",
+            )
+            index = client.get("/")
+            self.assertEqual(index.status_code, 200)
+            refs = re.findall(r'(?:src|href)="(/static/[^"]+)"', index.text)
+            self.assertGreaterEqual(len(refs), 18)
+            for ref in refs:
+                with self.subTest(asset=ref):
+                    resp = client.get(ref)
+                    self.assertEqual(resp.status_code, 200, f"{ref} returned {resp.status_code}")
+                    self.assertTrue(resp.text.strip(), f"{ref} body is empty")

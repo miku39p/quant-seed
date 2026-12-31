@@ -325,7 +325,7 @@ class WebTests(unittest.TestCase):
         cat = json.loads(body)
         self.assertIn("momentum", cat["signals"])
         self.assertIn("double_ma", cat["signals"])
-        for script in ("requests.js", "comparison.js", "backtest-form.js", "account-view.js",
+        for script in ("http.js", "backtest-views.js", "comparison.js", "backtest-form.js", "account-view.js",
                        "factor-lab.js", "factor-charts.js", "factor-create.js", "factor.js"):
             self.assertEqual(self.request("/static/" + script)[0], 200, script)
 
