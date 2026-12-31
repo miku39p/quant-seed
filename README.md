@@ -142,7 +142,9 @@ node --test tests/*.mjs
 
 [持续集成](.github/workflows/ci.yml)在推送分支和提交拉取请求时，仅使用 Python 3.12 运行 Ruff 和 Python 单元测试。Ruff 检查导入、语法、未定义名称、未使用变量和部分常见逻辑错误，跳过 Qlib 子模块及运行目录。单独验证一个模块可运行 `uv run --locked python -m unittest tests.test_market -v`。
 
-复测性能时，用同一份行情快照和依赖环境运行[基准脚本](scripts/benchmark.py)。脚本在临时目录中测量沪深 300 单因子检验、三因子相关性、每日调仓的动量回测和 5 万条合成任务的队列查询。输出为耗时中位数和结果摘要，计时不含生成测试任务和计算摘要的时间。
+浏览器性能复测见[前端性能报告与复测步骤](docs/frontend-performance.md)。可用 Playwright 和无头 Chromium 对比多个本地 Git 提交的页面耗时、请求取消、大列表渲染和轮询内存。测试使用合成响应，无需切换分支或连接业务数据库。
+
+复测后端性能时，用同一份行情快照和依赖环境运行[基准脚本](scripts/benchmark.py)。脚本在临时目录中测量沪深 300 单因子检验、三因子相关性、每日调仓的动量回测和 5 万条合成任务的队列查询。输出为耗时中位数和结果摘要，计时不含生成测试任务和计算摘要的时间。
 
 ```bash
 uv run --locked python scripts/benchmark.py --config configs/strategies/compare.json --data data/qlib/2026-12-14 --start 2025-01-01 --end 2025-12-31
