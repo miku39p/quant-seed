@@ -188,7 +188,7 @@ function reportView(report){
       <p>${members.length} 个候选 · 每组 ${rules.size} 个 · 最多 ${rules.limit} 个方案 · |相关系数| ≤ ${rules.correlation}</p>
       <p>${methods[rules.method]}${dynamic} · 单策略权重上限 ${rules.cap}%</p>
       ${windows.map((w,i)=>`<p>${i?'样本外':'样本内'} · ${esc(w.actual_start)} 至 ${esc(w.actual_end)} · ${w.trading_days} 日</p>`).join('')}
-      <details class="list"><summary>候选来源与锁定公式</summary>
+      <details class="list" data-details-key="combo-members"><summary>候选来源与锁定公式</summary>
         ${members.map(m=>`<p><b>${esc(m.title)}</b> · 选 ${m.count} 只 · <a href="#factor/screen/${esc(m.job)}">原筛选截至 ${esc(m.end)} ↗</a>
         <br><code>${esc(m.expression)}</code></p>`).join('')}</details>
     </section>`;
@@ -221,21 +221,43 @@ function reportView(report){
 
 export async function combinationPage(current,id){
   if(!id){
-    const {groups,reports,days}=await api(endpoint);
+    const signal=typeof navRequests!=='undefined'?navRequests.next('combinations-list'):undefined;
+    let res;
+    try{
+      res=await (signal?api(endpoint,undefined,undefined,{signal}):api(endpoint));
+    }catch(error){
+      if(typeof isAbortError==='function'&&isAbortError(error))return;
+      throw error;
+    }
     if(current!==version)return;
+    const {groups,reports,days}=res;
     page.innerHTML=home(groups,reports);
     bindForm(current,groups,days);
     return;
   }
+  const req=typeof createRequestScope==='function'?createRequestScope():null;
   let timer,removeChart;
-  dispose=()=>{clearTimeout(timer);removeChart?.();};
-  const later=()=>setTimeout(()=>update(true).catch(error=>{if(current===version)notice(error.message);}),2000);
+  dispose=()=>{clearTimeout(timer);req?.abortAll();removeChart?.();};
+  const later=()=>setTimeout(()=>update(true).catch(error=>{
+    if(typeof isAbortError==='function'&&isAbortError(error))return;
+    if(current===version)notice(error.message);
+  }),2000);
   async function update(poll=false){
     if(current!==version)return;
     if(poll&&document.hidden){timer=later();return;}
-    const report=await api(endpoint+'/'+encodeURIComponent(id));
+    let report;
+    try{
+      const signal=req?.next('report');
+      const reqOpts=signal?{signal,...(poll?{priority:'low'}:{})}:undefined;
+      report=await (reqOpts?api(endpoint+'/'+encodeURIComponent(id),undefined,undefined,reqOpts):api(endpoint+'/'+encodeURIComponent(id)));
+    }catch(error){
+      if(typeof isAbortError==='function'&&isAbortError(error))return;
+      throw error;
+    }
     if(current!==version)return;
+    const ui=typeof captureUiState==='function'?captureUiState(page):null;
     page.innerHTML=reportView(report);
+    if(typeof restoreUiState==='function')restoreUiState(page,ui);
     if(pending(report))timer=later();
     else{
       bindTracking(current,id);

@@ -36,6 +36,8 @@ test('lab parameters are scoped to their card and blank bounds stay absent',asyn
   const card={querySelector:selector=>({value:fields[selector.slice(16,-1)]})};
   const input={dataset:{labParamName:'lookback'},closest:()=>card};
   const ctx=vm.createContext({$:()=>null,params,notice(){},document:{querySelectorAll:()=>[input]}});
+  vm.runInContext(await read('factor-charts'),ctx);
+  vm.runInContext(await read('factor-lab'),ctx);
   vm.runInContext(await read('factor'),ctx);
   vm.runInContext("labState.draft={tree:{kind:'param',name:'lookback'},parameters:params}",ctx);
   const draft=ctx.labCollectDraft();

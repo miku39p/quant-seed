@@ -70,10 +70,9 @@ def _member_matrix(spans, codes, signal_left, signal_right):
     return mask
 
 
-def _score_matrix(data, days, codes, spans, signal_left, signal_right, name, params):
-    from ..qlib_ops import initialize
-    from qlib.data import D
-
+def _resolve_score_spec(days, signal_left, name, params):
+    if not known_signal(name):
+        raise ValueError(f"未知评分信号：{name}")
     cls = load_signal(name)
     meta_disp = display_signal(name, cls.parameters)
     resolved = _validate_params(meta_disp["parameters"], params)
@@ -82,8 +81,35 @@ def _score_matrix(data, days, codes, spans, signal_left, signal_right, name, par
     if signal_left < warmup:
         raise ValueError(f"信号起始日 {days[signal_left]} 之前不足 {warmup} 个交易日预热，请延后开始日期或减小窗口参数")
     field_map = cls.fields(args)
+    desc = cls.description(args) if hasattr(cls, "description") else meta_disp.get("description", "")
+    meta = {
+        "key": name,
+        "title": meta_disp.get("title", name),
+        "description": desc,
+        "direction": "分数越高表示策略买入优先级越高",
+        "expression": "; ".join(f"{k}={v}" for k, v in field_map.items()) if field_map else "$close",
+        "params": resolved,
+    }
+    return {"cls": cls, "args": args, "field_map": field_map, "meta": meta}
+
+
+def _resolve_score_specs(days, signal_left, items):
+    specs = [_resolve_score_spec(days, signal_left, item["key"], item["params"]) for item in items]
+    all_fields = list(dict.fromkeys(expr for spec in specs for expr in spec["field_map"].values()))
+    return specs, all_fields
+
+
+def _score_matrices(data, days, codes, spans, signal_left, signal_right, specs, *, validated=False):
+    if not specs:
+        return []
+    from ..qlib_ops import initialize
+    from qlib.data import D
+
     initialize(provider_uri=str(Path(data).resolve()))
-    validate_expressions(field_map.values())
+    qlib_fields = list(dict.fromkeys(["$close", *(expr for spec in specs for expr in spec["field_map"].values())]))
+    if not validated:
+        validate_expressions(qlib_fields[1:])
+
     signal_dates = pd.DatetimeIndex(days[signal_left:signal_right])
     # Reuse the validated membership intervals for coverage and scoring. Pass
     # explicit spans so Qlib does not parse the stock list a second time.
@@ -95,7 +121,6 @@ def _score_matrix(data, days, codes, spans, signal_left, signal_right, name, par
         if window:
             members[code] = window
 
-    qlib_fields = list(dict.fromkeys(["$close", *field_map.values()]))
     chunks = []
     member_codes = sorted(members)
     for offset in range(0, len(member_codes), 500):
@@ -105,39 +130,45 @@ def _score_matrix(data, days, codes, spans, signal_left, signal_right, name, par
             chunks.append(df.loc[df.index.get_level_values("datetime").isin(signal_dates)])
 
     t_count = signal_right - signal_left
-    scores = np.full((t_count, len(codes)), np.nan, dtype=np.float64)
+    matrices = [np.full((t_count, len(codes)), np.nan, dtype=np.float64) for _ in specs]
     if chunks:
         samples = pd.concat(chunks)
         samples = samples.loc[~samples.index.duplicated()].swaplevel().sort_index()
         code_to_col = {code: idx for idx, code in enumerate(codes)}
+        by_day = {ts: group.droplevel(0) for ts, group in samples.groupby(level=0, sort=False)}
         for row_idx, ts in enumerate(signal_dates):
-            if ts not in samples.index:
+            day_raw = by_day.get(ts)
+            if day_raw is None:
                 continue
-            day_raw = samples.loc[ts]
-            if isinstance(day_raw, pd.Series):
-                day_raw = day_raw.to_frame().T
-            day_df = pd.DataFrame({"close": day_raw["$close"]}, index=day_raw.index)
-            for col_name, expr in field_map.items():
-                day_df[col_name] = day_raw[expr]
-            valid = day_df.loc[np.isfinite(day_df["close"]) & (day_df["close"] > 0)]
-            if valid.empty:
+            close_vals = day_raw["$close"].to_numpy(dtype=np.float64, copy=False)
+            valid_mask = np.isfinite(close_vals) & (close_vals > 0)
+            if not valid_mask.any():
                 continue
-            day_scores = cls.score(valid, args).reindex(valid.index)
-            for inst, val in day_scores.items():
-                col = code_to_col.get(inst)
-                if col is not None and np.isfinite(val):
-                    scores[row_idx, col] = float(val)
+            valid_raw = day_raw.loc[valid_mask]
+            valid_cols = np.fromiter(
+                (code_to_col.get(inst, -1) for inst in valid_raw.index),
+                dtype=np.intp,
+                count=len(valid_raw.index),
+            )
+            in_universe = valid_cols >= 0
+            close_series = valid_raw["$close"]
+            for spec, scores in zip(specs, matrices):
+                data_cols = {"close": close_series}
+                for col_name, expr in spec["field_map"].items():
+                    data_cols[col_name] = valid_raw[expr]
+                day_df = pd.DataFrame(data_cols, index=valid_raw.index)
+                day_scores = spec["cls"].score(day_df, spec["args"]).reindex(valid_raw.index)
+                vals = day_scores.to_numpy(dtype=np.float64, copy=False)
+                keep = in_universe & np.isfinite(vals)
+                if keep.any():
+                    scores[row_idx, valid_cols[keep]] = vals[keep]
 
-    desc = cls.description(args) if hasattr(cls, "description") else meta_disp.get("description", "")
-    meta = {
-        "key": name,
-        "title": meta_disp.get("title", name),
-        "description": desc,
-        "direction": "分数越高表示策略买入优先级越高",
-        "expression": "; ".join(f"{k}={v}" for k, v in field_map.items()) if field_map else "$close",
-        "params": resolved,
-    }
-    return scores, meta
+    return [(mat, spec["meta"]) for mat, spec in zip(matrices, specs)]
+
+
+def _score_matrix(data, days, codes, spans, signal_left, signal_right, name, params):
+    spec = _resolve_score_spec(days, signal_left, name, params)
+    return _score_matrices(data, days, codes, spans, signal_left, signal_right, [spec])[0]
 
 
 def _rank_average(values):
@@ -373,10 +404,12 @@ def evaluate_factor(
     samples = {h: _Horizon(groups) for h in horizons}
     from .. import qlib_ops
 
-    item = dict(key=key, params=params)
+    specs, all_fields = _resolve_score_specs(days, left, [dict(key=key, params=params)])
+    meta = specs[0]["meta"]
     with qlib_ops.session(provider_uri=str(data.resolve())):
+        validate_expressions(all_fields)
         for a, b, members in _blocks(spans, codes, left, right):
-            factor_mat, meta = _item_scores(data, days, codes, spans, a, b, item)
+            factor_mat, _ = _score_matrices(data, days, codes, spans, a, b, specs, validated=True)[0]
             labels = forward_returns(data, days, codes, a, b, horizons)
             total_constituent_days += int(members.sum())
             factor_valid_days += int((members & np.isfinite(factor_mat)).sum())
@@ -462,22 +495,25 @@ def evaluate_correlation(data, *, items, universe="csi300", start, end, threshol
     rank_days = np.zeros((n, n), dtype=int)
     pear_days = np.zeros((n, n), dtype=int)
     overlap_sum = np.zeros((n, n), dtype=int)
+    specs, all_fields = _resolve_score_specs(days, left, parsed)
     metas = []
+    for i, spec in enumerate(specs):
+        meta = spec["meta"]
+        label = meta["title"]
+        if any(m["label"] == label for m in metas):
+            label += f"（{i + 1}）"
+        metas.append(dict(key=meta["key"], label=label, title=meta["title"], params=meta["params"]))
+
     with qlib_ops.session(provider_uri=str(data.resolve())):
+        validate_expressions(all_fields)
         for a, b, members in _blocks(spans, codes, left, right):
             total += int(members.sum())
             matrices = []
-            for i, item in enumerate(parsed):
-                scores, meta = _item_scores(data, days, codes, spans, a, b, item)
+            scored = _score_matrices(data, days, codes, spans, a, b, specs, validated=True)
+            for i, (scores, _meta) in enumerate(scored):
                 scores[~members] = np.nan
                 matrices.append(scores)
                 valid_counts[i] += np.isfinite(scores).sum()
-                if a == left:
-                    label = meta["title"]
-                    if any(m["label"] == label for m in metas):
-                        label += f"（{i + 1}）"
-                    metas.append(dict(key=meta["key"], label=label,
-                                      title=meta["title"], params=meta["params"]))
 
             for i in range(n):
                 for j in range(i, n):

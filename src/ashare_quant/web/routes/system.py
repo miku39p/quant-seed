@@ -15,9 +15,11 @@ MAX_CASES = 6
 MAX_STRATEGIES = 8
 
 STATIC_ASSETS = frozenset({
-    "index.html", "app.js", "benchmark.js", "batch.js", "robustness.js",
+    "index.html", "http.js", "backtest-views.js", "backtest-form.js", "app.js",
+    "benchmark.js", "batch.js", "robustness.js",
     "market.js", "quality.js", "attribution.js", "management.js",
-    "factor.js", "factor-ai.js", "candidates.js", "combinations.js",
+    "factor-charts.js", "factor-lab.js", "factor.js", "factor-ai.js",
+    "candidates.js", "combinations.js",
     "overview.js", "regimes.js", "daily.js", "screening.js",
     "signals.js", "paper.js", "risk.js", "style.css",
 })

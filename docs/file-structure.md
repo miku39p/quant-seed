@@ -16,12 +16,12 @@
 | 绩效、策略归因、个股盈亏与数据检查 | `metrics.py`、`attribution.py`、`stock_pnl.py`、`quality.py` |
 | 批量测试、稳健性与实验记录 | `batch.py`、`robustness.py`、`trials.py` |
 | 自定义因子、标签、分组检验与市场状态 | `research/lab.py`、`research/lab_catalog.py`、`research/lab_compiler.py`、`research/lab_store.py`、`research/labels.py`、`research/factor.py`、`research/regime.py` |
-| 候选、筛选、组合、日报与总览 | `web/candidates.py`、`web/screening.py`、`web/combinations.py`、`web/daily.py`、`web/research_overview.py` |
+| 候选、筛选、组合、日报与总览 | `web/candidates.py`、`web/candidates_lifecycle.py`、`web/screening.py`、`web/screening_plan.py`、`web/combinations.py`、`web/daily.py`、`web/research_overview.py` |
 | AI 接口、生成与研究记忆 | `web/ai_config.py`、`web/factor_ai.py`、`web/research_memory.py` |
 | 每日选股与跟踪开户 | `signals.py`、`signal_tracks.py`、`web/tracking.py` |
 | 模拟盘账本、每日推进、监控与后台调度 | `paper.py`、`paper_store.py`、`paper_schedule.py`、`paper_engine.py`、`monitoring.py`、`web/paper.py` |
 | HTTP 路由、访问校验、任务调度、运行锁与资源上限 | `web/app.py`、`web/routes/`、`web/access.py`、`web/jobs.py`、`runtime.py`、`resources.py` |
-| 网页入口、导航与各页面交互 | `web/static/index.html`、`web/static/app.js`、`web/static/style.css` 和同目录各功能脚本 |
+| 网页入口、请求封装、导航与各页面交互 | `web/static/index.html`、`web/static/http.js`、`web/static/backtest-views.js`、`web/static/backtest-form.js`、`web/static/app.js`、`web/static/factor-charts.js`、`web/static/factor-lab.js`、`web/static/factor.js`、`web/static/style.css` 和同目录各功能脚本 |
 | 历史结果、归档核对、离线报告与图表 | `run_store.py`、`web/results.py`、`report.py`、`report_view.py`、`report.js`、`report.css` |
 | 版本记录、状态写入与历史清理 | `provenance.py`、`storage.py`、`cleanup.py` |
 

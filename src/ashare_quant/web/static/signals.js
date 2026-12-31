@@ -281,22 +281,26 @@ async function signalsPage(current, id, event){
     dialog.showModal();
   };
 
+  const req = typeof createRequestScope === 'function' ? createRequestScope() : null;
   const refreshRecords = async () => {
     if (pending || document.hidden || dialog.open) return;
     const previous = records;
     try {
-      const latest = await api(signalRecordsApi + '?records=1');
+      const signal = req?.next('records');
+      const reqOpts = signal ? {signal, priority: 'low'} : undefined;
+      const latest = await (reqOpts ? api(signalRecordsApi + '?records=1', undefined, undefined, reqOpts) : api(signalRecordsApi + '?records=1'));
       if (current === version && !pending && !dialog.open && records === previous &&
           JSON.stringify(records) !== JSON.stringify(latest.records)) {
         records = latest.records;
         renderRecords();
       }
     } catch (error) {
+      if (typeof isAbortError === 'function' && isAbortError(error)) return;
       if (current === version) showError(recordError, error.message);
     }
   };
   const timer = setInterval(refreshRecords, 30000);
-  dispose = () => clearInterval(timer);
+  dispose = () => { clearInterval(timer); req?.abortAll(); };
 }
 
 function renderPureSignalResult(res, name){

@@ -15,12 +15,14 @@ from .factor import (
     _Horizon,
     _blocks,
     _evaluate_horizon,
-    _item_scores,
     _parse_iso_date,
+    _resolve_score_specs,
     _safe_float,
+    _score_matrices,
     _window,
 )
 from .labels import forward_returns, parse_horizons
+from ..strategies._expressions import validate_expressions
 
 REGIME_ORDER = ("bull", "bear", "sideways", "panic")
 REGIME_LABELS = {
@@ -361,12 +363,20 @@ def evaluate_factor_regimes(
     total_const_state = {s: 0 for s in REGIME_ORDER}
     valid_overall = [0] * n
     valid_state = [{s: 0 for s in REGIME_ORDER} for _ in range(n)]
+    specs, all_fields = _resolve_score_specs(days, left, parsed)
     metas = []
+    for k, spec in enumerate(specs):
+        meta = spec["meta"]
+        label = meta["title"]
+        if any(m["label"] == label for m in metas):
+            label += f"（{k + 1}）"
+        metas.append(dict(meta, label=label))
     entry_rule = None
 
     from .. import qlib_ops
 
     with qlib_ops.session(provider_uri=str(data.resolve())):
+        validate_expressions(all_fields)
         for a, b, members in _blocks(spans, codes, left, right):
             labels = forward_returns(data, days, codes, a, b, (horizon_val,))
             entry_rule = labels.entry_rule
@@ -378,13 +388,8 @@ def evaluate_factor_regimes(
                 if r_idx:
                     total_const_state[s] += int(members[r_idx].sum())
 
-            for k, item in enumerate(parsed):
-                scores, meta = _item_scores(data, days, codes, spans, a, b, item)
-                if a == left:
-                    label = meta["title"]
-                    if any(m["label"] == label for m in metas):
-                        label += f"（{k + 1}）"
-                    metas.append(dict(meta, label=label))
+            scored = _score_matrices(data, days, codes, spans, a, b, specs, validated=True)
+            for k, (scores, _meta) in enumerate(scored):
                 valid_overall[k] += int((members & np.isfinite(scores)).sum())
                 overall_samples[k].add(block_dates, members, scores, block_ret)
                 for s, r_idx in state_rows.items():

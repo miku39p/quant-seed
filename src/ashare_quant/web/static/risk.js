@@ -1,17 +1,7 @@
 'use strict';
 
-async function riskRequest(url, method, body) {
-  const response = await fetch('/api/' + url, {
-    method,
-    headers: { 'Content-Type': 'application/json', 'X-Quant-Seed': '1' },
-    body: JSON.stringify(body ?? {}),
-  });
-  if (!response.headers.get('Content-Type')?.includes('application/json')) {
-    throw Error('连接中断或登录已过期，请刷新页面');
-  }
-  const data = await response.json();
-  if (!response.ok) throw Error(data.error || '请求失败');
-  return data;
+async function riskRequest(url, method, body, options) {
+  return requestApi(url, {method, body, ...(options || {})});
 }
 
 function riskRuleTags(kind, cfg) {

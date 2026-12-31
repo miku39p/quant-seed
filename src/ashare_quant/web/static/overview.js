@@ -151,7 +151,14 @@ function list(key,items) {
 }
 
 export async function researchPage(current,tab) {
-  const data=await api('research/overview');
+  const signal=typeof navRequests!=='undefined'?navRequests.next('overview'):undefined;
+  let data;
+  try{
+    data=await (signal?api('research/overview',undefined,undefined,{signal}):api('research/overview'));
+  }catch(err){
+    if(typeof isAbortError==='function'&&isAbortError(err))return;
+    throw err;
+  }
   if(current!==version)return;
   const all=groups(data);
   if(!Object.hasOwn(all,tab))tab=null;
