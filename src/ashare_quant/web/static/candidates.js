@@ -99,15 +99,26 @@ function candidateCard(c, focusId) {
   </article>`;
 }
 
+const _candidateHaystack = new WeakMap();
+
+function candidateSearchText(c) {
+  const sig = `${c.title || ''}\0${c.note || ''}\0${c.lifecycle || ''}\0${c.factor_key || ''}`;
+  const cached = _candidateHaystack.get(c);
+  if (cached && cached.sig === sig) return cached.text;
+  const text = [c.title, c.key, c.formula, c.expression, c.description, c.goal, c.reason, c.failure, c.note, c.model, c.source, c.factor_key || ''].join(' ').toLowerCase();
+  _candidateHaystack.set(c, {sig, text});
+  return text;
+}
+
 function matchesFilter(c, filter) {
   if (filter.status !== 'all' && c.lifecycle !== filter.status) return false;
   const words = filter.query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   if (!words.length) return true;
-  const hay = [c.title, c.key, c.formula, c.expression, c.description, c.goal, c.reason, c.failure, c.note, c.model, c.source, c.factor_key || ''].join(' ').toLowerCase();
+  const hay = candidateSearchText(c);
   return words.every(w => hay.includes(w));
 }
 
-export async function renderCandidates(current, container, focusId = null, initialItems = null) {
+export async function renderCandidates(current, container, focusId = null, initialItems = null, initialLimit = null) {
   let stopped = false;
   const prevDispose = dispose;
   dispose = () => { stopped = true; prevDispose?.(); };
@@ -180,7 +191,11 @@ export async function renderCandidates(current, container, focusId = null, initi
     const body = listEl.querySelector(`[data-trace-body="${id}"]`);
     if (!body || body.dataset.loaded === '1' || body.dataset.loading === '1') return;
     body.dataset.loading = '1';
-    body.innerHTML = '<p><small>正在加载筛选记录…</small></p>';
+    const done = typeof beginDelayedLoad === 'function'
+      ? beginDelayedLoad(body, () => body.isConnected && body.dataset.loading === '1', () => {
+        body.innerHTML = '<p><small>正在加载筛选记录…</small></p>';
+      })
+      : () => {};
     try {
       const detail = await api('factor/candidates/' + id);
       if (!body.isConnected) return;
@@ -191,36 +206,93 @@ export async function renderCandidates(current, container, focusId = null, initi
     } catch (err) {
       if (body.isConnected) body.innerHTML = `<p class="error" role="alert">${esc(err.message)}</p>`;
     } finally {
+      done();
       if (body.isConnected) delete body.dataset.loading;
     }
   }
 
-  function draw() {
-    currentFilter.status = statusSel.value;
-    currentFilter.query = searchInput.value;
-    const expanded = new Set(Array.from(listEl.querySelectorAll('details[data-trace][open]'), el => el.dataset.trace));
-    const filtered = items.filter(c => matchesFilter(c, currentFilter));
-    listEl.innerHTML = filtered.length
-      ? `<div class="deck">${filtered.map(c => candidateCard(c, focusId)).join('')}</div>`
-      : managementEmpty(
-        items.length ? '没有匹配的候选因子。' : '还没有候选因子。到「AI 选因子」生成新公式并加入候选管理。',
-        items.length ? '' : `<a class="btn primary" href="#factor/ai">前往 AI 选因子</a>`,
-      );
-    updateBar();
-    listEl.querySelectorAll('details[data-trace]').forEach(el => {
-      if (expanded.has(el.dataset.trace)) el.open = true;
+  const pageSize = typeof DECK_PAGE_SIZE === 'number' ? DECK_PAGE_SIZE : 50;
+  const renderPager = (shown, total) => typeof deckPager === 'function' ? deckPager(shown, total, '个') : '';
+  let limit = typeof initialLimit === 'number' && initialLimit > pageSize ? initialLimit : pageSize;
+  let pendingFocus = focusId;
+  let currentFiltered = [], shownCount = 0;
+
+  function bindTraceDetails(nodes, expanded) {
+    nodes.forEach(el => {
+      if (el.dataset.traceBound === '1') return;
+      el.dataset.traceBound = '1';
+      if (expanded?.has(el.dataset.trace)) el.open = true;
       el.addEventListener('toggle', () => {
         if (el.open) loadTrace(Number(el.dataset.trace));
       });
       if (el.open) {
         loadTrace(Number(el.dataset.trace));
-        if (Number(focusId) === Number(el.dataset.trace)) el.closest('[data-candidate-card]')?.scrollIntoView({block: 'start'});
+        if (pendingFocus != null && Number(pendingFocus) === Number(el.dataset.trace)) {
+          pendingFocus = null;
+          el.closest('[data-candidate-card]')?.scrollIntoView({block: 'start'});
+        }
       }
     });
   }
 
-  statusSel.onchange = draw;
-  searchInput.oninput = draw;
+  function bindPager() {
+    const more = listEl.querySelector?.('[data-deck-more]');
+    const all = listEl.querySelector?.('[data-deck-all]');
+    if (more) more.onclick = () => {
+      limit += pageSize;
+      appendMore();
+    };
+    if (all) all.onclick = () => {
+      limit = currentFiltered.length;
+      appendMore();
+    };
+  }
+
+  function appendMore() {
+    const deck = listEl.querySelector?.('.deck');
+    const next = Math.min(limit, currentFiltered.length);
+    if (!deck || next <= shownCount) return draw();
+    deck.insertAdjacentHTML('beforeend', currentFiltered.slice(shownCount, next).map(c => candidateCard(c, pendingFocus)).join(''));
+    shownCount = next;
+    if (typeof updateDeckPager === 'function') updateDeckPager(listEl, shownCount, currentFiltered.length, '个');
+    else {
+      const pager = listEl.querySelector?.('.deckPager');
+      if (pager) pager.outerHTML = renderPager(shownCount, currentFiltered.length);
+      bindPager();
+    }
+    updateBar();
+    bindTraceDetails(listEl.querySelectorAll('details[data-trace]'));
+  }
+
+  function draw(resetLimit = false) {
+    if (resetLimit) {
+      limit = pageSize;
+      pendingFocus = null;
+    }
+    currentFilter.status = statusSel.value;
+    currentFilter.query = searchInput.value;
+    const expanded = new Set(Array.from(listEl.querySelectorAll('details[data-trace][open]'), el => el.dataset.trace));
+    const filtered = items.filter(c => matchesFilter(c, currentFilter));
+    if (pendingFocus != null) {
+      const focusIdx = filtered.findIndex(c => c.id === Number(pendingFocus));
+      if (focusIdx >= limit) limit = focusIdx + 1;
+    }
+    currentFiltered = filtered;
+    const slice = filtered.slice(0, limit);
+    shownCount = slice.length;
+    listEl.innerHTML = filtered.length
+      ? `<div class="deck">${slice.map(c => candidateCard(c, pendingFocus)).join('')}</div>${renderPager(shownCount, filtered.length)}`
+      : managementEmpty(
+        items.length ? '没有匹配的候选因子。' : '还没有候选因子。到「AI 选因子」生成新公式并加入候选管理。',
+        items.length ? '' : `<a class="btn primary" href="#factor/ai">前往 AI 选因子</a>`,
+      );
+    updateBar();
+    bindTraceDetails(listEl.querySelectorAll('details[data-trace]'), expanded);
+    bindPager();
+  }
+
+  statusSel.onchange = () => draw(true);
+  searchInput.oninput = () => draw(true);
   $('candidateClear').onclick = () => {
     picked.clear();
     listEl.querySelectorAll('[data-candidate-pick]').forEach(b => { b.checked = false; });
@@ -248,7 +320,7 @@ export async function renderCandidates(current, container, focusId = null, initi
     const admitBtn = e.target.closest('[data-admit]');
     if (admitBtn) {
       const cand = items.find(c => c.id === Number(admitBtn.dataset.admit));
-      if (cand) openAdmitDialog(cand, () => renderCandidates(current, container, cand.id));
+      if (cand) openAdmitDialog(cand, () => renderCandidates(current, container, cand.id, null, limit));
       return;
     }
     const oneBtn = e.target.closest('[data-screen-one]');
@@ -262,13 +334,13 @@ export async function renderCandidates(current, container, focusId = null, initi
     const editBtn = e.target.closest('[data-edit-candidate]');
     if (editBtn) {
       const cand = items.find(c => c.id === Number(editBtn.dataset.editCandidate));
-      if (cand) openEditDialog(cand, () => renderCandidates(current, container, cand.id));
+      if (cand) openEditDialog(cand, () => renderCandidates(current, container, cand.id, null, limit));
       return;
     }
     const delBtn = e.target.closest('[data-delete-candidate]');
     if (delBtn && !delBtn.disabled) {
       const cand = items.find(c => c.id === Number(delBtn.dataset.deleteCandidate));
-      if (cand) openDeleteDialog(cand, () => renderCandidates(current, container));
+      if (cand) openDeleteDialog(cand, () => renderCandidates(current, container, null, null, limit));
     }
   };
   draw();

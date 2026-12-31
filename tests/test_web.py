@@ -865,3 +865,63 @@ class WebTests(unittest.TestCase):
         self.assertFalse(json.loads(body)["schedule"]["enabled"])
         self.assertIs(manager.read(manager.SCHEDULE)["auto_update"], False)
         self.assertIs(json.loads(self.request("/api/market")[1])["schedule"]["enabled"], False)
+
+    def test_static_bundle_compression_and_cache_policy(self):
+        import re
+
+        with TestClient(self.app, base_url=BASE_URL) as client:
+            index = client.get("/")
+            self.assertEqual(index.status_code, 200)
+            self.assertEqual(index.headers.get("cache-control"), "private, no-cache")
+            self.assertTrue(index.headers.get("etag", "").startswith('W/"'))
+            self.assertIn("accept-encoding", index.headers.get("vary", "").lower())
+            index_304 = client.get("/", headers={"If-None-Match": index.headers["etag"]})
+            self.assertEqual(index_304.status_code, 304)
+            self.assertIn("accept-encoding", index_304.headers.get("vary", "").lower())
+            self.assertEqual(client.head("/").status_code, 200)
+
+            m_js = re.search(r'src="(/static/workbench\.js\?v=[0-9a-f]+)"', index.text)
+            m_css = re.search(r'href="(/static/style\.css\?v=[0-9a-f]+)"', index.text)
+            self.assertIsNotNone(m_js)
+            self.assertIsNotNone(m_css)
+            bundle_url, css_url = m_js.group(1), m_css.group(1)
+
+            gz = client.get(bundle_url, headers={"Accept-Encoding": "gzip"})
+            self.assertEqual(gz.status_code, 200)
+            self.assertEqual(gz.headers.get("content-encoding"), "gzip")
+            self.assertEqual(gz.headers.get("cache-control"), "private, max-age=31536000, immutable")
+            self.assertTrue(gz.headers.get("etag", "").startswith('W/"'))
+            self.assertTrue(gz.text.startswith("'use strict';\n"))
+            self.assertIn("function navigate()", gz.text)
+            gz_304 = client.get(bundle_url, headers={"If-None-Match": gz.headers["etag"]})
+            self.assertEqual(gz_304.status_code, 304)
+            self.assertIn("accept-encoding", gz_304.headers.get("vary", "").lower())
+            self.assertEqual(client.head(bundle_url).status_code, 200)
+
+            css_gz = client.get(css_url, headers={"Accept-Encoding": "gzip"})
+            self.assertEqual(css_gz.status_code, 200)
+            self.assertEqual(css_gz.headers.get("content-encoding"), "gzip")
+            self.assertEqual(css_gz.headers.get("cache-control"), "private, max-age=31536000, immutable")
+
+            raw = client.get(bundle_url, headers={"Accept-Encoding": "identity"})
+            self.assertEqual(raw.status_code, 200)
+            self.assertIsNone(raw.headers.get("content-encoding"))
+            self.assertEqual(raw.text, gz.text)
+
+            rejected_gz = client.get(bundle_url, headers={"Accept-Encoding": "gzip;q=0"})
+            self.assertEqual(rejected_gz.status_code, 200)
+            self.assertEqual(rejected_gz.text, gz.text)
+
+            unversioned = client.get("/static/workbench.js")
+            self.assertEqual(unversioned.status_code, 200)
+            self.assertEqual(unversioned.headers.get("cache-control"), "private, no-cache")
+
+            api_resp = client.get("/api/options", headers={"Accept-Encoding": "gzip"})
+            self.assertEqual(api_resp.status_code, 200)
+            self.assertEqual(api_resp.headers.get("cache-control"), "private, no-store")
+            self.assertEqual(api_resp.headers.get("content-encoding"), "gzip")
+
+            report_resp = client.get("/reports/missing/cases/a/report.html")
+            self.assertEqual(report_resp.headers.get("cache-control"), "private, no-store")
+
+

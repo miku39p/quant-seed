@@ -6,19 +6,38 @@ const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
 }[c]));
 const pct = v => v == null ? '—' : (v > 0 ? '+' : '') + (v * 100).toFixed(2) + '%';
-const num = v => v == null ? '—' : Number(v).toLocaleString('zh-CN', {maximumFractionDigits: 2});
+const _numFmt = typeof Intl !== 'undefined' ? new Intl.NumberFormat('zh-CN', {maximumFractionDigits: 2}) : null;
+const _moneyFmts = new Map();
+const _dateFmt = typeof Intl !== 'undefined' ? new Intl.DateTimeFormat('zh-CN', {
+  month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
+}) : null;
+const num = v => v == null ? '—' : (_numFmt ? _numFmt.format(Number(v)) : Number(v).toLocaleString('zh-CN', {maximumFractionDigits: 2}));
 const colored = v => `<strong class="${v > 0 ? 'up' : 'down'}">${pct(v)}</strong>`;
 const labels = {
   success: '已完成', running: '运行中', incomplete: '未完成', queued: '等待中',
   failed: '失败', cancelled: '已取消', cancelling: '取消中', pending: '待执行',
 };
 const pill = s => `<span class="pill ${esc(s)}">${labels[s] || '未知状态'}</span>`;
-const fmt = t => new Date(t).toLocaleString('zh-CN', {
-  month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
-});
+const fmt = t => {
+  const d = new Date(t);
+  if (!_dateFmt || Number.isNaN(d.getTime())) {
+    return d.toLocaleString('zh-CN', {
+      month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
+    });
+  }
+  return _dateFmt.format(d);
+};
 const created = id => fmt(id.replace(/^backtest-(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)\d+Z$/, '$1-$2-$3T$4:$5:$6Z'));
 function money(value, digits = 2) {
   if (value == null || value === '' || !Number.isFinite(+value)) return '—';
+  if (typeof Intl !== 'undefined') {
+    let f = _moneyFmts.get(digits);
+    if (!f) {
+      f = new Intl.NumberFormat('zh-CN', {minimumFractionDigits: digits, maximumFractionDigits: digits});
+      _moneyFmts.set(digits, f);
+    }
+    return f.format(Number(value));
+  }
   return Number(value).toLocaleString('zh-CN', {minimumFractionDigits: digits, maximumFractionDigits: digits});
 }
 function shares(value) {

@@ -210,7 +210,13 @@ export function dailyPage(current, container, job = null) {
       else if (automatic && pageNumber === 1) timer = setTimeout(poll, 60000);
     } catch (error) {
       if (typeof isAbortError === 'function' && isAbortError(error)) return;
-      if (mounted()) notice(error.message);
+      if (mounted()) {
+        if (!state) {
+          const nav = focusJob ? '<div class="row"><a href="#research">← 研究总览</a><a href="#factor/daily">全部日报 →</a></div>' : '';
+          container.innerHTML = `${nav}<section class="error" role="alert">${esc(error.message)}</section>`;
+        }
+        notice(error.message);
+      }
     }
   }
 
@@ -299,5 +305,5 @@ export function dailyPage(current, container, job = null) {
     await refresh();
   }
   container.addEventListener('click', handleAction);
-  refresh();
+  return refresh();
 }

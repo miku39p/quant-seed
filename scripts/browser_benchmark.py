@@ -68,7 +68,8 @@ window.measureView = ({target, selector, count, query, day}) => new Promise((res
     ' ' + document.querySelector('#notice')?.textContent)), 45000);
   const check = () => {
     const matches = document.querySelectorAll(selector);
-    if (matches.length !== count) return;
+    const paged = count > 50 && matches.length === 50 && Boolean(document.querySelector('[data-deck-all]'));
+    if (matches.length !== count && !paged) return;
     if (day && document.querySelector('#dayLabel')?.textContent === day) return;
     if (day && !document.querySelector('#orders').textContent.includes(document.querySelector('#dayLabel').textContent)) return;
     observer.disconnect();
@@ -83,7 +84,7 @@ window.measureView = ({target, selector, count, query, day}) => new Promise((res
           elements:document.getElementsByTagName('*').length,
           calls:entries.filter(e=>e.name.includes('/api/')).map(e=>new URL(e.name).pathname),
           resources:entries.length, kib:entries.reduce((sum,e)=>sum+e.encodedBodySize,0)/1024,
-          js_kib:entries.filter(e=>e.name.endsWith('.js')).reduce((sum,e)=>sum+e.encodedBodySize,0)/1024,
+          js_kib:entries.filter(e=>new URL(e.name).pathname.endsWith('.js')).reduce((sum,e)=>sum+e.encodedBodySize,0)/1024,
           fcp:performance.getEntriesByName('first-contentful-paint')[0]?.startTime});
       },0);
     }));
@@ -215,7 +216,7 @@ def burst(browser, url, data, profile, repeat, save):
             await new Promise(done => setTimeout(done, 50));
           }
         }""")
-        page.locator("#list [data-run]").nth(99).wait_for(state="attached")
+        page.locator("#list [data-run]").nth(49).wait_for(state="attached")
         page.wait_for_load_state("networkidle")
         counts = Counter(requests.values())
         if (errors or len(requests) != 9 or counts["complete"] + counts["canceled"] != 9
@@ -272,6 +273,10 @@ def scroll(browser, url, data, profile, repeat, save, experiment):
     page = browser.new_page(viewport=dict(width=width, height=height), is_mobile=profile == "mobile")
     try:
         page.goto(url + "#history")
+        page.locator("#list [data-run]").nth(49).wait_for(state="attached")
+        show_all = page.locator("[data-deck-all]")
+        if show_all.count():
+            show_all.click()
         page.locator("#list [data-run]").nth(999).wait_for(state="attached")
         row = page.evaluate(SCROLL_CHECK)
         if not row["bottom"] or not all(j["focus"] and j["visible"] for j in row["jumps"]):

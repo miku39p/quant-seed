@@ -4,16 +4,38 @@ async function navigate(){
   const current=++version;
   navRequests.abortAll();
   pollRequests.abort('models');
+  const beforeHtml=page.innerHTML;
+  const finishLoad=beginDelayedLoad(page,()=>current===version,()=>{
+    document.body?.classList?.add('navigating');
+  });
   try{
     return await renderRoute(current);
   }catch(error){
-    if(current===version && !isAbortError(error))throw error;
+    if(current===version && !isAbortError(error)){
+      dispose?.(); dispose=null;
+      if(page.innerHTML===beforeHtml){
+        page.innerHTML=`<section class="empty"><p class="error">${esc(error?.message||'页面加载失败')}</p>
+          <p><button type="button" id="retryRoute">重试</button> <a class="btn subtle" href="#home">返回首页</a></p></section>`;
+        const retryBtn=$('retryRoute');
+        if(retryBtn)retryBtn.onclick=()=>navigate();
+      }
+      throw error;
+    }
+  }finally{
+    finishLoad();
+    if(current===version)document.body?.classList?.remove('navigating');
   }
+}
+function startModelPolling(){
+  const timer=setInterval(()=>{
+    if(!document.hidden)refreshModels();
+  },5000);
+  dispose=()=>clearInterval(timer);
 }
 async function renderRoute(current){
   dispose?.(); dispose=null;
   for(const modal of document.querySelectorAll('dialog[open]'))modal.close();
-  notice();window.scrollTo(0,0);
+  notice();
   const [name,id,key,group]=location.hash.slice(1).split('/');
   const initial=!route; // Startup already fetched options for the first route.
   route=name||'home';
@@ -24,60 +46,115 @@ async function renderRoute(current){
     if(isCurrent)link.setAttribute('aria-current',route===tab?'page':'location');
     else link.removeAttribute('aria-current');
   }
-  page.innerHTML='正在加载…';
-  if(!initial&&['data','factor','combinations','new','retry','split','study'].includes(route)){
+  const needsOptions=!initial&&['data','factor','combinations','new','retry','split','study'].includes(route);
+  const needsRuns=['home','history','run','case','compare','periods','batch','jobs','data','split','study'].includes(route)
+    ||(route==='new'&&Boolean(id));
+  if(needsOptions&&!needsRuns&&route!=='combinations'&&route!=='retry'){
     const next=await api('options');
     if(current!==version)return;
     opts=next;
   }
-  if(route==='new'||route==='retry'||route==='split'){
-    if(current!==version)return;
-    const timer=setInterval(()=>{
-      if(!document.hidden)refreshModels();
-    },5000);
-    dispose=()=>clearInterval(timer);
-  }
   if(['study','batch','trials'].includes(route)&&typeof studyForm!=='function'){
+    window.scrollTo?.(0,0);
     page.innerHTML='<section>稳健性分析模块尚未加载，请在工作台更新并重启后刷新。<a href="#history">返回回测管理</a></section>';
     return;
   }
-  if(route==='trials')return trialPage(current,id);
-  if(route==='risk')return riskPage(current);
+  if(route==='trials'){
+    const result=await trialPage(current,id);
+    if(current===version)window.scrollTo?.(0,0);
+    return result;
+  }
+  if(route==='risk'){
+    const result=await riskPage(current);
+    if(current===version)window.scrollTo?.(0,0);
+    return result;
+  }
   if(route==='research'){
-    const module=await import('/static/overview.js');
-    if(current===version)return module.researchPage(current,id);
-    return;
+    const module=await loadModule('/static/overview.js');
+    if(current!==version)return;
+    const result=await module.researchPage(current,id);
+    if(current===version)window.scrollTo?.(0,0);
+    return result;
   }
   if(route==='combinations'){
-    const module=await import('/static/combinations.js');
-    if(current===version)return module.combinationPage(current,id);
-    return;
-  }
-  if(route==='factor')return factorPage(current);
-  if(route==='paper')return paperPage(current,id,key);
-  if(route==='signals')return signalsPage(current,id,key);
-  if(route==='new'&&!id)return buildForm();
-  if(route==='retry'){
-    const p=await api('jobs/'+encodeURIComponent(id)+'/options');
+    const [next,module]=await Promise.all([
+      needsOptions?api('options'):Promise.resolve(opts),
+      loadModule('/static/combinations.js'),
+    ]);
     if(current!==version)return;
+    if(needsOptions)opts=next;
+    const result=await module.combinationPage(current,id);
+    if(current===version)window.scrollTo?.(0,0);
+    return result;
+  }
+  if(route==='factor'){
+    const result=await factorPage(current);
+    if(current===version&&!(id==='candidates'&&key))window.scrollTo?.(0,0);
+    return result;
+  }
+  if(route==='paper'){
+    const result=await paperPage(current,id,key);
+    if(current===version&&!key)window.scrollTo?.(0,0);
+    return result;
+  }
+  if(route==='signals'){
+    const result=await signalsPage(current,id,key);
+    if(current===version)window.scrollTo?.(0,0);
+    return result;
+  }
+  if(route==='new'&&!id){
+    window.scrollTo?.(0,0);
+    startModelPolling();
+    return buildForm();
+  }
+  if(route==='retry'){
+    const [next,p]=await Promise.all([
+      needsOptions?api('options'):Promise.resolve(opts),
+      api('jobs/'+encodeURIComponent(id)+'/options'),
+    ]);
+    if(current!==version)return;
+    if(needsOptions)opts=next;
+    window.scrollTo?.(0,0);
+    startModelPolling();
     const draft={retryName:p.name,options:{...p,...p.trading},batch:p.batch,
       cases:Object.entries(p.config.cases).map(([key,config])=>({key,config}))};
     return p.batch||isMulti(draft)?studyForm(draft):buildForm(draft);
   }
-  const data=await api('runs');
-  if(current!==version)return;
+  let data;
+  if(needsOptions){
+    const [next,loaded]=await Promise.all([api('options'),api('runs')]);
+    if(current!==version)return;
+    opts=next;
+    data=loaded;
+  }else{
+    data=await api('runs');
+    if(current!==version)return;
+  }
   setRuns(data);
-  if(route==='data')return qualityPage(id&&key?id+'/'+key:null);
+  if(route==='batch'){
+    const r=runs.find(x=>x.id===id);
+    if(!r?.batch){window.scrollTo?.(0,0);page.innerHTML='<section>找不到这次批量测试。<a href="#history">返回历史</a></section>';return;}
+    const [groups,analysis]=await Promise.all([api('runs/'+id+'/batch'),api('runs/'+id+'/robustness')]);
+    if(current!==version)return;
+    window.scrollTo?.(0,0);
+    return batchResults(r,groups,analysis);
+  }
   if(route==='split'){
     const c=find(id+'/'+key);
     if(!c||c.config.strategies.length<2)throw Error('找不到组合方案，请重新选择');
+    window.scrollTo?.(0,0);
+    startModelPolling();
     if(group==='allocation')return allocationForm(c);
     return independentForm(c,Number(group||1));
   }
   if(route==='study'||route==='new'){
     const src=runs.find(r=>r.id===id);
     if(!src)throw Error('该实验已清理，无法复用');
-    if(route==='study'||(!key&&historyTab(src)==='robust'))return studyForm(src,key);
+    if(route==='study'||(!key&&historyTab(src)==='robust')){
+      window.scrollTo?.(0,0);
+      if(route==='new')startModelPolling();
+      return studyForm(src,key);
+    }
     if(key&&src.batch){
       const groups=await api('runs/'+id+'/batch');
       if(current!==version)return;
@@ -85,18 +162,17 @@ async function renderRoute(current){
       if(!group)throw Error('找不到所选参数组合');
       const options={...src.options};
       if(src.batch.holdout)options.periods=options.periods.slice(0,-1);
+      window.scrollTo?.(0,0);
+      startModelPolling();
       return buildForm({options,cases:[{key:src.cases[0].key,config:group.config}]});
     }
     if(key&&!src.cases.some(c=>c.key===key))throw Error('原方案已删除');
+    window.scrollTo?.(0,0);
+    startModelPolling();
     return buildForm(key?{...src,cases:src.cases.filter(c=>c.key===key)}:src);
   }
-  if(route==='batch'){
-    const r=runs.find(x=>x.id===id);
-    if(!r?.batch){page.innerHTML='<section>找不到这次批量测试。<a href="#history">返回历史</a></section>';return;}
-    const [groups,analysis]=await Promise.all([api('runs/'+id+'/batch'),api('runs/'+id+'/robustness')]);
-    if(current===version)return batchResults(r,groups,analysis);
-    return;
-  }
+  window.scrollTo?.(0,0);
+  if(route==='data')return qualityPage(id&&key?id+'/'+key:null);
   if(route==='periods'){
     const r=runs.find(x=>x.id===id);
     if(r?.batch)return location.hash='batch/'+id;
@@ -179,7 +255,8 @@ async function refresh(){
       const updated=await api('runs',undefined,undefined,{priority:'low'});
       if(current===version){
         setRuns(updated);
-        $('search')?.oninput?.();
+        if($('list')?._refresh)$('list')._refresh();
+        else $('search')?.oninput?.();
       }
     }
   }

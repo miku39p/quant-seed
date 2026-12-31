@@ -165,7 +165,8 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape')closeSwipe();});
 async function updateRun(r,el,body){
   const updated=await api('runs/'+r.id+'/notes',body);
   Object.assign(runs.find(item=>item.id===r.id)||r,updated);
-  if($('search'))$('search').oninput();
+  if($('list')?._refresh)$('list')._refresh();
+  else if($('search'))$('search').oninput();
   else el.outerHTML=card(r);
 }
 function editRun(r,el){
@@ -224,7 +225,8 @@ function caseOptions(b){
         const search=$('search'), updated=await api('runs');
         if(!search.isConnected)return;
         setRuns(updated);
-        $('search')?.oninput?.();
+        if($('list')?._refresh)$('list')._refresh();
+        else $('search')?.oninput?.();
       }else await navigate();
     }catch(error){
       if(dialog.open){$('deleteError').textContent=error.message;action.disabled=false;}
@@ -253,14 +255,17 @@ $('clearPicks').onclick=()=>{
   notice();
   updatePicks();
 };
-function historyCards(list=runs){
-  return list.length?`<div class="deck">${list.map(card).join('')}</div>`:'<div class="empty">没有匹配的回测</div>';
+function historyCards(list=runs, total=list.length){
+  return list.length?`<div class="deck">${list.map(card).join('')}</div>${deckPager(list.length,total)}`:'<div class="empty">没有匹配的回测</div>';
 }
 // Keep the list filters when returning from a result or comparison.
 const historyFilter={query:'',favorite:false,tab:null};
-function matchesHistory(r,q){
-  if(!q)return true;
+const _historyHaystack=new WeakMap();
+function historySearchText(r){
   const code=activeBenchmark(r);
+  const sig=`${r.name||''}\0${r.note||''}\0${code}`;
+  const cached=_historyHaystack.get(r);
+  if(cached&&cached.sig===sig)return cached.text;
   const fields=[runTitle(r),r.note,r.batch?.study,r.options.analysis?.study,benchmarkName(code),code,range(r)];
   for(const w of r.options.periods??[])fields.push(w.start,w.end,w.actual_start,w.actual_end);
   for(const c of r.cases){
@@ -268,7 +273,13 @@ function matchesHistory(r,q){
     fields.push(c.key,pool,opts.universes[pool]);
     for(const s of c.config.strategies)fields.push(s.name,opts.models[s.name]?.title);
   }
-  return fields.join(' ').toLowerCase().includes(q);
+  const text=fields.join(' ').toLowerCase();
+  _historyHaystack.set(r,{sig,text});
+  return text;
+}
+function matchesHistory(r,q){
+  if(!q)return true;
+  return historySearchText(r).includes(q);
 }
 function historyPage(id){
   const single=route==='run';
@@ -299,16 +310,40 @@ function historyPage(id){
       </div>
     </section>
     <div id="list"></div>`;
-  const search=$('search'), favorites=$('favorites');
+  const search=$('search'), favorites=$('favorites'), listBox=$('list');
   search.value=filter.query;
   favorites.checked=filter.favorite;
-  function render(){
+  let limit=DECK_PAGE_SIZE, currentList=[], shownCount=0;
+  function bindPager(){
+    const more=listBox.querySelector?.('[data-deck-more]');
+    const all=listBox.querySelector?.('[data-deck-all]');
+    if(more)more.onclick=()=>{
+      limit+=DECK_PAGE_SIZE;
+      appendMore();
+    };
+    if(all)all.onclick=()=>{
+      limit=currentList.length;
+      appendMore();
+    };
+  }
+  function appendMore(){
+    const deck=listBox.querySelector?.('.deck');
+    const next=Math.min(limit,currentList.length);
+    if(!deck||next<=shownCount)return render();
+    deck.insertAdjacentHTML('beforeend',currentList.slice(shownCount,next).map(card).join(''));
+    shownCount=next;
+    updateDeckPager(listBox,shownCount,currentList.length);
+  }
+  function render(resetLimit=false){
+    if(resetLimit)limit=DECK_PAGE_SIZE;
     filter.query=search.value;
     filter.favorite=favorites.checked;
     const q=filter.query.trim().toLowerCase();
     const matched=runs.filter(r=>(!single||r.id===id)&&(!filter.favorite||r.favorite)&&matchesHistory(r,q));
     if(single){
-      replaceResults($('list'),historyCards(matched));
+      currentList=matched;
+      shownCount=matched.length;
+      replaceResults(listBox,historyCards(matched,matched.length));
       return;
     }
     const list=matched.filter(r=>historyTab(r)===filter.tab);
@@ -318,15 +353,20 @@ function historyPage(id){
     const empty=q||filter.favorite?'没有匹配的记录':filter.tab==='robust'?
       '暂无分析报告。在已完成的回测方案中点「•••」，选择「稳健性分析」。':
       '暂无普通回测';
-    replaceResults($('list'),list.length?historyCards(list):managementEmpty(empty));
+    currentList=list;
+    const slice=list.slice(0,limit);
+    shownCount=slice.length;
+    replaceResults(listBox,list.length?historyCards(slice,list.length):managementEmpty(empty));
+    bindPager();
   }
+  listBox._refresh=()=>render(false);
   if(!single)$('historyTabs').onclick=e=>{
     const button=e.target.closest('button');
     if(!button)return;
     filter.tab=button.dataset.tab;
     window.history.replaceState(null,'','#history/'+filter.tab);
     notice();
-    render();
+    render(true);
   };
   $('reindex').onclick=async()=>{
     const updated=await api('runs/reindex',{});
@@ -334,6 +374,6 @@ function historyPage(id){
     setRuns(updated);
     render();
   };
-  favorites.onchange=search.oninput=render;
+  favorites.onchange=search.oninput=()=>render(true);
   render();
 }

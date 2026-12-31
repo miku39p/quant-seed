@@ -110,3 +110,65 @@ function replaceResults(container, html) {
   container.innerHTML = html;
   restoreUiState(container, snapshot);
 }
+
+const _moduleCache = new Map();
+const _modulePending = new Map();
+
+function getLoadedModule(url) {
+  return _moduleCache.get(url) || null;
+}
+
+function loadModule(url) {
+  const cached = _moduleCache.get(url);
+  if (cached) return Promise.resolve(cached);
+  const inflight = _modulePending.get(url);
+  if (inflight) return inflight;
+  const promise = import(url).then(mod => {
+    _moduleCache.set(url, mod);
+    _modulePending.delete(url);
+    return mod;
+  }, error => {
+    _modulePending.delete(url);
+    throw error;
+  });
+  _modulePending.set(url, promise);
+  return promise;
+}
+
+// Delay showing loading text/spinners so fast (<180ms) switches swap cleanly with zero flicker.
+function beginDelayedLoad(container, isLive, onSlow, delayMs = 180) {
+  container?.setAttribute?.('aria-busy', 'true');
+  let timer = typeof setTimeout === 'function' ? setTimeout(() => {
+    timer = null;
+    if (isLive()) onSlow?.();
+  }, delayMs) : null;
+  return () => {
+    if (timer != null && typeof clearTimeout === 'function') clearTimeout(timer);
+    timer = null;
+    if (isLive()) container?.removeAttribute?.('aria-busy');
+  };
+}
+
+const DECK_PAGE_SIZE = 50;
+
+function deckPager(shown, total, unit = '条') {
+  if (shown >= total) return '';
+  const step = Math.min(DECK_PAGE_SIZE, total - shown);
+  return `<div class="row deckPager"><small data-deck-status>已显示 ${shown} / ${total} ${unit}</small><div class="tools">
+    <button type="button" data-deck-more>加载更多（+${step}）</button>
+    <button type="button" class="subtle" data-deck-all>显示全部</button></div></div>`;
+}
+
+function updateDeckPager(container, shown, total, unit = '条') {
+  const pager = container?.querySelector?.('.deckPager');
+  if (!pager) return;
+  if (shown >= total) {
+    pager.remove();
+    return;
+  }
+  const step = Math.min(DECK_PAGE_SIZE, total - shown);
+  const status = pager.querySelector?.('[data-deck-status]');
+  if (status) status.textContent = `已显示 ${shown} / ${total} ${unit}`;
+  const more = pager.querySelector?.('[data-deck-more]');
+  if (more) more.textContent = `加载更多（+${step}）`;
+}

@@ -354,6 +354,7 @@ class OptimizationTests(unittest.TestCase):
 
         from ashare_quant.cli import parse_args
         from ashare_quant.web import app as web_app
+        from ashare_quant.web.routes.system import STATIC_ASSETS
 
         with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
             root = Path(tmp) / "snap"
@@ -364,10 +365,24 @@ class OptimizationTests(unittest.TestCase):
             )
             index = client.get("/")
             self.assertEqual(index.status_code, 200)
+            self.assertEqual(index.headers.get("cache-control"), "private, no-cache")
+            self.assertTrue(index.headers.get("etag"))
+            self.assertEqual(client.get("/", headers={"If-None-Match": index.headers["etag"]}).status_code, 304)
             refs = re.findall(r'(?:src|href)="(/static/[^"]+)"', index.text)
-            self.assertGreaterEqual(len(refs), 18)
+            self.assertEqual(len(refs), 2)
+            self.assertTrue(any(r.startswith("/static/style.css?v=") for r in refs))
+            self.assertTrue(any(r.startswith("/static/workbench.js?v=") for r in refs))
             for ref in refs:
                 with self.subTest(asset=ref):
                     resp = client.get(ref)
                     self.assertEqual(resp.status_code, 200, f"{ref} returned {resp.status_code}")
                     self.assertTrue(resp.text.strip(), f"{ref} body is empty")
+                    self.assertEqual(resp.headers.get("cache-control"), "private, max-age=31536000, immutable")
+                    self.assertTrue(resp.headers.get("etag"))
+                    self.assertEqual(client.get(ref, headers={"If-None-Match": resp.headers["etag"]}).status_code, 304)
+            for name in sorted(STATIC_ASSETS | {"report.js"}):
+                with self.subTest(source=name):
+                    resp = client.get(f"/static/{name}")
+                    self.assertEqual(resp.status_code, 200, f"{name} returned {resp.status_code}")
+                    self.assertTrue(resp.text.strip(), f"{name} body is empty")
+

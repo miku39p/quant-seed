@@ -312,9 +312,46 @@ async function renderFactorManagePage(current, tabParam, focusId = null) {
     };
   };
 
+  const archiveHaystack = new WeakMap();
+  const archiveSearchText = a => {
+    const sig = `${a.name || ''}\0${a.note || ''}`;
+    const cached = archiveHaystack.get(a);
+    if (cached && cached.sig === sig) return cached.text;
+    const text = [a.name, a.note, a.universe_title, a.universe, a.actual_start, a.actual_end,
+      archiveTime(a.created), archiveFactors(a), a.factors.map(f => f.key).join(' '),
+      FACTOR_KIND_LABEL[a.kind]].join(' ').toLowerCase();
+    archiveHaystack.set(a, {sig, text});
+    return text;
+  };
+
   let generation = 0;
-  function render() {
+  let archiveLimit = DECK_PAGE_SIZE, currentShown = [], renderedCount = 0;
+
+  function bindArchivePager() {
+    const more = listWrap.querySelector?.('[data-deck-more]');
+    const all = listWrap.querySelector?.('[data-deck-all]');
+    if (more) more.onclick = () => {
+      archiveLimit += DECK_PAGE_SIZE;
+      appendArchiveMore();
+    };
+    if (all) all.onclick = () => {
+      archiveLimit = currentShown.length;
+      appendArchiveMore();
+    };
+  }
+
+  function appendArchiveMore() {
+    const deck = listWrap.querySelector?.('.deck');
+    const next = Math.min(archiveLimit, currentShown.length);
+    if (!deck || next <= renderedCount) return render();
+    deck.insertAdjacentHTML('beforeend', currentShown.slice(renderedCount, next).map(factorRecordCard).join(''));
+    renderedCount = next;
+    updateDeckPager(listWrap, renderedCount, currentShown.length);
+  }
+
+  function render(resetLimit = false) {
     if (current !== version || !listWrap.isConnected) return;
+    if (resetLimit) archiveLimit = DECK_PAGE_SIZE;
     const run = ++generation;
     const live = () => current === version && run === generation && listWrap.isConnected;
     dispose?.(); dispose = null;
@@ -322,9 +359,7 @@ async function renderFactorManagePage(current, tabParam, focusId = null) {
     factorFilter.favorite = favorites.checked;
     const q = managementWords(factorFilter.query);
     const matched = records.filter(a => (!factorFilter.favorite || a.favorite)
-      && q.every(word => [a.name, a.note, a.universe_title, a.universe, a.actual_start, a.actual_end,
-        archiveTime(a.created), archiveFactors(a), a.factors.map(f => f.key).join(' '),
-        FACTOR_KIND_LABEL[a.kind]].join(' ').toLowerCase().includes(word)));
+      && (!q.length || q.every(word => archiveSearchText(a).includes(word))));
     const singleList = matched.filter(a => a.kind === 'single');
     const corrList = matched.filter(a => a.kind === 'corr');
     $('singleCount').textContent = String(singleList.length);
@@ -350,33 +385,34 @@ async function renderFactorManagePage(current, tabParam, focusId = null) {
     libraryBox.hidden = !isLibrary;
     labBox.hidden = !isLab;
     newBtn.hidden = isLibrary || isAI || isCandidates || isRegimes || isDaily;
+    const mountLazyTab = (tabName, url, label, mount) => {
+      const stillActive = () => live() && factorFilter.tab === tabName;
+      const done = beginDelayedLoad(listWrap, stillActive, () => {
+        listWrap.innerHTML = `<p>正在加载${label}…</p>`;
+      });
+      const cached = getLoadedModule(url);
+      Promise.resolve(cached || loadModule(url)).then(mod => {
+        if (!stillActive()) return;
+        return mount(mod);
+      }).catch(err => {
+        if (stillActive()) {
+          listWrap.innerHTML = `<section class="error" role="alert">${esc(err.message)}</section>`;
+          notice(err.message);
+        }
+      }).finally(done);
+    };
     if (isAI) {
-      listWrap.innerHTML = '<p>正在加载 AI 选因子…</p>';
-      import('/static/factor-ai.js').then(module => {
-        if (live() && factorFilter.tab === 'ai') module.renderAI(listWrap, opts.factor_ai);
-      }).catch(err => { if (live()) notice(err.message); });
+      mountLazyTab('ai', '/static/factor-ai.js', ' AI 选因子', module => module.renderAI(listWrap, opts.factor_ai));
     } else if (isCandidates) {
-      listWrap.innerHTML = '<p>正在加载候选因子…</p>';
-      import('/static/candidates.js').then(module => {
-        if (live() && factorFilter.tab === 'candidates') module.renderCandidates(current, listWrap, focusId, run === 1 ? candidateList : null);
-      }).catch(err => { if (live()) notice(err.message); });
+      mountLazyTab('candidates', '/static/candidates.js', '候选因子', module => module.renderCandidates(current, listWrap, focusId, run === 1 ? candidateList : null));
     } else if (isRegimes) {
-      listWrap.innerHTML = '<p>正在加载市场状态分析…</p>';
-      import('/static/regimes.js').then(module => {
-        if (live() && factorFilter.tab === 'regimes') module.renderRegimes(current, listWrap);
-      }).catch(err => { if (live()) notice(err.message); });
+      mountLazyTab('regimes', '/static/regimes.js', '市场状态分析', module => module.renderRegimes(current, listWrap));
     } else if (isDaily) {
-      listWrap.innerHTML = '<p>正在加载研究日报…</p>';
-      import('/static/daily.js').then(module => {
-        if (live() && factorFilter.tab === 'daily') module.dailyPage(current, listWrap);
-      }).catch(err => { if (live()) notice(err.message); });
+      mountLazyTab('daily', '/static/daily.js', '研究日报', module => module.dailyPage(current, listWrap));
     } else if (isScreen) {
       newBtn.textContent = '＋ 新建筛选';
       newBtn.href = '#factor/screen/new';
-      listWrap.innerHTML = '<p>正在加载筛选任务…</p>';
-      import('/static/screening.js').then(module => {
-        if (live() && factorFilter.tab === 'screen') module.screenList(current, listWrap);
-      }).catch(err => { if (live()) notice(err.message); });
+      mountLazyTab('screen', '/static/screening.js', '筛选任务', module => module.screenList(current, listWrap));
     } else if (isLab) {
       newBtn.textContent = '＋ 新建因子';
       newBtn.href = '#factor/lab/new';
@@ -388,9 +424,14 @@ async function renderFactorManagePage(current, tabParam, focusId = null) {
 
     if (!isLibrary && !isLab && !isScreen && !isAI && !isCandidates && !isRegimes && !isDaily) {
       const shown = factorFilter.tab === 'corr' ? corrList : singleList;
+      currentShown = shown;
       if (shown.length) {
-        listWrap.innerHTML = `<div class="deck">${shown.map(factorRecordCard).join('')}</div>`;
+        const slice = shown.slice(0, archiveLimit);
+        renderedCount = slice.length;
+        listWrap.innerHTML = `<div class="deck">${slice.map(factorRecordCard).join('')}</div>${deckPager(renderedCount, shown.length)}`;
+        bindArchivePager();
       } else {
+        renderedCount = 0;
         const filtered = factorFilter.favorite || q.length > 0;
         const kindLabel = factorFilter.tab === 'corr' ? '多因子相关性' : '单因子检验';
         listWrap.innerHTML = managementEmpty(
@@ -416,10 +457,10 @@ async function renderFactorManagePage(current, tabParam, focusId = null) {
     factorFilter.tab = btn.dataset.tab;
     history.replaceState(null, '', '#factor/' + factorFilter.tab);
     notice();
-    render();
+    render(true);
   };
-  search.oninput = render;
-  favorites.onchange = render;
+  search.oninput = () => render(true);
+  favorites.onchange = () => render(true);
 
   managementDelegate(listWrap, async (e, t) => {
     const link = t.closest('a[href^="#factor/archive/"]');
@@ -669,12 +710,12 @@ async function factorPage(current) {
   }
   const parts = location.hash.slice(1).split('/');
   if (parts[1] === 'daily' && parts[2]) {
-    const module = await import('/static/daily.js');
+    const module = await loadModule('/static/daily.js');
     if (current === version) return module.dailyPage(current, page, parts[2]);
     return;
   }
   if (parts[1] === 'screen' && parts[2]) {
-    const module = await import('/static/screening.js');
+    const module = await loadModule('/static/screening.js');
     if (current === version) return module.screenPage(current, parts[2], parts[3]);
     return;
   }

@@ -11,6 +11,7 @@ from pathlib import Path
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.middleware.gzip import GZipMiddleware
 from starlette.responses import JSONResponse, PlainTextResponse
 
 from ..data import manager, snapshot
@@ -101,7 +102,7 @@ def create_app(args):
             response = JSONResponse({"error": str(exc), "period": exc.index}, 400)
         except (ValueError, TypeError, OverflowError, RecursionError) as exc:
             response = JSONResponse({"error": str(exc)[:400]}, 400)
-        response.headers["Cache-Control"] = "private, no-store"
+        response.headers.setdefault("Cache-Control", "private, no-store")
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "no-referrer"
@@ -111,6 +112,7 @@ def create_app(args):
             "img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; object-src 'none'")
         return response
 
+    app.add_middleware(GZipMiddleware, minimum_size=512, compresslevel=5)
     app.add_middleware(BaseHTTPMiddleware, dispatch=protect)
     return app
 

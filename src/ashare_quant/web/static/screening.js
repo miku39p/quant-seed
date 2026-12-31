@@ -5,8 +5,8 @@ const back = '<a class="back" href="#factor/screen">← 返回自动筛选</a>';
 const counts = t => `共 ${t.total} 个 · 通过 ${t.passed} · 淘汰 ${t.rejected} · 失败 ${t.failed}`;
 const periodLabel = (p,i) => `第 ${i+1} 段 · ${esc(p.actual_start)} 至 ${esc(p.actual_end)}`;
 
-function watch(current, path, render){
-  let stopped=false, timer;
+function watch(current, path, render, onInitialError){
+  let stopped=false, rendered=false, timer;
   const req=typeof createRequestScope==='function'?createRequestScope():null;
   dispose=()=>{stopped=true;clearTimeout(timer);req?.abortAll();};
   async function tick(background=false){
@@ -17,22 +17,24 @@ function watch(current, path, render){
           signal:req?.next('poll'),priority:background?'low':undefined
         });
         if(stopped||current!==version)return;
+        rendered=true;
         render(result);
         if(!(Array.isArray(result)?result:[result]).some(pending))return;
       }catch(error){
         if(typeof isAbortError==='function'&&isAbortError(error))return;
         if(stopped||current!==version)return;
+        if(!rendered&&onInitialError)onInitialError(error);
         notice(error.message);
         if(error.message.includes('找不到结果'))return;
       }
     }
     timer=setTimeout(()=>tick(true),2500);
   }
-  tick(false);
+  return tick(false);
 }
 
 export function screenList(current,container){
-  watch(current,endpoint,records=>{
+  return watch(current,endpoint,records=>{
     container.innerHTML=records.length?`<div class="deck">${records.map(t=>`
       <a class="card screenCard" href="#factor/screen/${encodeURIComponent(t.id)}">
         <div class="row"><h3>${esc(t.label)}</h3>${pill(t.status)}</div>
@@ -41,6 +43,8 @@ export function screenList(current,container){
         <div class="row list"><b>${counts(t)}</b><span>详情 →</span></div>
       </a>`).join('')}</div>`:
       managementEmpty('选择已有因子，依次检验、去重、分段回测并检查稳健性。','<a class="btn primary" href="#factor/screen/new">＋ 新建筛选</a>');
+  },error=>{
+    if(container.isConnected)container.innerHTML=`<section class="error" role="alert">${esc(error.message)}</section>`;
   });
 }
 
@@ -435,8 +439,9 @@ export async function screenPage(current,id,reuse){
     const [history,previous,candidates]=await Promise.all([api('runs'),reuse?api(endpoint+'/'+encodeURIComponent(reuse)):null,candPromise]);
     if(current===version)formPage(history,previous,[],candidates);
   }else{
-    page.innerHTML=back+'<p>正在加载筛选详情…</p>';
-    watch(current,endpoint+'/'+encodeURIComponent(id),task=>detail(task,current));
+    return watch(current,endpoint+'/'+encodeURIComponent(id),task=>detail(task,current),error=>{
+      page.innerHTML=`${back}<section class="error" role="alert">${esc(error.message)}</section>`;
+    });
   }
 }
 
