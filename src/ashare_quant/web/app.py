@@ -10,6 +10,7 @@ from pathlib import Path
 
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
+from starlette.datastructures import Headers
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.middleware.gzip import GZipMiddleware
 from starlette.responses import JSONResponse, PlainTextResponse
@@ -23,9 +24,18 @@ from . import daily, jobs, paper as desk, results
 from .access import Access
 from .routes import AppContext, MAX_BODY, build_routes, request_json
 from .routes.runs import validate
-from .routes.system import MAX_CASES, MAX_STRATEGIES, inputs
+from .routes.system import MAX_CASES, MAX_STRATEGIES, accepts_gzip, inputs
 
 STATIC = Path(__file__).parent / "static"
+
+
+class NegotiatedGZip(GZipMiddleware):
+    """Starlette's substring check also matches gzip;q=0, including on identity assets."""
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and not accepts_gzip(Headers(scope=scope).get("accept-encoding", "")):
+            return await self.app(scope, receive, send)
+        return await super().__call__(scope, receive, send)
 
 
 def create_app(args):
@@ -112,7 +122,7 @@ def create_app(args):
             "img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; object-src 'none'")
         return response
 
-    app.add_middleware(GZipMiddleware, minimum_size=512, compresslevel=5)
+    app.add_middleware(NegotiatedGZip, minimum_size=512, compresslevel=5)
     app.add_middleware(BaseHTTPMiddleware, dispatch=protect)
     return app
 

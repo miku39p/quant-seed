@@ -324,7 +324,7 @@ async function renderFactorManagePage(current, tabParam, focusId = null) {
     return text;
   };
 
-  let generation = 0;
+  let generation = 0, finishTabLoad;
   let archiveLimit = DECK_PAGE_SIZE, currentShown = [], renderedCount = 0;
 
   function bindArchivePager() {
@@ -352,6 +352,8 @@ async function renderFactorManagePage(current, tabParam, focusId = null) {
   function render(resetLimit = false) {
     if (current !== version || !listWrap.isConnected) return;
     if (resetLimit) archiveLimit = DECK_PAGE_SIZE;
+    finishTabLoad?.();
+    finishTabLoad = null;
     const run = ++generation;
     const live = () => current === version && run === generation && listWrap.isConnected;
     dispose?.(); dispose = null;
@@ -387,9 +389,15 @@ async function renderFactorManagePage(current, tabParam, focusId = null) {
     newBtn.hidden = isLibrary || isAI || isCandidates || isRegimes || isDaily;
     const mountLazyTab = (tabName, url, label, mount) => {
       const stillActive = () => live() && factorFilter.tab === tabName;
-      const done = beginDelayedLoad(listWrap, stillActive, () => {
+      listWrap.inert = true;
+      const done = beginDelayedLoad(listWrap, live, () => {
         listWrap.innerHTML = `<p>正在加载${label}…</p>`;
       });
+      const finish = () => {
+        done();
+        if (live()) listWrap.inert = false;
+      };
+      finishTabLoad = finish;
       const cached = getLoadedModule(url);
       Promise.resolve(cached || loadModule(url)).then(mod => {
         if (!stillActive()) return;
@@ -399,7 +407,7 @@ async function renderFactorManagePage(current, tabParam, focusId = null) {
           listWrap.innerHTML = `<section class="error" role="alert">${esc(err.message)}</section>`;
           notice(err.message);
         }
-      }).finally(done);
+      }).finally(finish);
     };
     if (isAI) {
       mountLazyTab('ai', '/static/factor-ai.js', ' AI 选因子', module => module.renderAI(listWrap, opts.factor_ai));

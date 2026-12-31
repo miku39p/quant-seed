@@ -911,6 +911,12 @@ class WebTests(unittest.TestCase):
             rejected_gz = client.get(bundle_url, headers={"Accept-Encoding": "gzip;q=0"})
             self.assertEqual(rejected_gz.status_code, 200)
             self.assertEqual(rejected_gz.text, gz.text)
+            self.assertNotIn("content-encoding", rejected_gz.headers)
+            for path in ("/", css_url, "/api/options", "/static/candidates.js"):
+                with self.subTest(path=path):
+                    response = client.get(path, headers={"Accept-Encoding": "gzip;q=0, *;q=1"})
+                    self.assertEqual(response.status_code, 200)
+                    self.assertNotIn("content-encoding", response.headers)
 
             unversioned = client.get("/static/workbench.js")
             self.assertEqual(unversioned.status_code, 200)
@@ -923,5 +929,3 @@ class WebTests(unittest.TestCase):
 
             report_resp = client.get("/reports/missing/cases/a/report.html")
             self.assertEqual(report_resp.headers.get("cache-control"), "private, no-store")
-
-

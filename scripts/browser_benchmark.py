@@ -68,7 +68,8 @@ window.measureView = ({target, selector, count, query, day}) => new Promise((res
     ' ' + document.querySelector('#notice')?.textContent)), 45000);
   const check = () => {
     const matches = document.querySelectorAll(selector);
-    const paged = count > 50 && matches.length === 50 && Boolean(document.querySelector('[data-deck-all]'));
+    const status = matches[0]?.closest('.deck')?.nextElementSibling?.querySelector('[data-deck-status]');
+    const paged = target !== 'show-all' && count > 50 && matches.length === 50 && status?.textContent.startsWith('已显示 50 / ' + count + ' ');
     if (matches.length !== count && !paged) return;
     if (day && document.querySelector('#dayLabel')?.textContent === day) return;
     if (day && !document.querySelector('#orders').textContent.includes(document.querySelector('#dayLabel').textContent)) return;
@@ -79,7 +80,7 @@ window.measureView = ({target, selector, count, query, day}) => new Promise((res
       setTimeout(() => {
         const entries = performance.getEntriesByType('resource').filter(e => e.startTime >= start && e.startTime < end);
         const tasks = slowTasks.filter(e => e.startTime >= start && e.startTime < end);
-        resolve({ms:end-start, long_tasks:tasks.length, longest_ms:Math.max(0,...tasks.map(e=>e.duration)),
+        resolve({ms:end-start, rendered:matches.length, long_tasks:tasks.length, longest_ms:Math.max(0,...tasks.map(e=>e.duration)),
           blocking_ms:tasks.reduce((sum,e)=>sum+Math.max(0,e.duration-50),0),
           elements:document.getElementsByTagName('*').length,
           calls:entries.filter(e=>e.name.includes('/api/')).map(e=>new URL(e.name).pathname),
@@ -96,7 +97,8 @@ window.measureView = ({target, selector, count, query, day}) => new Promise((res
     const input=document.querySelector('#search');
     input.value=query;
     input.dispatchEvent(new Event('input',{bubbles:true}));
-  } else if (target==='previous') document.querySelector('#prevDay').click();
+  } else if (target==='show-all') document.querySelector('#list [data-deck-all]').click();
+  else if (target==='previous') document.querySelector('#prevDay').click();
   else location.hash=target;
 });
 window.firstPage = measureView({selector:'#live:not([hidden]) #graph polyline',count:2});
@@ -159,12 +161,14 @@ def exercise(browser, url, data, profile, repeat, save, experiment=None):
         run("narrow", "filter", "#list [data-run]", 10, query="动量回测 000")
         run("expand", "filter", "#list [data-run]", 1000, query="")
         data.configure()
+        if experiment == "app" and page.locator("#list [data-deck-all]").count():
+            run("history-all", "show-all", "#list [data-run]", 1000)
         run("archive500", "factor/single", "[data-archive-card]", 500)
         run("candidates500", "factor/candidates", "[data-candidate-card]", 500)
         if experiment == "layout":
             return
         run("paper", "paper/1", "#orders .records")
-        if repeat == 0:
+        if repeat == 0 and experiment != "app":
             for _ in range(100):
                 run("previous", "previous", "#orders .records", day=page.locator("#dayLabel").text_content())
             run("warm-home", "home", "#live:not([hidden]) #graph polyline", 2)
@@ -304,14 +308,21 @@ def diagnose(browser, revision, experiment, repeats, save):
                     test(browser, *servers[key], profile, n, record, experiment=experiment)
 
 
-def compare(browser, revisions, profile, repeats, save):
+def compare(browser, revisions, profile, repeats, save, app=False):
+    server = serve
+    if app:
+        from browser_app import serve_app
+        server = serve_app
     with ExitStack() as stack:
-        servers = {rev: stack.enter_context(serve(rev)) for rev in revisions}
+        servers = {rev: stack.enter_context(server(rev)) for rev in revisions}
         test = burst if profile == "burst" else exercise
         for n in range(repeats):
             offset = n % len(revisions)
             for rev in revisions[offset:] + revisions[:offset]:
-                test(browser, *servers[rev], profile, n, lambda row, rev=rev: save(dict(revision=rev, **row)))
+                def record(row, rev=rev):
+                    save(dict(revision=rev, **row))
+
+                test(browser, *servers[rev], profile, n, record, **({"experiment": "app"} if app else {}))
 
 
 def report(path):
@@ -342,9 +353,12 @@ def main():
     parser.add_argument("--repeats", type=int, default=20)
     parser.add_argument("--profile", default="desktop",
                         choices=["desktop", "mobile", "burst", "both", "layout", "scroll", "delivery"])
+    parser.add_argument("--app", action="store_true", help="Use the revision's ASGI app for page comparisons")
     parser.add_argument("--soak", type=int, default=0, help="Run the live polling test for N seconds instead")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
+    if args.app and (args.soak or args.profile not in ("desktop", "mobile", "both")):
+        parser.error("--app requires desktop, mobile or both without --soak")
     if args.repeats < 1 or args.soak < 0:
         parser.error("repeats must be positive and soak must be nonnegative")
     revisions = [git("rev-parse", "--verify", "--end-of-options", ref+"^{commit}").decode().strip() for ref in args.refs]
@@ -367,7 +381,7 @@ def main():
             else:
                 profiles = ["desktop", "mobile"] if args.profile == "both" else [args.profile]
                 for profile in profiles:
-                    compare(browser, revisions, profile, args.repeats, save)
+                    compare(browser, revisions, profile, args.repeats, save, args.app)
         finally:
             browser.close()
     report(args.output)

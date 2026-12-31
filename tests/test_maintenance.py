@@ -385,4 +385,3 @@ class OptimizationTests(unittest.TestCase):
                     resp = client.get(f"/static/{name}")
                     self.assertEqual(resp.status_code, 200, f"{name} returned {resp.status_code}")
                     self.assertTrue(resp.text.strip(), f"{name} body is empty")
-

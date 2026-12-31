@@ -46,11 +46,11 @@ def _etag_matches(header: str | None, etag: str) -> bool:
     return False
 
 
-def _accepts_gzip(request) -> bool:
-    raw = request.headers.get("accept-encoding") or ""
+def accepts_gzip(raw: str) -> bool:
+    wildcard = False
     for part in raw.split(","):
         token, *params = [p.strip().lower() for p in part.split(";")]
-        if token not in ("gzip", "x-gzip"):
+        if token not in ("gzip", "x-gzip", "*"):
             continue
         q = 1.0
         for param in params:
@@ -59,9 +59,10 @@ def _accepts_gzip(request) -> bool:
                     q = float(param[2:])
                 except ValueError:
                     q = 0.0
-        if q > 0:
-            return True
-    return False
+        if token != "*":
+            return 0 < q <= 1
+        wildcard = 0 < q <= 1
+    return wildcard
 
 
 class _StaticDelivery:
@@ -158,7 +159,7 @@ class _StaticDelivery:
         headers = {"ETag": etag, "Cache-Control": cache, "Vary": "Accept-Encoding"}
         if _etag_matches(request.headers.get("if-none-match"), etag):
             return Response(status_code=304, headers=headers)
-        if _accepts_gzip(request):
+        if accepts_gzip(request.headers.get("accept-encoding", "")):
             headers["Content-Encoding"] = "gzip"
             return Response(gz_bytes, media_type=media_type, headers=headers)
         return Response(gzip.decompress(gz_bytes), media_type=media_type, headers=headers)

@@ -1,11 +1,16 @@
 'use strict';
 
+let pendingNavigation;
 async function navigate(){
   const current=++version;
   navRequests.abortAll();
   pollRequests.abort('models');
-  const beforeHtml=page.innerHTML;
-  const finishLoad=beginDelayedLoad(page,()=>current===version,()=>{
+  pendingNavigation=current;
+  // Keep the old view visible until replacement, without serializing a potentially huge deck.
+  const previous=page.firstChild;
+  const oldSections=Array.from(page.children||[]);
+  for(const section of oldSections)section.inert=true;
+  const finishLoad=beginDelayedLoad(page,()=>pendingNavigation===current,()=>{
     document.body?.classList?.add('navigating');
   });
   try{
@@ -13,7 +18,7 @@ async function navigate(){
   }catch(error){
     if(current===version && !isAbortError(error)){
       dispose?.(); dispose=null;
-      if(page.innerHTML===beforeHtml){
+      if(page.firstChild===previous){
         page.innerHTML=`<section class="empty"><p class="error">${esc(error?.message||'页面加载失败')}</p>
           <p><button type="button" id="retryRoute">重试</button> <a class="btn subtle" href="#home">返回首页</a></p></section>`;
         const retryBtn=$('retryRoute');
@@ -23,7 +28,11 @@ async function navigate(){
     }
   }finally{
     finishLoad();
-    if(current===version)document.body?.classList?.remove('navigating');
+    if(pendingNavigation===current){
+      pendingNavigation=null;
+      document.body?.classList?.remove('navigating');
+      for(const section of oldSections)if(section.parentNode===page)section.inert=false;
+    }
   }
 }
 function startModelPolling(){
@@ -337,8 +346,11 @@ window.addEventListener('hashchange',()=>{
   return navigate();
 });
 document.addEventListener('DOMContentLoaded',async()=>{
-  opts=await api('options',undefined,undefined,{pageRead:false});
-  try{await poll();}catch{ $('health').textContent='任务状态暂不可用，稍后重试'; }
+  // The initial jobs snapshot does not depend on options. Publish opts only when both settle.
+  [opts]=await Promise.all([
+    api('options',undefined,undefined,{pageRead:false}),
+    poll().catch(()=>{ $('health').textContent='任务状态暂不可用，稍后重试'; }),
+  ]);
   await navigate();
   document.addEventListener('visibilitychange',()=>{
     if(document.hidden){clearTimeout(timer);pollRequests.abortAll();}

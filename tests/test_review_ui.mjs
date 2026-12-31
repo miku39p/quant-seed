@@ -47,7 +47,7 @@ test('lab parameters are scoped to their card and blank bounds stay absent',asyn
   assert.equal(params.constructor.default,7);
 });
 
-test('startup loads options before polling and rendering the initial route',async()=>{
+test('startup requests options and jobs before rendering the initial route',async()=>{
   const calls=[];
   const ctx=appContext({
     api:async path=>{calls.push(path);return {snapshot:'today'};},

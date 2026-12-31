@@ -346,4 +346,40 @@ test('merged classic scripts execute cleanly in strict mode matching workbench.j
   assert.equal(typeof ctx.navigate, 'function');
 });
 
+test('a retained page cannot fire actions or require HTML serialization while a new route loads', async()=>{
+  const pending=[];
+  const ctx=appContext({renderRoute:()=>new Promise(resolve=>pending.push(resolve))});
+  const page=ctx.$('page');
+  const old={parentNode:page};
+  page.children=[old];
+  page.firstChild=old;
+  Object.defineProperty(page,'innerHTML',{get(){throw Error('serialized old DOM');}});
+  const earlier=ctx.navigate();
+  assert.equal(old.inert,true);
+  const later=ctx.navigate();
+  pending[0]();
+  await earlier;
+  assert.equal(old.inert,true);
+  pending[1]();
+  await later;
+  assert.equal(old.inert,false);
+});
 
+test('initial options and jobs overlap, and a jobs error still allows the first render', async()=>{
+  let resolveOptions, rejectJobs, renders=0;
+  const ctx=appContext({
+    api:()=>new Promise(resolve=>{resolveOptions=resolve;}),
+    poll:()=>new Promise((_,reject)=>{rejectJobs=reject;}),
+    navigate:async()=>{renders++;},
+  });
+  const ready=ctx.listeners.DOMContentLoaded();
+  assert.equal(typeof rejectJobs,'function');
+  rejectJobs(Error('offline'));
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(renders,0);
+  resolveOptions({snapshot:'new'});
+  await ready;
+  assert.equal(renders,1);
+  assert.match(ctx.$('health').textContent,/暂不可用/);
+  assert.equal(vm.runInContext('opts.snapshot',ctx),'new');
+});
