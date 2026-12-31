@@ -121,8 +121,7 @@ class WebTests(unittest.TestCase):
             jobs.worker(key)
         self.assertEqual(run.call_args.args[0].benchmark, "SH000905")
 
-    def test_switch_benchmark_reads_only_archive(self):
-        from ashare_quant.benchmarks import archive_benchmarks
+    def test_switch_benchmark_reads_only_selected_index_and_keeps_archive(self):
         root = Path("runs") / RUN
         root.mkdir(parents=True)
         config = dict(self.payload["config"], run_id=RUN, snapshot=Path.cwd().name,
@@ -131,10 +130,6 @@ class WebTests(unittest.TestCase):
         write_json(root / "manifest.json", dict(status="success", cases={"mix60_40": {"status": "success"}}))
         self.closes("sh000905", [100, 101, 102])
         url = f"/api/runs/{RUN}/benchmark"
-        self.assertEqual(self.request(url + "?code=SH000905")[0], 400)
-        archive_benchmarks(root, config, Path("."))
-        self.closes("sh000905", [100, 200, 300])
-        Path("calendars/day.txt").unlink()
         for query in ("", "?code=SH600001", "?code=../all", "?code=SH000905&period=0",
                       "?code=SH000905&period=2", "?code=SH000905&period=bogus"):
             self.assertEqual(self.request(url + query)[0], 400)
@@ -148,7 +143,27 @@ class WebTests(unittest.TestCase):
         self.assertEqual(results.read(root, "config.json"), config)
         self.assertFalse(jobs.recent())
         write_json(root / "config.json", dict(config, snapshot="other"))
-        self.assertEqual(self.request(url + "?code=SH000905")[0], 400)
+        self.assertEqual(self.request(url + "?code=SH000905")[0], 200)
+        self.closes("sh000300", [100, 110, 130])
+        self.assertEqual(json.loads(self.request(url + "?code=SH000300&period=1")[1])["nav"], [1.1, 1.3])
+
+    def test_research_prices_do_not_revise_decisions_or_use_archived_returns(self):
+        from ashare_quant.web.relative import screen_prices
+
+        plan = dict(benchmark="SH000300", windows=[
+            dict(actual_start=d, actual_end=d) for d in ("2025-01-02", "2025-01-03")])
+        item = dict(returns=[dict(net_return=.05, benchmark_return=0)], wins=1,
+                    validation=dict(net_return=0, benchmark_return=0), status="passed")
+        self.closes("sh000300", [100, 110, 99])
+        screen_prices(Path("."), plan, [item])
+        self.assertEqual(item["wins"], 0)
+        self.assertAlmostEqual(item["returns"][0]["benchmark_return"], .1)
+        self.assertAlmostEqual(item["validation"]["excess_return"], .1)
+        self.assertEqual(item["status"], "passed")
+        self.closes("sh000300", [100, 110, 0])
+        screen_prices(Path("."), plan, [item])
+        self.assertIsNone(item["validation"]["benchmark_return"])
+        self.assertIn("2025-01-03", item["benchmark_error"])
 
     def test_benchmark_gap_in_second_period_or_previous_close(self):
         self.calendar("2024-12-31\n2025-01-02\n2025-01-03\n2025-01-06\n2025-01-07\n")
@@ -281,10 +296,12 @@ class WebTests(unittest.TestCase):
                       actual_start="2025-01-02", actual_end="2025-01-03")
         write_json(root / "config.json", config)
         write_json(root / "manifest.json", dict(status="success", cases={"mix60_40": {"status": "success"}}))
-        from ashare_quant.benchmarks import archive_benchmarks
-        archive_benchmarks(root, config, original)
-        original.rename(original.with_name("removed"))
-        self.assertEqual(self.request(f"/api/runs/{RUN}/benchmark?code=SH000300")[0], 200)
+        url = f"/api/runs/{RUN}/benchmark?code=SH000300"
+        self.assertEqual(self.request(url)[0], 400)
+        original.rename(snapshot.current())
+        status, body = self.request(url)
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["snapshot"], "2026-12-17")
         status, body = self.request(f"/api/runs/{RUN}/mix60_40/audit")
         self.assertEqual(status, 400)
         self.assertIn("原行情快照", json.loads(body)["error"])

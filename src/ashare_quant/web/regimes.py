@@ -256,7 +256,6 @@ def analyze_factors(data, body):
 def _read_equity_segment(path):
     rows = []
     prev_nav = 1.0
-    prev_bench = 1.0
     prev_date = None
     try:
         with path.open(encoding="utf-8") as stream:
@@ -265,16 +264,13 @@ def _read_equity_segment(path):
                 if not d or (prev_date is not None and d <= prev_date):
                     raise ValueError("归档日度净值日期无效或未严格递增")
                 nav = float(row["nav"])
-                bench = float(row["benchmark_nav"])
-                if not (math.isfinite(nav) and math.isfinite(bench) and nav > 0 and bench > 0):
+                if not math.isfinite(nav) or nav <= 0:
                     raise ValueError("归档日度净值包含无效数值")
                 rows.append({
                     "date": d,
                     "net_return": nav / prev_nav - 1.0,
-                    "benchmark_return": bench / prev_bench - 1.0,
                 })
                 prev_nav = nav
-                prev_bench = bench
                 prev_date = d
     except (KeyError, TypeError, csv.Error) as exc:
         raise ValueError("归档日度净值格式异常") from exc
@@ -283,7 +279,7 @@ def _read_equity_segment(path):
     return rows
 
 
-def _load_case_returns(run_id, case_key):
+def _load_case_returns(data, run_id, case_key):
     if not isinstance(run_id, str) or not isinstance(case_key, str):
         raise ValueError("请选择有效的回测编号和方案名称")
     root, config, manifest = results.load(run_id)
@@ -329,6 +325,13 @@ def _load_case_returns(run_id, case_key):
         if (window.get("actual_start", start) != start or window.get("actual_end", end) != end
                 or window.get("trading_days", len(daily)) != len(daily)):
             raise ValueError(f"方案 {case_key} 第 {idx} 段日度净值与归档区间不一致")
+        view = results.benchmark_view(data, config, run_bm, idx)
+        if view["dates"] != [row["date"] for row in daily]:
+            raise ValueError(f"方案 {case_key} 第 {idx} 段基准与账户交易日不一致")
+        previous = 1.0
+        for row, nav in zip(daily, view["nav"], strict=True):
+            row["benchmark_return"] = nav / previous - 1.0
+            previous = nav
         yield daily, dict(meta, period=period, actual_start=start, actual_end=end, trading_days=len(daily))
 
 
@@ -356,7 +359,7 @@ def analyze_backtests(data, body):
         if pair in seen:
             raise ValueError(f"重复选择了同一回测方案：{pair[0]} / {pair[1]}")
         seen.add(pair)
-        for daily, meta in _load_case_returns(*pair):
+        for daily, meta in _load_case_returns(data, *pair):
             res = evaluate_return_regimes(
                 data,
                 daily_returns=daily,

@@ -86,7 +86,7 @@ class ReleaseTests(unittest.TestCase):
                     self.assertIn("ashare_quant/report.css", archive.namelist())
                     self.assertIn("ashare_quant/report.js", archive.namelist())
                     for module in (
-                        "benchmarks.py", "qlib_ops.py", "runtime.py", "resources.py", "run_store.py", "signal_tracks.py",
+                        "qlib_ops.py", "runtime.py", "resources.py", "run_store.py", "signal_tracks.py",
                         "risk.py", "risk_store.py", "risk_engine.py",
                         "allocation.py", "signals.py", "paper.py", "paper_store.py", "paper_schedule.py", "paper_engine.py",
                         "monitoring.py", "web/access.py", "web/tracking.py", "web/combinations.py",

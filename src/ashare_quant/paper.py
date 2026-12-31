@@ -404,11 +404,11 @@ def session(key, day=None):
         return row
 
 
-def history(key, data=None, benchmark=None):
+def history(key, data, benchmark=None):
     """Daily curve with each session's signal. A benchmark query only changes the displayed comparison."""
     with database() as db:
         account = _account(db, key)
-        rows = db.execute("""SELECT day,seq,snapshot,signal,cancelled,equity,cash,fee,turnover,benchmark_nav
+        rows = db.execute("""SELECT day,seq,snapshot,signal,cancelled,equity,cash,fee,turnover
                              FROM sessions WHERE account_id=? ORDER BY day""", (key,))
         curve = []
         peak = 1
@@ -419,22 +419,28 @@ def history(key, data=None, benchmark=None):
             signal = json.loads(row["signal"]) if row["signal"] else None
             curve.append(dict(day=row["day"], seq=row["seq"], snapshot=row["snapshot"], equity=row["equity"],
                               cash=row["cash"], fee=row["fee"], turnover=row["turnover"],
-                              benchmark_nav=row["benchmark_nav"], signal_date=signal["signal_date"] if signal else None,
+                              signal_date=signal["signal_date"] if signal else None,
                               signal=signal,
                               nav=nav, drawdown=nav / peak - 1, daily=nav / previous - 1,
                               replay=is_replay(row["day"], row["seq"], account["opened_on"]),
                               cancelled=bool(row["cancelled"])))
             previous = nav
     code = account["benchmark"] if benchmark is None else benchmark_code(benchmark)
-    if code != account["benchmark"]:
-        if data is None:
-            raise ValueError("缺少行情，无法切换基准")
-        for row, nav in zip(curve, _benchmark_curve(data, code, [r["day"] for r in curve]), strict=True):
-            row["benchmark_nav"] = nav
+    error = None
+    try:
+        prices = _benchmark_curve(data, code, [r["day"] for r in curve])
+    except ValueError as exc:
+        if benchmark is not None:
+            raise
+        # The account itself remains visible when its default index has a gap.
+        error = str(exc)
+        prices = [None] * len(curve)
+    for row, nav in zip(curve, prices, strict=True):
+        row["benchmark_nav"] = nav
     last = curve[-1]
-    return dict(curve=curve, benchmark=code, account_benchmark=account["benchmark"], stats=dict(
-        net_return=last["nav"] - 1, benchmark_return=last["benchmark_nav"] - 1,
-        excess_return=last["nav"] - last["benchmark_nav"], max_drawdown=min(x["drawdown"] for x in curve),
+    return dict(curve=curve, benchmark=code, account_benchmark=account["benchmark"], benchmark_error=error, stats=dict(
+        net_return=last["nav"] - 1, benchmark_return=None if error else prices[-1] - 1,
+        excess_return=None if error else last["nav"] - prices[-1], max_drawdown=min(x["drawdown"] for x in curve),
         pnl=last["equity"] - account["initial"], fees=round(math.fsum(x["fee"] for x in curve), 2)))
 
 
@@ -536,7 +542,7 @@ def compare(data, key):
         raise ValueError(COMPARE_SWITCHED)
     if first["signal"] is None:
         raise ValueError("账户开始日不是所绑定信号记录的信号日，无法与回测对照")
-    curve = history(key)["curve"]
+    curve = history(key, data)["curve"]
     if len(curve) < 2:
         raise ValueError("至少推进一个交易日才能对照回测")
     config = dict(portfolio=spec["portfolio"], strategies=spec["strategies"])

@@ -272,8 +272,7 @@ def execute(job, payload, progress):
             period = validation[1]
             result["validation"] = dict(
                 metrics=metrics, passed=passed, dates=period.days.strftime("%Y-%m-%d").tolist(),
-                nav=np.cumprod(1 + returns).tolist(),
-                benchmark_nav=(1 + period.benchmark).cumprod().tolist())
+                nav=np.cumprod(1 + returns).tolist())
         _save(job, result, done=True)
 
 

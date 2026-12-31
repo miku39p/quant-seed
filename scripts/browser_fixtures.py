@@ -47,7 +47,7 @@ def fixtures(count=100, points=243):
     bench = [round(1 + i / 9000, 6) for i in range(points)]
     options = dict(actual_start=start, actual_end=end, benchmark=CODE, cash=1000000)
     metrics = dict(initial_cash=1000000, net_return=.14, max_drawdown=-.16, annualized_return=.08,
-                   sharpe_ratio=1.3, benchmark_return=.06, excess_return=.08, orders=0)
+                   sharpe_ratio=1.3, orders=0)
     case = dict(key="mom", config=CONFIG, status="success", metrics=metrics)
     runs = [dict(id=f"backtest-20250101T120000{i:06}Z", status="success", name=f"动量回测 {i:04}",
                  options=options, cases=[case], favorite=False, note="历史成分测试") for i in range(count)]
@@ -81,7 +81,8 @@ def fixtures(count=100, points=243):
                         universes={"csi300": "沪深 300"}, candidates=True, snapshot="test", max_cases=6),
         "jobs": dict(jobs=[], disk_bytes=1000, free=512),
         "runs": runs,
-        f"runs/{RUN}/mom/series": dict(dates=dates, nav=nav, bench=bench, account=[
+        f"runs/{RUN}/benchmark": dict(code=CODE, snapshot="test", dates=dates, nav=bench, returns=[bench[-1]-1]),
+        f"runs/{RUN}/mom/series": dict(dates=dates, nav=nav, account=[
             dict(total=v * 1e6, cash=v * 1e6, value=0, positions=0, orders=0) for v in nav]),
     }
 

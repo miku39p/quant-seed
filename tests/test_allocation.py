@@ -137,7 +137,7 @@ class AllocationTests(unittest.TestCase):
                                      cash=1000000, benchmark="SH000300", auto=False)["id"]
         paper.advance(Path.cwd(), account, until=days[22], limit=10)
         self.assertIsNone(paper.compare(Path.cwd(), account)["first_difference"])
-        signal = paper.history(account)["curve"][0]["signal"]
+        signal = paper.history(account, Path.cwd())["curve"][0]["signal"]
         self.assertEqual(signal["allocation_detail"]["weights"], events[0]["weights"])
         for field in ("open", "close"):
             quote = Path(f"features/sh600001/{field}.day.bin")

@@ -149,14 +149,20 @@ def routes(ctx: AppContext):
     def series(request):
         return JSONResponse(results.series(**request.path_params, daily=request.query_params.get("daily") == "1"))
 
+    @manager.lock("snapshot.lock", shared=True, wait=True)
     def benchmark(request):
         query = request.query_params
         curve = int(query["period"]) if "period" in query else None
-        root, config, _ = results.load(request.path_params["run_id"])
+        _, config, manifest = results.load(request.path_params["run_id"])
+        required = None
+        if curve is None and "periods" in config and "batch" not in config:
+            required = {i for case in manifest["cases"].values()
+                        for i, part in enumerate(case["periods"], 1) if part["status"] == "success"}
         return JSONResponse(results.benchmark_view(
-            root, config, query.get("code"), curve,
+            ctx.active(), config, query.get("code"), curve, required=required,
         ))
 
+    @manager.lock("snapshot.lock", shared=True, wait=True)
     def report(request):
         key = request.path_params.get("key")
         run_id = request.path_params["run_id"]
@@ -165,6 +171,7 @@ def routes(ctx: AppContext):
                 run_id,
                 key,
                 link_cases=request.query_params.get("download") != "1",
+                data=ctx.active(),
                 benchmark=request.query_params.get("benchmark"),
             )
         except (KeyError, IndexError, TypeError, OSError):

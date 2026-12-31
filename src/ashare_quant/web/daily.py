@@ -228,13 +228,17 @@ def prepare_job(key, payload, progress):
             db.execute("INSERT INTO screens(job) VALUES(?)", (key,))
 
 
-def _report(row, states):
+def _report(row, states, data):
+    from .relative import screen_prices
+
     report = dict(row)
     payload = json.loads(report.pop("payload"))
     plan = payload["daily"]
     suggestions = payload.get("suggestions", {})
     screen = payload.get("screen", {})
     entries = report.pop("result")
+    if screen:
+        screen_prices(data, screen, entries)
     stages = STAGES if plan["holdout_days"] else STAGES[:-1]
     attempts = dict.fromkeys(stages, 0)
     review = 0
@@ -298,4 +302,4 @@ def overview(pinned, page=1, view="current", query="", *, job=None):
     return dict(plan=plan, counts=counts, latest=latest["job"] if latest else None,
                 enabled=bool(config and config["enabled"]), pinned=pinned is not None,
                 snapshot=version, market=manager.schedule(pinned), more=len(rows) > 10,
-                reports=[_report(row, states) for row in reports])
+                reports=[_report(row, states, data) for row in reports])

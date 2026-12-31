@@ -114,8 +114,8 @@ def benchmark_prices(days, closes, code, start, end, index):
     return prices
 
 
-def benchmark_windows(data, code, periods, *, curve=None):
-    """Calculate independent returns, keeping daily points for at most one window."""
+def benchmark_windows(data, code, periods, *, curve=None, required=None):
+    """Keep period positions stable, skipping windows not required by this view."""
     benchmark_code(code)
     returns = []
     result = dict(code=code, returns=returns)
@@ -124,6 +124,9 @@ def benchmark_windows(data, code, periods, *, curve=None):
     days = calendar(data)
     closes = quotes(data, code, "close", 0, len(days), len(days))
     for index, period in enumerate(periods, 1):
+        if required is not None and index not in required:
+            returns.append(None)
+            continue
         start, end = benchmark_range(days, period, index)
         prices = benchmark_prices(days, closes, code, start, end, index)
         returns.append(float(prices[-1] / prices[0] - 1))

@@ -6,6 +6,7 @@ from starlette.routing import Route
 from ...data import manager
 from ...runtime import engine_lock
 from .. import daily, factor_archive, jobs
+from ..relative import combination_prices, screen_prices
 from . import AppContext, json_endpoint
 
 
@@ -55,11 +56,16 @@ def routes(ctx: AppContext):
         from ..factor_ai import propose
         return propose(body)
 
+    @manager.lock("snapshot.lock", shared=True, wait=True)
     def factor_candidates(request):
         from ..candidates import detail as candidate_detail, listing as list_candidates
 
         if "candidate_id" in request.path_params:
-            return JSONResponse(candidate_detail(request.path_params["candidate_id"]))
+            detail = candidate_detail(request.path_params["candidate_id"])
+            data = ctx.active()
+            for run in detail["runs"]:
+                screen_prices(data, run, [run])
+            return JSONResponse(detail)
         q = request.query_params
         return JSONResponse(list_candidates(q.get("status"), q.get("q", "")))
 
@@ -134,7 +140,9 @@ def routes(ctx: AppContext):
         from ..combinations import catalog, records
 
         if "combo_id" in request.path_params:
-            return JSONResponse(records(request.path_params["combo_id"]))
+            report = records(request.path_params["combo_id"])
+            combination_prices(ctx.active(), report)
+            return JSONResponse(report)
         groups = catalog()
         data = ctx.active()
         ready = any(len(g["members"]) >= 2 for g in groups)
@@ -166,9 +174,14 @@ def routes(ctx: AppContext):
         from ..tracking import activate_combination
         return activate_combination(request.path_params["combo_id"], body, ctx.active)
 
+    @manager.lock("snapshot.lock", shared=True, wait=True)
     def screens_get(request):
         from ..screening import records
-        return JSONResponse(records(request.path_params.get("job")))
+        job = request.path_params.get("job")
+        report = records(job)
+        if job:
+            screen_prices(ctx.active(), report["plan"], report["items"])
+        return JSONResponse(report)
 
     @manager.lock("snapshot.lock", shared=True, wait=True)
     def screen_check(body, request):

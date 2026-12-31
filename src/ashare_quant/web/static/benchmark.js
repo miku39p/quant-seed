@@ -1,6 +1,6 @@
 'use strict';
 
-// Selections belong to the tab. Archived metrics remain available without a snapshot.
+// Only the selected index code belongs to the tab. Prices always come from the active market.
 const originalBenchmark=r=>r.options.benchmark??opts.default_benchmark;
 const selectedBenchmarks=new Map();
 function activeBenchmark(r){
@@ -22,71 +22,75 @@ function reportURL(r,key='',download=false){
 function benchmarkPicker(){
   return `<div class="benchmarkBar">
     <label>对比基准<select id="benchmark" disabled>${choices(opts.benchmarks,opts.default_benchmark)}</select></label>
+    <small id="benchmarkSource" hidden></small>
     <div id="relative" aria-live="polite"></div>
     <p id="benchmarkError" class="error" role="alert" hidden></p>
   </div>`;
 }
 function relativeMetrics(metrics,view,period=1){
-  if(!view||metrics.net_return==null)return metrics;
-  const value=view.returns[period-1];
-  return {...metrics,benchmark_return:value,excess_return:metrics.net_return-value};
+  const value=view?.returns[period-1]??null;
+  const excess=value==null||metrics.net_return==null?null:metrics.net_return-value;
+  return {...metrics,benchmark_return:value,excess_return:excess};
 }
 function sameDates(a,b){
   return a.length===b.length&&a.every((v,i)=>v===b[i]);
 }
 
-// Fetch one summary per run, or one curve per distinct visible period.
-// Only apply a change once every displayed account has passed validation.
-async function bindBenchmarks(targets,render){
+// Share requests within a single render only. A later selection may see updated quotes.
+async function loadBenchmarks(targets,codes=targets.map(t=>activeBenchmark(t.run))){
+  const requests=new Map();
+  try{
+    const views=await Promise.all(targets.map(({run,period},i)=>{
+      const url='runs/'+run.id+'/benchmark?code='+codes[i]+(period?'&period='+period:'');
+      if(!requests.has(url))requests.set(url,api(url));
+      return requests.get(url);
+    }));
+    if(new Set(views.map(v=>v.snapshot)).size>1)throw Error('行情版本已更新，请刷新后重试。');
+    return {codes,views};
+  }catch(e){
+    return {codes,error:e.message};
+  }
+}
+
+async function bindBenchmarks(targets,render,initial){
   const selector=$('benchmark'), error=$('benchmarkError'), current=version;
-  const valid=()=>current===version&&selector.isConnected;
-  const archived=targets.map(t=>originalBenchmark(t.run));
-  const stored=targets.map(t=>activeBenchmark(t.run));
-  let codes=archived;
-  function show(codes,views){
+  let shown;
+  function apply({codes,views,error:message}){
+    if(current!==version||!selector.isConnected)return;
+    selector.disabled=false;
+    if(views&&targets.some(({dates},i)=>dates&&!sameDates(views[i].dates,dates))){
+      message='基准与账户交易日不一致。';
+    }
+    error.hidden=!message;
+    if(message){
+      error.textContent=message+(shown?' 已保留上次显示。':' 暂无基准数据，请更换基准。');
+      if(shown){
+        selector.value=new Set(shown).size===1?shown[0]:'';
+        return;
+      }
+      views=targets.map(()=>null);
+    }else{
+      shown=codes;
+      targets.forEach(({run},i)=>{
+        selectedBenchmarks.set(run.id,codes[i]);
+        try{
+          if(codes[i]===originalBenchmark(run))sessionStorage.removeItem('benchmark/'+run.id);
+          else sessionStorage.setItem('benchmark/'+run.id,codes[i]);
+        }catch{}
+      });
+    }
+    const source=$('benchmarkSource');
+    source.hidden=!views[0];
+    source.textContent=views[0]?'基准行情 '+views[0].snapshot:'';
     const mixed=new Set(codes).size>1;
     selector.innerHTML=(mixed?'<option value="" disabled>各自基准</option>':'')+choices(opts.benchmarks);
     selector.value=mixed?'':codes[0];
-    selector.disabled=false;
     render(views,codes);
   }
-  async function change(next,initial=false){
+  selector.onchange=async()=>{
     error.hidden=true;
     selector.disabled=true;
-    const requests=new Map();
-    let views;
-    try{
-      views=await Promise.all(targets.map(async({run,period,dates},i)=>{
-        if(next[i]===archived[i])return null;
-        const url='runs/'+run.id+'/benchmark?code='+next[i]+(dates?'&period='+(period||1):'');
-        if(!requests.has(url))requests.set(url,api(url));
-        const view=await requests.get(url);
-        if(dates&&!sameDates(view.dates,dates))throw Error('基准与账户交易日不一致');
-        return view;
-      }));
-    }catch(e){
-      if(!valid())return;
-      error.hidden=false;
-      error.textContent=e.message+(initial?' 已恢复归档基准。':' 已保留原基准。');
-      if(!initial){
-        selector.value=new Set(codes).size===1?codes[0]:'';
-        selector.disabled=false;
-        return;
-      }
-      next=archived;
-      views=targets.map(()=>null);
-    }
-    if(!valid())return;
-    codes=next;
-    targets.forEach(({run},i)=>{
-      selectedBenchmarks.set(run.id,codes[i]);
-      try{
-        if(codes[i]===archived[i])sessionStorage.removeItem('benchmark/'+run.id);
-        else sessionStorage.setItem('benchmark/'+run.id,codes[i]);
-      }catch{}
-    });
-    show(codes,views);
-  }
-  selector.onchange=()=>change(targets.map(()=>selector.value));
-  return change(stored,true);
+    apply(await loadBenchmarks(targets,targets.map(()=>selector.value)));
+  };
+  apply(initial??await loadBenchmarks(targets));
 }

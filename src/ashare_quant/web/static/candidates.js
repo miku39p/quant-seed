@@ -50,6 +50,7 @@ function renderRunTrace(r) {
     ${r.tests?.length ? table(['单因子检验', '有效日', '样本覆盖率', 'Rank IC', 'Rank IC 胜率'], r.tests.map((t, i) =>
       [periodLabel(windows[i] || {}, i), t.days, shareText(t.coverage), factorFmt(t.rank_ic), shareText(t.win_rate)])) : ''}
     ${(r.correlations ?? []).map(c => `<p>与${esc(c.peer)}的各段排名相关性　${c.values.map(v => factorFmt(v)).join(' · ')}</p>`).join('')}
+    ${r.benchmark_error ? `<p class="error">${esc(r.benchmark_error)}</p>` : ''}
     ${r.returns ? table(['样本内回测', '净收益', '基准收益', '最大回撤'], r.returns.map((m, i) =>
       [periodLabel(windows[i] || {}, i), colored(m.net_return), colored(m.benchmark_return), pct(m.max_drawdown)])) : ''}
     ${r.stress_loss != null ? `<p>压力测试最大降幅 ${money(r.stress_loss * 100)} 个百分点</p>` : ''}

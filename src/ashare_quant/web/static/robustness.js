@@ -241,6 +241,7 @@ function studyPeriods(r,groups,base,parameters){
     const indexReturn=original?.benchmark_return??complete[0]?.parts[i].metrics.benchmark_return;
     const row=[esc(batchPeriod(r,i)),colored(original?.net_return),colored(indexReturn)];
     if(onlyBase)return [...row,benchmarkGap(original?.excess_return,benchmark)];
+    if(indexReturn==null)return [...row,'—'];
     const winners=complete.filter(g=>g.parts[i].metrics.excess_return>0)
       .sort((a,b)=>b.parts[i].metrics.net_return-a.parts[i].metrics.net_return);
     const count=complete.length?`${winners.length} 组（共 ${complete.length} 组）`:'—';

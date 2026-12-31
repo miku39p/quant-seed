@@ -59,6 +59,7 @@ function candidate(item) {
   const status = {passed: '通过', rejected: '淘汰', failed: '异常', interrupted: '中断', waiting: '等待中'};
   return `<div class="list">
     <div class="row"><b>${esc(item.title)}</b><span>${status[item.status] || labels[item.status] || esc(item.stage)}</span></div>
+    ${item.benchmark_error ? `<p class="error">${esc(item.benchmark_error)}</p>` : ''}
     <p>${esc(item.stage)} · ${esc(item.reason || '等待结果')}${item.validation ? ' · 样本外超额收益 ' + pct(item.validation.excess_return) : ''}</p>
     <div class="tools">
       ${item.lifecycle === 'deleted' ? '<small>候选已删除</small>' :

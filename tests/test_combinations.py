@@ -152,12 +152,13 @@ class CombinationFlow(unittest.TestCase):
         self.assertEqual(v["dates"], self.days[25:38])
         self.assertAlmostEqual(v["nav"][-1] - 1, v["metrics"]["net_return"])
         self.assertAlmostEqual(v["benchmark_nav"][-1] - 1, v["metrics"]["benchmark_return"])
+        self.assertNotIn("benchmark_nav", combo.records(key)["result"]["validation"])
         self.req(url+"/track", dict(self.track, confirm=False), 400)
         self.req(url+"/track", dict(self.track, start=self.days[36]), 400)
         account = self.req(url+"/track", self.track, 201)["id"]
         self.req(url+"/track", self.track, 409)
         self.assertEqual(self.req("research/overview")["accounts"][0]["replay"], 1)
-        self.assertTrue(paper.history(account)["curve"][0]["replay"])
+        self.assertTrue(paper.history(account, Path("snapshot"))["curve"][0]["replay"])
         paper.advance(Path("snapshot"), account, until=self.days[41])
         self.assertIsNone(paper.compare(Path("snapshot"), account)["first_difference"])
         info = paper.detail(account)
@@ -179,9 +180,9 @@ class CombinationFlow(unittest.TestCase):
         by_id = {a["id"]: a for a in self.req("research/overview")["accounts"]}
         self.assertEqual(by_id[account]["day"], self.days[-1])
         self.assertEqual(by_id[account]["replay"], 1)
-        self.assertTrue(paper.history(account)["curve"][-1]["replay"])
+        self.assertTrue(paper.history(account, Path("snapshot"))["curve"][-1]["replay"])
         self.assertEqual(by_id[latest]["replay"], 0)
-        self.assertFalse(paper.history(latest)["curve"][0]["replay"])
+        self.assertFalse(paper.history(latest, Path("snapshot"))["curve"][0]["replay"])
 
     def test_validation_through_last_close_without_future_calendar(self):
         self.assertFalse(Path("snapshot/calendars/day_future.txt").exists())

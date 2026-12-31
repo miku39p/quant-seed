@@ -127,7 +127,7 @@ class PaperTests(unittest.TestCase):
     def test_v3_accounts_survive_monitoring_upgrade(self):
         key = self.create()
         paper.advance(self.root, key, until=NEXT)
-        before = paper.detail(key), paper.history(key)
+        before = paper.detail(key), paper.history(key, self.root)
         with paper.database() as db:
             db.executescript("""
                 DROP TABLE alerts;
@@ -135,7 +135,7 @@ class PaperTests(unittest.TestCase):
                 DROP TABLE monitors;
                 PRAGMA user_version=3;
             """)
-        self.assertEqual((paper.detail(key), paper.history(key)), before)
+        self.assertEqual((paper.detail(key), paper.history(key, self.root)), before)
         self.assertIsNone(paper.detail(key)["monitor"])
         paper.advance(self.root, key, until=DAYS[4])
         self.assertEqual(paper.session(key)["day"], DAYS[4])
@@ -206,7 +206,7 @@ class PaperTests(unittest.TestCase):
         self.assertIsNone(result["first_difference"])
         self.assertAlmostEqual(result["gap"], 0)
         self.assertAlmostEqual(result["fee_gap"], 0)
-        history = paper.history(key)
+        history = paper.history(key, self.root)
         self.assertEqual(len(history["curve"]), 6)
         self.assertAlmostEqual(history["stats"]["benchmark_return"], .5)
         self.assertAlmostEqual(history["stats"]["max_drawdown"], -.0011516)
@@ -302,7 +302,7 @@ class PaperTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "收盘信号"):
                 paper.advance(self.root, key)
         self.assertEqual(paper.session(key)["day"], NEXT)
-        self.assertEqual(len(paper.history(key)["curve"]), 2)
+        self.assertEqual(len(paper.history(key, self.root)["curve"]), 2)
         self.quote("close", 4, np.nan, "sh000905")
         with self.assertRaisesRegex(ValueError, "基准"):
             paper.advance(self.root, key)
@@ -321,7 +321,7 @@ class PaperTests(unittest.TestCase):
         for f, values in files.items():
             f.write_bytes(values[:16])  # offset plus three sessions
         key = self.create(auto=True)
-        self.assertFalse(paper.history(key)["curve"][0]["replay"])
+        self.assertFalse(paper.history(key, self.root)["curve"][0]["replay"])
         self.assertEqual(paper.advance(self.root, key)["advanced"], 0)
         for f, values in files.items():
             f.write_bytes(values)
@@ -331,7 +331,7 @@ class PaperTests(unittest.TestCase):
         self.assertEqual(paper.session(key)["day"], FIRST)
         self.assertEqual(desk.tick(lambda: self.root, policy), "advanced")
         self.assertEqual(paper.session(key)["day"], NEXT)
-        self.assertFalse(paper.history(key)["curve"][-1]["replay"])
+        self.assertFalse(paper.history(key, self.root)["curve"][-1]["replay"])
         paper.toggle(key, False)
         desk.tick(lambda: self.root, policy)
         self.assertEqual(paper.session(key)["day"], NEXT)
@@ -366,12 +366,12 @@ class PaperTests(unittest.TestCase):
         paper.advance(self.root, key, until="2025-01-10")
         before = paper.session(key)
         self.assertEqual(before["signal"]["signal_date"], "2025-01-10")
-        history = paper.history(key)
+        history = paper.history(key, self.root)
         result = paper.bind_track(key, second)
         self.assertEqual(result["cancelled_signal"]["signal_date"], "2025-01-10")
         after = paper.session(key)
         self.assertEqual((after["cash"], after["equity"], after["book"]), (before["cash"], before["equity"], before["book"]))
-        self.assertEqual([(r["day"], r["equity"], r["cash"]) for r in paper.history(key)["curve"]],
+        self.assertEqual([(r["day"], r["equity"], r["cash"]) for r in paper.history(key, self.root)["curve"]],
                          [(r["day"], r["equity"], r["cash"]) for r in history["curve"]])
         a, = paper.overview(self.root)["accounts"]
         self.assertEqual((a["track_id"], a["has_pending"], a["switched"]), (second, False, True))
@@ -398,8 +398,8 @@ class PaperTests(unittest.TestCase):
     def test_operation_logs_skip_silent_days_and_query_by_month(self):
         key = self.create(track=self.track(interval=3))
         paper.advance(self.root, key)
-        curve = [row["day"] for row in paper.history(key)["curve"]]
-        traded = [row["day"] for row in paper.history(key)["curve"]
+        curve = [row["day"] for row in paper.history(key, self.root)["curve"]]
+        traded = [row["day"] for row in paper.history(key, self.root)["curve"]
                   if paper.session(key, row["day"])["book"]["orders"] or paper.session(key, row["day"])["book"]["actions"]]
         logged = paper.logs(key, month="2025-01")
         self.assertEqual([d["day"] for d in logged["days"]], [FIRST, *traded])
@@ -435,7 +435,7 @@ class PaperTests(unittest.TestCase):
         self.assertIn("SH600001", [p["instrument"] for p in plan["account_state"]["positions"]])
 
     def curve_days(self, key):
-        return [row["day"] for row in paper.history(key)["curve"]]
+        return [row["day"] for row in paper.history(key, self.root)["curve"]]
 
     def test_advance_to_next_rebalance_from_non_pending_day(self):
         key = self.create(track=self.track(interval=2))
@@ -479,7 +479,7 @@ class PaperTests(unittest.TestCase):
     def test_history_benchmark_switch_and_signal_details(self):
         key = self.create()
         paper.advance(self.root, key)
-        base = paper.history(key)
+        base = paper.history(key, self.root)
         self.assertEqual((base["benchmark"], base["account_benchmark"]), ("SH000905", "SH000905"))
         signals = [row for row in base["curve"] if row["signal"]]
         self.assertTrue(signals)
@@ -496,6 +496,13 @@ class PaperTests(unittest.TestCase):
         self.assertEqual(paper.overview(self.root)["accounts"][0]["benchmark"], "SH000905")
         with self.assertRaises(ValueError):
             paper.history(key, self.root, "SH999999")
+        self.quote("close", 7, 180, "sh000905")
+        self.assertAlmostEqual(paper.history(key, self.root)["stats"]["benchmark_return"], .8)
+        self.assertAlmostEqual(paper.session(key)["benchmark_nav"], 1.5)
+        self.quote("close", 7, np.nan, "sh000905")
+        missing = paper.history(key, self.root)
+        self.assertIsNone(missing["stats"]["benchmark_return"])
+        self.assertTrue(missing["benchmark_error"])
 
     def test_cli(self):
         track = self.track()

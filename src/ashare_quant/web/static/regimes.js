@@ -169,7 +169,7 @@ function renderBacktestResult(data) {
         </div>
         <small class="regimeMeta">回测基准 ${esc(entry.run_benchmark_label)} · 状态基准 ${esc(data.benchmark_label)}</small>
       </div>
-      ${entry.snapshot_mismatch ? `<p class="dupHint">提示：该回测归档快照为 ${esc(entry.run_snapshot)}，当前市场状态按最新快照 ${esc(data.snapshot)} 指数行情计算。</p>` : ''}
+      ${entry.snapshot_mismatch ? `<p class="dupHint">提示：该回测归档快照为 ${esc(entry.run_snapshot)}，回测基准收益和市场状态均按最新快照 ${esc(data.snapshot)} 指数行情计算。</p>` : ''}
       <div tabindex="0" role="region" aria-labelledby="${capId}" class="tableWrap regimeTableWrap">
         <table class="factorTable regimeTable">
           <caption id="${capId}" class="srOnly">${esc(entry.run_name)}${period} 在各市场状态下的策略表现</caption>

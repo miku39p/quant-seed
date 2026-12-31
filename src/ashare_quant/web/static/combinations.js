@@ -183,6 +183,7 @@ function reportView(report){
     <p>快照 ${esc(plan.snapshot)} · ${esc(report.stage)} ${pending(report)?report.progress+'%':''}</p>
     ${pending(report)?`<progress max="100" value="${report.progress}"></progress>
       <a href="#jobs">前往队列查看或取消 →</a>`:''}
+    ${report.benchmark_error?`<p class="error">${esc(report.benchmark_error)}</p>`: ''}
     ${report.error?`<p class="error">${esc(report.error)}</p>`:''}
     <section><h2>研究设置</h2>${templateInfo(template)}
       <p>${members.length} 个候选 · 每组 ${rules.size} 个 · 最多 ${rules.limit} 个方案 · |相关系数| ≤ ${rules.correlation}</p>
@@ -254,8 +255,8 @@ export async function combinationPage(current,id){
       bindTracking(current,id);
       const v=report.result?.validation;
       if(v?.dates){
-        const lines=[{name:'锁定组合',nav:v.nav},
-          {name:opts.benchmarks[report.plan.template.benchmark],benchmark:true,nav:v.benchmark_nav}];
+        const lines=[{name:'锁定组合',nav:v.nav}];
+        if(v.benchmark_nav)lines.push({name:opts.benchmarks[report.plan.template.benchmark],benchmark:true,nav:v.benchmark_nav});
         for(const line of lines){
           let high=1;
           line.dd=line.nav.map(x=>x/(high=Math.max(high,x))-1);

@@ -68,7 +68,7 @@ class TrackingTests(TrackingCase):
         paper.advance(root, key, until=self.days[27])
         tracked, = self.request("research/overview")["accounts"]
         self.assertEqual((tracked["day"], tracked["replay"]), (self.days[27], 0))
-        self.assertEqual([r["replay"] for r in paper.history(key)["curve"]], [True, True, True, False])
+        self.assertEqual([r["replay"] for r in paper.history(key, root)["curve"]], [True, True, True, False])
 
     def test_confirmation_atomicity_and_frozen_account(self):
         for invalid in [dict(confirm=1), dict(screen_job="unknown"), dict(start=self.days[23]),

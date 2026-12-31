@@ -141,6 +141,7 @@ def _run_entry(screen, item, *, check_removed=True):
         created=screen["created"],
         job_status=screen["job_status"],
         snapshot=plan.get("snapshot"),
+        benchmark=plan.get("benchmark"),
         universe=plan.get("case", {}).get("portfolio", {}).get("universe"),
         source_name=plan.get("source_name"),
         template=dict(case=plan["case"], count=plan["counts"][0], cash=plan["cash"],

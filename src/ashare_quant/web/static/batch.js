@@ -8,12 +8,13 @@ function batchValue(config,key){
 function batchStats(parts){
   if(parts.some(p=>p.status!=='success'))return null;
   const metrics=parts.map(p=>p.metrics);
+  const hasBenchmark=metrics.every(m=>m.excess_return!=null);
   const avg=k=>metrics.reduce((s,m)=>s+m[k],0)/metrics.length;
   return {
-    wins:metrics.filter(m=>m.excess_return>0).length,
+    wins:hasBenchmark?metrics.filter(m=>m.excess_return>0).length:null,
     floor:Math.min(...metrics.map(m=>m.net_return)),
     dd:Math.min(...metrics.map(m=>m.max_drawdown)),
-    mean:avg('net_return'),excess:avg('excess_return'),
+    mean:avg('net_return'),excess:hasBenchmark?avg('excess_return'):null,
     sharpe:metrics.every(m=>m.sharpe_ratio!=null)?avg('sharpe_ratio'):null
   };
 }
@@ -48,7 +49,7 @@ function batchResults(r,groups,analysis){
   const orders={wins:'跑赢基准段数最多',floor:'最差区间收益最高',dd:'最大回撤最小',mean:'平均净收益最高',excess:'平均超额最高',sharpe:'平均夏普最高'};
   const scoreNames={floor:'最差段净收益',dd:'最深回撤',mean:'平均净收益',excess:'平均超额收益',sharpe:'平均夏普'};
   const measures={mean:'净收益',excess:'超额收益',dd:'最大回撤',sharpe:'夏普比率'};
-  const winCount=v=>length===1?(v?'跑赢基准':'未跑赢基准'):`${length} 段中跑赢 ${v} 段`;
+  const winCount=v=>v==null?'暂无基准数据':length===1?(v?'跑赢基准':'未跑赢基准'):`${length} 段中跑赢 ${v} 段`;
   function rankValue(k,v){
     if(k==='wins')return winCount(v);
     const value=v==null?'—':k==='sharpe'?num(v):k==='excess'?money(v*100)+' 个百分点':pct(v);
@@ -225,7 +226,7 @@ function batchResults(r,groups,analysis){
     }
   };
   page.querySelector('.batchTabs').onclick=e=>{
-    if(!e.target.dataset.panel)return;
+    if(!candidates||!e.target.dataset.panel)return;
     view=e.target.dataset.panel;
     for(const b of page.querySelectorAll('[data-panel]')){
       b.setAttribute('aria-pressed',b.dataset.panel===view);
@@ -250,6 +251,11 @@ function batchResults(r,groups,analysis){
     });
   }
   return bindBenchmarks([{run:r}],([benchmark])=>{
+    $('beatAll').disabled=!benchmark;
+    if(!benchmark){
+      $('beatAll').checked=false;
+      $('batchOrder').value='mean';
+    }
     groups=original.map(g=>{
       const parts=g.parts.map((p,i)=>p.metrics?{...p,metrics:relativeMetrics(p.metrics,benchmark,i+1)}:p);
       return {...g,parts,stats:batchStats(parts.slice(0,length))};

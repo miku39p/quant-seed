@@ -5,6 +5,7 @@ import json
 import tempfile
 import unittest
 from contextlib import chdir, redirect_stderr, redirect_stdout
+from functools import partial
 from pathlib import Path
 from unittest.mock import patch
 
@@ -14,6 +15,9 @@ import pandas as pd
 from ashare_quant.cli import parse_args, run_experiment
 from ashare_quant.web import results
 from ashare_quant.web.audit import audit
+
+
+current_report = partial(results.report, data=Path("."))
 
 
 def snapshot(root):
@@ -163,7 +167,7 @@ class BacktestTests(unittest.TestCase):
         np.testing.assert_allclose(comparison.benchmark_return, 0.5)
         np.testing.assert_allclose(comparison.excess_return, comparison.net_return - 0.5)
         for html in ((root / "comparison.html").read_text(), (root / "cases/a/report.html").read_text(),
-                     results.report(root.name, None), results.report(root.name, "a")):
+                     current_report(root.name, None), current_report(root.name, "a")):
             self.assertIn("中证 500", html)
             self.assertIn("SH000905", html)
             self.assertNotIn("SH000300", html)
@@ -174,19 +178,18 @@ class BacktestTests(unittest.TestCase):
         daily.loc[0, "benchmark_nav"] = 1.2
         daily.to_csv(path, index=False)
         self.assertIn("基准净值", audit(Path("."), root.name, "a")["samples"][0]["message"])
-        with self.assertRaisesRegex(ValueError, "基准净值"):
-            results.report(root.name, None)
+        self.assertIn("+50.00%", current_report(root.name, None))
+        self.assertNotIn("bench", results.series(root.name, "a"))
+        self.assertNotIn("benchmark_return", results._summary(root.name)["cases"][0]["metrics"])
 
     def test_result_benchmark_matches_independent_report_without_writes(self):
         cases = {"a": case(), "b": case("csi500")}
         root = self.execute(cases)
         files = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
         reference = self.execute(cases, extra=["--benchmark", "SH000905"])
-        Path("calendars").rename("removed-calendar")
-        Path("features").rename("removed-quotes")
         for key in ("a", None):
-            switched = results.report(root.name, key, benchmark="SH000905")
-            expected = results.report(reference.name, key)
+            switched = current_report(root.name, key, benchmark="SH000905")
+            expected = current_report(reference.name, key)
             self.assertIn("中证 500", switched)
             self.assertIn("+50.00%", switched)
             self.assertNotIn("SH000300", switched)
@@ -196,74 +199,47 @@ class BacktestTests(unittest.TestCase):
                 series = json.loads(html.split('id="series">')[1].split("</script>")[0])
                 self.assertEqual(series["lines"][-1]["nav"], [1.1, 1.2, 1.3, 1.4, 1.5])
         self.assertEqual(files, {p: p.read_bytes() for p in root.rglob("*") if p.is_file()})
-        self.assertIn("SH000300", results.report(root.name, "a"))
+        self.assertIn("SH000300", current_report(root.name, "a"))
         with self.assertRaisesRegex(ValueError, "回测基准"):
-            results.report(root.name, "a", benchmark="../bad")
+            current_report(root.name, "a", benchmark="../bad")
 
-    def test_missing_curves_backfilled_once_and_verified_against_equity(self):
-        from ashare_quant.benchmarks import archive_benchmarks
+    def test_default_reports_follow_price_revisions_without_rewriting_the_run(self):
+        root = self.execute({"a": case(), "b": case("csi500")})
+        files = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
+        path = Path("features/sh000300/close.day.bin")
+        prices = np.fromfile(path, dtype="<f4")
+        prices[-1] = 125
+        prices.tofile(path)
+        for key in ("a", None):
+            html = current_report(root.name, key)
+            self.assertEqual(html, current_report(root.name, key, benchmark="SH000300"))
+            self.assertIn("+25.00%", html)
+            series = json.loads(html.split('id="series">')[1].split("</script>")[0])
+            self.assertEqual(series["lines"][-1]["nav"][-1], 1.25)
+        prices[-1] = np.nan
+        prices.tofile(path)
+        with self.assertRaisesRegex(ValueError, "首次缺失"):
+            current_report(root.name, "a")
+        self.assertEqual(files, {p: p.read_bytes() for p in root.rglob("*") if p.is_file()})
 
-        root = self.execute({"a": case()})
-        archive = root / "benchmarks.json"
-        config = results.read(root, "config.json")
-        manifest = results.read(root, "manifest.json")
-        before = results.read(root, archive.name)["periods"][0]["curves"]
-        self.assertEqual(set(before), {"SH000300", "SH000905"})
-        archive.unlink()
-        with self.assertRaisesRegex(ValueError, "补录"):
-            results.report(root.name, "a", benchmark="SH000905")
-        data = Path("fresh")
-        data.mkdir()
-        snapshot(data)
-
-        def fill(**kwargs):
-            return archive_benchmarks(root, config, data, manifest=manifest, **kwargs)
-
-        self.assertEqual(fill(dry_run=True)[0], 2)
-        self.assertFalse(archive.exists())
-        source = data / "features/sh000300/close.day.bin"
-        prices = np.fromfile(source, dtype="<f4")
-        prices[5] = 90  # Mismatch in the middle, with an unchanged final return.
-        prices.tofile(source)
-        with self.assertRaisesRegex(ValueError, "原基准曲线"):
-            fill()
-        self.assertFalse(archive.exists())
-        prices[5] = 100
-        prices.tofile(source)
-        self.assertEqual(fill()[0], 2)
-        folder = data / "features/sh000906"
-        folder.mkdir()
-        prices.tofile(folder / "close.day.bin")
-        (prices * np.arange(9, dtype="<f4")).tofile(data / "features/sh000905/close.day.bin")
-        self.assertEqual(fill()[0], 1)
-        saved = results.read(root, archive.name)["periods"][0]["curves"]
-        self.assertEqual(saved["SH000300"]["snapshot"], config["snapshot"])
-        self.assertEqual(saved["SH000905"]["snapshot"], "fresh")
-        self.assertEqual(saved["SH000905"]["nav"], before["SH000905"]["nav"])
-        self.assertEqual(saved["SH000906"]["nav"], [1.0] * 5)
-        stamp = archive.stat().st_mtime_ns
-        self.assertEqual(fill()[0], 0)
-        self.assertEqual(archive.stat().st_mtime_ns, stamp)
-
-    def test_partial_coverage_is_per_period_and_never_repaired_on_read(self):
+    def test_one_period_loads_despite_gaps_elsewhere_and_recovers_after_refresh(self):
         raw = json.dumps({"version": 1, "cases": {"a": case()}}).encode()
         args = parse_args("backtest --config test.json --data . --period 2025-01-09 2025-01-10 "
                           "--period 2025-01-13 2025-01-15".split())
+        root = run_experiment(args, raw=raw)
+        config = results.read(root, "config.json")
         path = Path("features/sh000905/close.day.bin")
         prices = np.fromfile(path, dtype="<f4")
         prices[-1] = np.nan
         prices.tofile(path)
-        root = run_experiment(args, raw=raw)
-        config = results.read(root, "config.json")
-        prices[-1] = 150
-        prices.tofile(path)
-        view = results.benchmark_view(root, config, "SH000905", 1)
-        self.assertEqual(view["nav"], [1.1, 1.2])
-        self.assertIsNone(view["returns"][1])
+        self.assertIn("中证 500", current_report(root.name, "a~1", benchmark="SH000905"))
         for period in (None, 2):
             with self.assertRaisesRegex(ValueError, "第 2 段.*2025-01-15"):
-                results.benchmark_view(root, config, "SH000905", period)
-        self.assertIn("中证 500", results.report(root.name, "a~1", benchmark="SH000905"))
+                results.benchmark_view(Path("."), config, "SH000905", period)
+        prices[-1] = 150
+        prices.tofile(path)
+        self.assertIn("中证 500", current_report(root.name, "a~2", benchmark="SH000905"))
+        self.assertFalse((root / "benchmarks.json").exists())
 
     def test_benchmark_requires_previous_and_daily_closes(self):
         for index in (2, 4):
@@ -349,26 +325,17 @@ class BacktestTests(unittest.TestCase):
         root = run_experiment(args, raw=raw, batch=batch)
         self.assertFalse((root / "cases").exists())
         self.assertTrue((root / "manifest.json").is_file())
-        self.assertEqual({f.name for f in root.iterdir()}, {"manifest.json", "input.json", "config.json", "benchmarks.json"})
+        self.assertEqual(len(list(root.iterdir())), 3)
         item, = results.history()
         self.assertEqual(item["options"]["benchmark"], "SH000905")
         self.assertEqual(item["batch"]["completed"], 8)
-        from ashare_quant.benchmarks import archive_benchmarks
-        cfg = results.read(root, "config.json")
-        manifest = results.read(root, "manifest.json")
-        (root / "benchmarks.json").unlink()
-        part = next(iter(manifest["cases"].values()))["periods"][1]
-        part["metrics"]["benchmark_return"] = -0.5
-        with self.assertRaisesRegex(ValueError, "第 2 段.*原基准收益"):
-            archive_benchmarks(root, cfg, Path("."), manifest=manifest)
-        self.assertFalse((root / "benchmarks.json").exists())
-        archive_benchmarks(root, cfg, Path("."), manifest=results.read(root, "manifest.json"))
         self.assertEqual(item["batch"]["groups"], 4)
         saved = results.read(root, "config.json")
-        summary = results.benchmark_view(root, saved, "SH000300")
+        summary = results.benchmark_view(Path("."), saved, "SH000300")
         self.assertEqual(summary["returns"], [0, 0])
-        series = results.benchmark_view(root, saved, "SH000905", 2)
-        np.testing.assert_allclose(series["returns"], [0.2, 0.25])
+        series = results.benchmark_view(Path("."), saved, "SH000905", 2)
+        self.assertIsNone(series["returns"][0])
+        self.assertAlmostEqual(series["returns"][1], 0.25)
         self.assertEqual(series["dates"][0], "2025-01-13")
         self.assertEqual(series["nav"][-1], 1.25)
         self.assertTrue(item["batch"]["holdout"])
@@ -382,7 +349,7 @@ class BacktestTests(unittest.TestCase):
             for name, number in part["metrics"].items():
                 self.assertAlmostEqual(metrics[name], number)
         with self.assertRaises(FileNotFoundError):
-            results.report(root.name, None)
+            current_report(root.name, None)
         with self.assertRaises(FileNotFoundError):
             results.artifact(root.name, "g1~1", "equity.csv")
         with self.assertRaises(FileNotFoundError):
@@ -426,14 +393,14 @@ class BacktestTests(unittest.TestCase):
         self.assertFalse((root / "equity.csv").exists())
         summary = pd.read_csv(root / "periods.csv")
         self.assertEqual(list(summary["benchmark"]), ["SH000905"] * 4)
-        self.assertIn("中证 500", results.report(root.name, None))
+        self.assertIn("中证 500", current_report(root.name, None))
         self.assertAlmostEqual(summary.benchmark_return.iloc[-1], 150 / 120 - 1)
-        switched = results.report(root.name, None, benchmark="SH000300")
+        switched = current_report(root.name, None, benchmark="SH000300")
         self.assertIn('href="cases/a~2/report.html?benchmark=SH000300"', switched)
         self.assertIn(f'href="/#periods/{root.name}/2"', switched)
-        self.assertNotIn('class="periodLink"', results.report(root.name, None, link_cases=False))
+        self.assertNotIn('class="periodLink"', current_report(root.name, None, link_cases=False))
         self.assertNotIn("SH000905", switched)
-        self.assertIn("SH000300", results.report(root.name, "a~2", benchmark="SH000300"))
+        self.assertIn("SH000300", current_report(root.name, "a~2", benchmark="SH000300"))
         self.assertEqual(list(summary["period"]), [1, 1, 2, 2])
         self.assertEqual(list(summary["case"]), ["a", "b"] * 2)
         self.assertEqual(list(summary["initial_cash"]), [100000] * 4)
@@ -444,9 +411,9 @@ class BacktestTests(unittest.TestCase):
         self.assertEqual(history["options"]["periods"][0]["end"], "2025-01-11")
         self.assertIn("net_return", history["cases"][0]["periods"][1])
         self.assertIn('href="cases/a/p2/report.html"', (root / "comparison.html").read_text())
-        self.assertIn('href="cases/a~2/report.html"', results.report(root.name, None))
-        self.assertNotIn('href="cases/', results.report(root.name, None, link_cases=False))
-        self.assertIn("个股盈亏", results.report(root.name, "a~2"))
+        self.assertIn('href="cases/a~2/report.html?benchmark=SH000905"', current_report(root.name, None))
+        self.assertNotIn('href="cases/', current_report(root.name, None, link_cases=False))
+        self.assertIn("个股盈亏", current_report(root.name, "a~2"))
         self.assertEqual(results.series(root.name, "a~2", daily=True)["dates"][0], "2025-01-13")
         self.assertEqual(results.records(root.name, "a~2", "orders", "2025-01-13", 1)["rows"][0]["side"], "BUY")
         self.assertAlmostEqual(results.stock_pnl(root.name, "a~2")["total"],
@@ -464,7 +431,7 @@ class BacktestTests(unittest.TestCase):
         self.assertFalse((root / "cases/a").exists())
         self.assertEqual(pd.read_csv(root / "periods.csv")["case"].tolist(), ["b", "b"])
         self.assertNotIn("cases/a/", (root / "comparison.html").read_text())
-        self.assertIn('class="periodLink" href="cases/b~2/report.html"', results.report(root.name, None))
+        self.assertIn('class="periodLink" href="cases/b~2/report.html?benchmark=SH000905"', current_report(root.name, None))
         self.assertEqual(len(results.series(root.name, "b~1")["nav"]), 2)
 
     def test_multi_period_strategy_attribution_and_matched_accounts(self):
@@ -501,10 +468,10 @@ class BacktestTests(unittest.TestCase):
         self.assertEqual([w["status"] for w in summary["cases"][1]["periods"]], ["failed", "failed", "success"])
         self.assertEqual(len(results.series(summary["id"], "b~3")["nav"]), 3)
         self.assertEqual(len(results.series(summary["id"], "a~2")["nav"]), 2)
-        html = results.report(summary["id"], None)
+        html = current_report(summary["id"], None)
         self.assertIn("预热", html)
         self.assertNotIn('class="periodLink" href="cases/a~1/', html)
-        self.assertIn('class="periodLink" href="cases/a~2/report.html"', html)
+        self.assertIn('class="periodLink" href="cases/a~2/report.html?benchmark=SH000300"', html)
         with self.assertRaises(FileNotFoundError):
             results.series(summary["id"], "b~2")
 
@@ -518,7 +485,7 @@ class BacktestTests(unittest.TestCase):
 
     def test_compact_run_and_on_demand_reports(self):
         root = self.execute({"a": case(), "b": case("csi500")}, export=False)
-        html = results.report(root.name, "a")
+        html = current_report(root.name, "a")
         for title in ("个股盈亏", "完整交易", "期末模拟持仓", "成本/股", "最近交易记录", "委托参考价/股", "成交股数"):
             self.assertIn(title, html)
         series = results.series(root.name, "a", daily=True)
@@ -533,8 +500,8 @@ class BacktestTests(unittest.TestCase):
         self.assertEqual(float(first["price_cny"]), 10.71)
         self.assertEqual(float(first["filled_shares"]), 7500)
         self.assertEqual(float(first["requested_shares"]), 7500)
-        self.assertIn('href="cases/a/report.html"', results.report(root.name, None))
-        download = results.report(root.name, None, link_cases=False)
+        self.assertIn('href="cases/a/report.html?benchmark=SH000300"', current_report(root.name, None))
+        download = current_report(root.name, None, link_cases=False)
         self.assertIn("绩效对比", download)
         self.assertNotIn('href="cases/', download)
         self.assertFalse(list(root.rglob("*.html")))
@@ -543,7 +510,7 @@ class BacktestTests(unittest.TestCase):
         equity.unlink()
         equity.symlink_to((root / "cases/b/equity.csv").resolve())
         with self.assertRaises(FileNotFoundError):
-            results.report(root.name, "a")
+            current_report(root.name, "a")
 
     def test_net_orders_and_independent_accounts(self):
         mixed = case(windows=(1, 2))
@@ -638,12 +605,12 @@ class BacktestTests(unittest.TestCase):
         for day in daily:
             self.assertEqual((day["cash"], day["total"], day["value"]), (1000, 1000, 0))
             self.assertEqual((day["orders"], day["positions"]), (0, 0))
-        self.assertIn("共 0 笔委托", results.report(root.name, "a"))
+        self.assertIn("共 0 笔委托", current_report(root.name, "a"))
         pnl = results.stock_pnl(root.name, "a")
         self.assertEqual(pnl["stocks"], [])
         self.assertEqual(pnl["total"], 0)
         self.assertIsNone(pnl["win_rate"])
-        self.assertIn("本次回测没有成交", results.report(root.name, "a"))
+        self.assertIn("本次回测没有成交", current_report(root.name, "a"))
         self.assertTrue((root / "comparison.html").exists())
 
     def test_missing_open_cannot_use_close(self):
@@ -716,7 +683,7 @@ class BacktestTests(unittest.TestCase):
         metrics = json.loads((folder / "metrics.json").read_text())
         self.assertEqual(metrics["corporate_actions"], 1)
         self.assertAlmostEqual(metrics["corporate_action_cash"], action.cash)
-        self.assertIn("按复权因子推算", results.report(folder.parents[1].name, "a"))
+        self.assertIn("按复权因子推算", current_report(folder.parents[1].name, "a"))
 
     def test_inferred_bonus_with_dividend_and_cash_in_lieu(self):
         # 10-for-3 bonus plus 0.20 yuan per share, against the 10.70 close before the ex-date.
@@ -963,11 +930,11 @@ class BacktestTests(unittest.TestCase):
             self.assertEqual(set(pd.read_csv(root / name)["case"]), {"alpha", "gamma"})
         self.assertNotIn("beta", pd.read_csv(root / "equity.csv").columns)
         self.assertNotIn("cases/beta/", (root / "comparison.html").read_text())
-        self.assertIn("cases/gamma/", results.report(root.name, None))
+        self.assertIn("cases/gamma/", current_report(root.name, None))
         results.delete_case(root.name, "alpha", ["alpha", "gamma"])
         for name in ("comparison.csv", "monthly.csv", "equity.csv", "comparison.html"):
             self.assertFalse((root / name).exists())
         record, = results.history(force=True)
         self.assertFalse(record["comparison"])
         self.assertEqual(record["note"], "保留备注")
-        self.assertIn("期末模拟持仓", results.report(root.name, "gamma"))
+        self.assertIn("期末模拟持仓", current_report(root.name, "gamma"))

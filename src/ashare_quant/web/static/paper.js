@@ -203,7 +203,7 @@ async function paperPage(current, mode, id){
   if(!account) throw Error('找不到模拟账户');
   const key = account.id;
   const base = `paper/accounts/${key}/`;
-  let {curve,stats} = await api(base+'history');
+  let {curve,stats,benchmark_error} = await api(base+'history');
   let {logs, bindings: bound, backtest, monitor} = await api(`paper/accounts/${key}`);
   if(!live()) return;
   if(curve.at(-1).day !== account.day) return navigate();
@@ -543,10 +543,14 @@ async function paperPage(current, mode, id){
     const keep = cursor ?? $('timeline')?.value ?? null;
     removeChart?.();
     $('legend').replaceChildren();
-    const lines = [{name:'模拟账户', nav:curve.map(c=>c.nav)}, {name:benchmarkName(benchCode), benchmark:true, nav:benchNav}];
+    const lines = [{name:'模拟账户', nav:curve.map(c=>c.nav)}];
+    if(benchmark_error){
+      $('benchmarkError').hidden = false;
+      $('benchmarkError').textContent = benchmark_error;
+    }else lines.push({name:benchmarkName(benchCode), benchmark:true, nav:benchNav});
     for(const l of lines){ let high = 1; l.dd = l.nav.map(v=>v/(high=Math.max(high,v))-1); }
     const benchReturn = benchNav.at(-1) - 1, pp = (curve.at(-1).nav - benchNav.at(-1)) * 100;
-    $('relative').innerHTML = `<div><small>区间基准收益</small>${colored(benchReturn)}</div>
+    $('relative').innerHTML = benchmark_error ? '' : `<div><small>区间基准收益</small>${colored(benchReturn)}</div>
       <div><small>超额收益（百分点）</small><strong class="${pp>0?'up':'down'}">${pp>0?'+':''}${money(pp)}</strong></div>`;
     removeChart = mountChart({dates, lines, signals:signalDays, onInspect(index, event) {
       if (event.type === 'pointerdown') draggingGraph = true;
@@ -605,11 +609,13 @@ async function paperPage(current, mode, id){
     select.disabled = true;
     try{
       const signal = req?.next('benchmark');
-      const result = next === account.benchmark ? null : await (signal
+      const result = await (signal
         ? api(base + 'history?benchmark=' + encodeURIComponent(next), undefined, undefined, {signal})
         : api(base + 'history?benchmark=' + encodeURIComponent(next)));
       if(!live()) return;
-      benchNav = result ? result.curve.map(c=>c.benchmark_nav) : curve.map(c=>c.benchmark_nav);
+      if(result.curve.length!==dates.length || result.curve.some((r,i)=>r.day!==dates[i]))throw Error('账户交易日已更新，请刷新');
+      benchmark_error = null;
+      benchNav = result.curve.map(c=>c.benchmark_nav);
       benchCode = next;
       drawChart();
     }catch(err){
@@ -669,6 +675,8 @@ async function paperPage(current, mode, id){
     backtest = nextDetail.backtest;
     dates = curve.map(row => row.day);
     signalDays = curve.map((row, i) => row.signal ? i : -1).filter(i => i >= 0);
+    benchmark_error = (comparison || nextHistory).benchmark_error;
+    $('benchmarkError').hidden = !benchmark_error;
     benchNav = (comparison?.curve || curve).map(row => row.benchmark_nav);
     if (!keepDay) dayIndex = curve.length - 1;
     cursor = String(dayIndex);

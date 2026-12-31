@@ -37,7 +37,8 @@ def detail_number(row, field, digits=2):
     return f"{float(value):,.{digits}f}"
 
 
-def page(title, label, body, code):
+def page(title, label, body, code, view):
+    source = f" · 基准行情 {escape(view['snapshot'])}" if view else ""
     css = Path(__file__).with_name("report.css").read_text(encoding="utf-8")
     js = Path(__file__).with_name("report.js").read_text(encoding="utf-8")
     return f"""<!doctype html>
@@ -54,7 +55,7 @@ QUANT SEED</div><span>{label}</span></header>
 <p>最大回撤从此前高点计算，恢复用时从谷底算到首次收复该高点，均按交易日计。
 月度胜率为正收益月份占比，首尾月只计区间内交易。日均双边换手率取每天买卖成交额之和除以前一日总资产后求平均，包含未交易日。未定义的指标显示为 —。</p>
 </details>
-<footer>QUANT SEED · 历史模拟<span>基准为{BENCHMARKS[code]} · {code}</span></footer>
+<footer>QUANT SEED · 历史模拟<span>基准为{BENCHMARKS[code]} · {code}{source}</span></footer>
 </main><script>{js}</script></body></html>"""
 
 
@@ -127,7 +128,8 @@ def curves_view(curves, code, view):
             calendar.append(row["datetime"])
             values.append(round(float(row["nav"]), 8))
             dd.append(round(float(row["drawdown"]), 8))
-            nav.append(float(row["benchmark_nav"]))
+            if view is None:
+                nav.append(float(row["benchmark_nav"]))
         if view:
             if calendar != view["dates"]:
                 raise ValueError("归档交易日与基准日期不一致")
@@ -351,7 +353,7 @@ def render_case(out, key, config, metrics, *, view=None):
 <p>假设买入费率 {costs['open_cost']:.2%}、卖出费率 {costs['close_cost']:.2%}、每笔最低 {costs['min_cost']:g} 元。{slip}{capacity}</p>
 <p>规则 {costs['ruleset']} 按普通交易日估算涨跌停价和申报数量。未逐日识别风险警示、新股、停复牌和退市。指数与策略分红口径可能不同。</p>
 </details>"""
-    return page(key, "单账户回测", body, code)
+    return page(key, "单账户回测", body, code, view)
 
 
 def render_comparison(title, items, code, *, link_cases=True, view=None):
@@ -404,10 +406,10 @@ def render_comparison(title, items, code, *, link_cases=True, view=None):
 {months_view(periods, code)}
 <section><h2>方案参数</h2>{"".join(details)}
 <p>历史模拟按前收定量、次日开盘成交。不同股票池、目标仓位和调仓周期均可能影响结果。</p></section>"""
-    return page(title, f"{len(items)} 个独立账户", body, code)
+    return page(title, f"{len(items)} 个独立账户", body, code, view)
 
 
-def render_periods(title, config, records, *, link_cases=True, web=False, switched=False):
+def render_periods(title, config, records, *, link_cases=True, view=None):
     """Independent accounts have no shared NAV or compound return across windows."""
     code = benchmark_code(config.get("benchmark", DEFAULT_BENCHMARK))
     sections = []
@@ -423,9 +425,12 @@ def render_periods(title, config, records, *, link_cases=True, web=False, switch
                 reason = escape(row["error"] or "尚未完成")
                 body.append(f'<tr><td>{label}</td><td colspan="5">{reason}</td></tr>')
                 continue
+            if view:
+                value = view["returns"][index - 1]
+                row = dict(row, benchmark_return=value, excess_return=row["net_return"] - value)
             if link_cases:
-                path = f"cases/{key}~{index}" if web else f"cases/{key}/p{index}"
-                query = f"?benchmark={code}" if switched else ""
+                path = f"cases/{key}~{index}" if view else f"cases/{key}/p{index}"
+                query = f"?benchmark={code}" if view else ""
                 links.append(f"{path}/report.html{query}")
                 label = f'<a href="{links[-1]}">{label} ↗</a>'
             cells = [("方案", label), ("净收益", signed(row["net_return"])),
@@ -436,7 +441,7 @@ def render_periods(title, config, records, *, link_cases=True, web=False, switch
                    f"<p>实际交易日 {escape(period['actual_start'])} 至 {escape(period['actual_end'])} · {period['trading_days']} 天</p>")
         if len(links) == 1:
             heading = f'<a class="periodLink" href="{links[0]}">{heading}</a>'
-        elif web and links:
+        elif view and links:
             heading = f'<a class="periodLink" href="/#periods/{escape(config["run_id"])}/{index}">{heading}</a>'
         sections.append(f"""<section>{heading}
 <div class="scroll"><table class="records"><thead><tr><th>方案</th><th>净收益</th><th>{BENCHMARKS[code]}</th>
@@ -444,4 +449,4 @@ def render_periods(title, config, records, *, link_cases=True, web=False, switch
     body = f"""<section class="hero"><h1>{escape(title)} · 多区间回测</h1>
 <p>{len(config["periods"])} 个区间 · {len(config["cases"])} 个方案 · 每户初始资金 {config['cash']:,.2f} 元</p>
 <p>每段独立空仓开始，调仓周期从该段首个交易日起算。各段收益不拼接，跨年连续持仓的分年收益可能不同。</p></section>"""
-    return page(title, "多区间回测", body + "".join(sections), code)
+    return page(title, "多区间回测", body + "".join(sections), code, view)

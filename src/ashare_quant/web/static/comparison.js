@@ -14,14 +14,14 @@ function periodSummary(r){
         const result=relativeMetrics(c.periods[i],view,i+1), id=r.id+'/'+c.key+'~'+(i+1);
         if(result.status!=='success')return `<div class="windowFailed"><div class="row"><b>${esc(c.key)}</b>${pill(result.status)}</div>
           ${result.error?`<p class="error">${esc(result.error)}</p>`:''}</div>`;
-        const difference=result.excess_return*100;
+        const difference=result.excess_return==null?null:result.excess_return*100;
         return `<div class="windowResult">
           <div class="row"><a href="#case/${esc(id)}">${esc(c.key)} ›</a>
             <label class="check"><input type="checkbox" data-pick="${esc(id)}" ${selected.has(id)?'checked':''}>对比</label></div>
           <a class="windowStats" href="#case/${esc(id)}">
             <div><small>累计净收益</small>${colored(result.net_return)}</div>
             <div><small>${esc(benchmarkName(code))}</small>${colored(result.benchmark_return)}</div>
-            <div><small>超额（百分点）</small><strong class="${difference>0?'up':'down'}">${difference>0?'+':''}${money(difference)}</strong></div>
+            <div><small>超额（百分点）</small><strong class="${difference>0?'up':'down'}">${difference>0?'+':''}${difference==null?"—":money(difference)}</strong></div>
             <div><small>最大回撤</small><strong>${pct(result.max_drawdown)}</strong></div></a>
           </div>`;
       }).join('');
@@ -123,6 +123,8 @@ function homeChart(initial,list){
     $('live').hidden=true;
     $('legend').replaceChildren();
     $('benchmark').disabled=true;
+    $('benchmarkSource').hidden=true;
+    $('benchmarkError').hidden=true;
     $('relative').replaceChildren();
     load(next);
   }
@@ -131,15 +133,19 @@ function homeChart(initial,list){
 }
 async function plot(list,daily=false,updateTable=null){
   const current=version;
-  const data=await Promise.all(list.map(c=>api('runs/'+c.id+'/series'+(daily?'?daily=1':''))));
+  const targets=list.map(c=>({run:c.run,period:c.period||1}));
+  const [data,initial]=await Promise.all([
+    Promise.all(list.map(c=>api('runs/'+c.id+'/series'+(daily?'?daily=1':'')))),
+    loadBenchmarks(targets)
+  ]);
   if(current!==version)return;
   const {dates}=data[0];
   let removeChart;
   const previous=dispose;
   dispose=()=>{previous?.();removeChart?.();};
-  await bindBenchmarks(list.map((c,i)=>({run:c.run,period:c.period,dates:data[i].dates})),(views,codes)=>{
+  await bindBenchmarks(targets.map((t,i)=>({...t,dates:data[i].dates})),(views,codes)=>{
     const metrics=list.map((c,i)=>relativeMetrics(c.metrics,views[i],c.period||1));
-    const curves=data.map((d,i)=>views[i]?.nav??d.bench);
+    const curves=views.map(view=>view?.nav);
     const bench=curves[0], mixed=new Set(codes).size>1;
     const cursor=removeChart?$('timeline').value:null;
     removeChart?.();
@@ -148,21 +154,21 @@ async function plot(list,daily=false,updateTable=null){
     if(updateTable)updateTable(metrics,codes);
     else{
       const c=list[0], m=metrics[0], pp=m.excess_return*100;
-      $('relative').innerHTML=`<div><small>区间基准收益</small>${colored(m.benchmark_return)}</div>
+      $('relative').innerHTML=!bench?'':`<div><small>区间基准收益</small>${colored(m.benchmark_return)}</div>
         <div><small>超额收益（百分点）</small><strong class="${pp>0?'up':'down'}">${pp>0?'+':''}${money(pp)}</strong></div>`;
       for(const a of page.querySelectorAll('.hero .more'))a.href=reportURL(c.run,c.id.split('/')[1],a.hasAttribute('download'));
       const cardNode=page.querySelector('.experiment[data-run="'+c.run.id+'"]');
       if(cardNode)cardNode.outerHTML=card(c.run);
     }
-    if(mixed||data.some((d,i)=>!sameDates(dates,d.dates)||curves[i].some((v,j)=>Math.abs(v-bench[j])>1e-8))){
+    if(mixed||data.some((d,i)=>!sameDates(dates,d.dates)||curves[i]?.some((v,j)=>Math.abs(v-bench[j])>1e-8))){
       $('fallback').hidden=false;
       $('fallback').textContent=(mixed?'所选基准不同，请在上方统一基准':'交易日或基准净值不同')+'，暂停叠图。下表按各自的基准和区间显示指标。';
       $('tabs').hidden=true;
       $('live').hidden=true;
       return;
     }
-    const lines=[...data.map((d,i)=>({nav:d.nav,name:(list.length>1?(i+1)+' · ':'')+accountName(list[i])})),
-      {name:benchmarkName(codes[0]),benchmark:true,nav:bench}];
+    const lines=data.map((d,i)=>({nav:d.nav,name:(list.length>1?(i+1)+' · ':'')+accountName(list[i])}));
+    if(bench)lines.push({name:benchmarkName(codes[0]),benchmark:true,nav:bench});
     for(const l of lines){
       let high=1;
       l.dd=l.nav.map(v=>v/(high=Math.max(high,v))-1);
@@ -172,7 +178,7 @@ async function plot(list,daily=false,updateTable=null){
       $('timeline').value=cursor;
       $('timeline').dispatchEvent(new Event('input'));
     }
-  });
+  },initial);
   return data[0];
 }
 function table(head,rows,labels=false){

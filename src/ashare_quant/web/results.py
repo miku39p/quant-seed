@@ -10,7 +10,6 @@ from functools import lru_cache
 from pathlib import Path
 
 from ..attribution import attribute
-from ..benchmarks import benchmark_view as benchmark_view
 from ..config import DEFAULT_BENCHMARK, TRADING_DEFAULTS, benchmark_code
 from ..cleanup import archive_lock, finished_run_start
 from ..periods import period_rows, save_period_summary
@@ -48,6 +47,11 @@ _index_lock = threading.Lock()
 _last_sync = None
 
 
+def strategy_metrics(metrics):
+    # Relative returns belong to a particular market version and are loaded separately.
+    return {k: v for k, v in metrics.items() if k not in ("benchmark_return", "excess_return")}
+
+
 def batch_details(run_id, *, hide_validation=False):
     """Web rankings must exclude holdout returns, including for legacy reports."""
     _, config, manifest = load(run_id)
@@ -58,6 +62,7 @@ def batch_details(run_id, *, hide_validation=False):
         parts = state["periods"]
         if hide_validation and config["batch"]["holdout"]:
             parts = [*parts[:-1], {"status": parts[-1]["status"], "reserved": True}]
+        parts = [dict(p, metrics=strategy_metrics(p["metrics"])) if p.get("metrics") else p for p in parts]
         groups.append(dict(key=k, config=config["cases"][k], parts=parts))
     return groups
 
@@ -117,13 +122,13 @@ def _summary(run_id):
         for key, state in manifest["cases"].items():
             metrics = {}
             if "periods" not in config and state["status"] == "success":
-                metrics = read(folder(root, key), "metrics.json")
+                metrics = strategy_metrics(read(folder(root, key), "metrics.json"))
             cases.append(dict(key=key, status=state["status"], error=state.get("error"),
                               metrics=metrics, config=config["cases"][key]))
         if "periods" in config:
             by_key = {c["key"]: c for c in cases}
             for row in period_rows(root, config, manifest):
-                by_key[row["case"]].setdefault("periods", []).append(row)
+                by_key[row["case"]].setdefault("periods", []).append(strategy_metrics(row))
     notes = read(root, "notes.json") if (root / "notes.json").is_file() else {}
     marker = root / ".keep"
     return dict(id=run_id, status=manifest["status"], cases=cases, batch=batch,
@@ -135,7 +140,7 @@ def _summary(run_id):
 
 def _stamp(path):
     # Each manifest, config and notes write is an atomic rename in this directory.
-    return "v1:" + ":".join(str(f.lstat().st_mtime_ns) for f in (path, path / "manifest.json", path / "config.json"))
+    return "v2:" + ":".join(str(f.lstat().st_mtime_ns) for f in (path, path / "manifest.json", path / "config.json"))
 
 
 def history(force=False):
@@ -301,35 +306,38 @@ def _filter_comparison(root, stage, key, config):
         (stage / "comparison.html").write_text(html, encoding="utf-8")
 
 
-def report(run_id, key, *, link_cases=True, benchmark=None):
+def benchmark_view(data, config, code, curve=None, *, required=None):
+    """Use the active market, independently of the snapshot that produced the strategy."""
+    from ..quality import benchmark_windows
+
+    periods = config.get("periods", [config])
+    if curve is not None:
+        required = {curve}
+    view = benchmark_windows(data, code, periods, curve=curve, required=required)
+    return dict(view, snapshot=data.resolve().name)
+
+
+def report(run_id, key, *, data, link_cases=True, benchmark=None):
     root, config, manifest = load(run_id)
     if "batch" in config:
         raise FileNotFoundError
     original = config.get("benchmark", DEFAULT_BENCHMARK)
     code = original if benchmark is None else benchmark_code(benchmark)
-    view = None
+    config = dict(config, benchmark=code)
     if key:
         name, out = account(root, manifest, key)
-    if code != original:
-        period = None if "periods" in config else 1
-        if key and "~" in key:
-            period = int(key.partition("~")[2])
-        view = benchmark_view(root, config, code, period)
-        config = dict(config, benchmark=code)
-    if key:
+        period = int(key.partition("~")[2] or 1)
+        view = benchmark_view(data, config, code, period)
         return render_case(out, name, config, read(out, "metrics.json"), view=view)
     if "periods" in config:
         records = list(period_rows(root, config, manifest))
-        if view:
-            for row in records:
-                if row["status"] == "success":
-                    value = view["returns"][row["period"] - 1]
-                    row.update(benchmark_return=value, excess_return=row["net_return"] - value)
+        required = {row["period"] for row in records if row["status"] == "success"}
+        view = benchmark_view(data, config, code, required=required)
         title = read(root, "notes.json").get("name") if (root / "notes.json").exists() else ""
-        return render_periods(title or run_id, config, records, link_cases=link_cases, web=True,
-                              switched=view is not None)
+        return render_periods(title or run_id, config, records, link_cases=link_cases, view=view)
     if manifest["status"] != "success" or len(config["cases"]) < 2:
         raise FileNotFoundError
+    view = benchmark_view(data, config, code, 1)
     items = {}
     for name, case in config["cases"].items():
         out = folder(root, name)
@@ -378,17 +386,16 @@ def stock_pnl(run_id, key, instrument=None):
 
 
 def series(run_id, key, *, daily=False):
-    dates, nav, bench = [], [], []
+    dates, nav = [], []
     account = []
     with artifact(run_id, key, "equity.csv").open(encoding="utf-8") as stream:
         for row in csv.DictReader(stream):
             dates.append(row["datetime"])
             nav.append(float(row["nav"]))
-            bench.append(float(row["benchmark_nav"]))
             if daily:
                 account.append(dict(cash=float(row["cash"]), value=float(row["value"]),
                                     total=float(row["account"])))
-    result = dict(dates=dates, nav=nav, bench=bench)
+    result = dict(dates=dates, nav=nav)
     if daily:
         for name in ("positions", "orders"):
             path = artifact(run_id, key, name + ".csv")
