@@ -1,6 +1,7 @@
 """Trading calendar scheduling, signal-day projection, and benchmark curve helpers for paper trading."""
 
 import json
+import math
 import re
 from bisect import bisect_left
 from datetime import date, timedelta
@@ -8,7 +9,7 @@ from datetime import date, timedelta
 from . import signal_tracks
 from .config import benchmark_code
 from .paper_store import _binding
-from .quality import calendar
+from .quality import calendar, quotes
 
 
 def _index_of(sorted_days, target):
@@ -144,10 +145,15 @@ def _schedule(schedule, days, account_start, binding, interval, last, pending):
                 until_signal=(first_next - k) if first_next is not None else None)
 
 
+def benchmark_prices(data, code, first, last, size):
+    values = quotes(data, code, "close", first, last + 1, size)
+    if not all(math.isfinite(v) and v > 0 for v in values):
+        raise ValueError(f"{code} 缺少有效基准收盘价，无法推进")
+    return values
+
+
 def _benchmark_curve(data, code, wanted):
     """Benchmark NAV starting at 1 on the account start close, like the stored account benchmark."""
-    from .paper_engine import benchmark_prices
-
     days = calendar(data)
     benchmark_code(code)
     if not wanted:

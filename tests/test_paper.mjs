@@ -51,6 +51,26 @@ function setup() {
   return {open, page, $, tabs, trade, account, monitor, responses, poll:()=>tick(), ctx};
 }
 
+test('opening a paper account starts all first-paint reads before any resolves', async () => {
+  const {ctx, open, responses, page} = setup();
+  const pending = new Map();
+  ctx.api = path => new Promise(resolve => pending.set(path, resolve));
+  const opening = open();
+  assert.deepEqual([...pending.keys()].sort(), ['paper', 'paper/accounts/1', 'paper/accounts/1/history', 'risk']);
+  ctx.api = async path => responses[path];
+  for (const [path, resolve] of [...pending].reverse()) resolve(responses[path]);
+  await opening;
+  assert.match(page.innerHTML, /id="paperMetrics"/);
+});
+
+test('the paper account list needs only the overview', async () => {
+  const {ctx, open, responses} = setup();
+  const calls = [];
+  ctx.api = async path => { calls.push(path); return responses[path]; };
+  await open('');
+  assert.deepEqual(calls, ['paper']);
+});
+
 test('a missing alert shows a notice and leaves the account usable', async () => {
   const {open,ctx,$}=setup();
   let message;

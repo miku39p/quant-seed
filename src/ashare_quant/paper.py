@@ -17,6 +17,7 @@ from .paper_schedule import (
     _project_day,
     _rebalance_end,
     _schedule,
+    benchmark_prices,
     is_replay,
     preview_open,
 )
@@ -111,7 +112,6 @@ def _open(db, data, track, name, cash, start, benchmark, auto, account_risk="inh
         risk_snap = resolve_risk_input(account_risk, "account")
     if db.execute("SELECT 1 FROM accounts WHERE name=?", (name,)).fetchone():
         raise ValueError("模拟账户名称已存在")
-    from .paper_engine import benchmark_prices
     benchmark_prices(data, benchmark, start_idx, start_idx, len(days))
     spec = track["spec"]
     signal = None

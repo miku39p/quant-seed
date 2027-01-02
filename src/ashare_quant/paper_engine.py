@@ -11,18 +11,12 @@ from qlib.data.data import LocalCalendarProvider
 from .backtest import prepare_period, simulate
 from .exchange import OpenExchange
 from .monitoring import fills
+from .paper_schedule import _index_of, benchmark_prices
 from .portfolio import OrderedPosition, PortfolioStrategy
 from .quality import quotes
 from .qlib_ops import initialize
 from .risk import AccountRiskTracker
 from .rules import whole_shares
-
-
-def benchmark_prices(data, code, first, last, size):
-    values = quotes(data, code, "close", first, last + 1, size)
-    if not all(math.isfinite(v) and v > 0 for v in values):
-        raise ValueError(f"{code} 缺少有效基准收盘价，无法推进")
-    return values
 
 
 class SessionStrategy(PortfolioStrategy):
@@ -71,8 +65,6 @@ def _rebase(data, days, previous, pending):
     Keep the archived signal price in yuan and the holding's share basis. Compare
     factors within one snapshot so a scale change cannot create a fictitious bonus.
     """
-    from .paper_schedule import _index_of
-
     def factor(code, day):
         index = _index_of(days, day)
         if index < 0:

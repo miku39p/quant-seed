@@ -10,7 +10,15 @@ async function paperPage(current, mode, id){
     </table></div>` : `<p class="empty">${empty}</p>`;
   const metric = (title, value, extra='') => `<div><small>${title}</small><strong>${value}</strong><small>${extra}</small></div>`;
   const weight = v => v == null ? '—' : (v * 100).toFixed(2) + '%';
-  let [desk, riskPresets] = await Promise.all([api('paper'), api('risk')]);
+  const detailMode = mode && mode !== 'new';
+  if (detailMode && !/^[1-9]\d*$/.test(mode)) throw Error('找不到模拟账户');
+  const accountPath = detailMode ? 'paper/accounts/' + mode : null;
+  let [desk, riskPresets, initialHistory, initialDetail] = await Promise.all([
+    api('paper'),
+    mode ? api('risk') : null,
+    accountPath ? api(accountPath + '/history') : null,
+    accountPath ? api(accountPath) : null,
+  ]);
   if(!live()) return;
   const trackById = key => desk.tracks.find(t=>t.id===Number(key));
   const formatStrategy = (m, multi, definitions) => {
@@ -202,10 +210,9 @@ async function paperPage(current, mode, id){
   let account = desk.accounts.find(a=>a.id===Number(mode));
   if(!account) throw Error('找不到模拟账户');
   const key = account.id;
-  const base = `paper/accounts/${key}/`;
-  let {curve,stats,benchmark_error} = await api(base+'history');
-  let {logs, bindings: bound, backtest, monitor} = await api(`paper/accounts/${key}`);
-  if(!live()) return;
+  const base = accountPath + '/';
+  let {curve,stats,benchmark_error} = initialHistory;
+  let {logs, bindings: bound, backtest, monitor} = initialDetail;
   if(curve.at(-1).day !== account.day) return navigate();
   const benchmark = esc(desk.benchmarks[account.benchmark]);
   const others = desk.tracks.filter(t=>t.id!==account.track_id);

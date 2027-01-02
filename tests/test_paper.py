@@ -4,6 +4,7 @@ import io
 import json
 import shutil
 import sqlite3
+import sys
 import tempfile
 import unittest
 from contextlib import chdir, closing, redirect_stdout
@@ -475,6 +476,13 @@ class PaperTests(unittest.TestCase):
         self.assertEqual(self.curve_days(key), [FIRST, NEXT, "2025-01-10"])
         with self.assertRaises(ValueError):
             paper.advance(self.root, key, to_rebalance=True, until=NEXT)
+
+    def test_reading_history_does_not_require_the_trading_engine(self):
+        key = self.create()
+        with patch.dict(sys.modules, {"ashare_quant.paper_engine": None}):
+            for code in (None, "SH000300"):
+                history = paper.history(key, self.root, code)
+                self.assertEqual(history["curve"][0]["benchmark_nav"], 1.0)
 
     def test_history_benchmark_switch_and_signal_details(self):
         key = self.create()
