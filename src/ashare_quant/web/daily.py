@@ -1,4 +1,4 @@
-"""Schedule daily studies only on publication of the current A-share session's data."""
+"""Schedule one study per Shanghai trading day using the latest published quotes."""
 
 import json
 import time
@@ -13,11 +13,31 @@ ACTIVE = ("queued", "running", "cancelling")
 MARKET_TZ = ZoneInfo("Asia/Shanghai")
 
 
-def _current_session(trade_day):
-    # The updater validates the manifest target against the last trading calendar entry.
-    # Release tags and installation timestamps can be later than that session.
-    today = manager.clock().astimezone(MARKET_TZ).date()
-    return today.weekday() < 5 and trade_day == today.isoformat()
+def _local_time():
+    return manager.clock().astimezone(MARKET_TZ)
+
+
+def _scheduled_day():
+    now = _local_time()
+    if now.weekday() < 5 and (now.hour, now.minute) >= (23, 30):
+        return now.date().isoformat()
+
+
+def _trading_day(data, today, target):
+    from ..quality import calendar
+
+    days = calendar(data)
+    if days[-1] != target or target > today:
+        return False
+    if target == today:
+        return True
+    # A stale snapshot can still confirm today's session. Never guess holidays.
+    path = data / "calendars/day_future.txt"
+    if not path.is_file() or path.is_symlink():
+        return False
+    future = path.read_text().split()
+    return (future[:len(days)] == days and future == sorted(set(future))
+            and all(map(snapshot.dated, future[len(days):])) and today in future)
 
 
 def periods(plan, data):
@@ -90,34 +110,54 @@ def _configure(body, data, pinned):
     return dict(ok=True)
 
 
-def _submit(data, limit, *, automatic=False, retry=None, expected=None):
+def _existing_study(db, day):
+    row = db.execute(f"""SELECT job FROM daily_runs JOIN jobs ON id=job
+                         WHERE {jobs.RESEARCH_DAY}=? ORDER BY daily_runs.rowid DESC LIMIT 1""",
+                     (day,)).fetchone()
+    if row:
+        return dict(id=row["job"], reused=True)
+
+
+def _submit(data, limit, *, scheduled_day=None, retry=None, expected=None):
+    automatic = scheduled_day is not None
     version = data.resolve().name
     with jobs.database() as db:
         db.execute("BEGIN IMMEDIATE")
         config = db.execute("SELECT * FROM daily_plan").fetchone()
-        if automatic and (not config or not config["enabled"] or version <= config["baseline"]):
-            return
+        if automatic:
+            if not config or not config["enabled"] or scheduled_day != _scheduled_day():
+                return
+            # A new plan, a newer snapshot or a restart must not trigger another paid call.
+            existing = _existing_study(db, scheduled_day)
+            if existing:
+                return existing
         if not config:
             raise ValueError("请先保存每日研究计划")
         plan = json.loads(config["config"])
         fingerprint = plan["fingerprint"]
         if not automatic and expected != fingerprint:
             raise ValueError("研究计划已变更，请刷新后确认")
-        prior = db.execute("""SELECT job,attempt,status,payload FROM daily_runs JOIN jobs ON id=job
+        prior = db.execute(f"""SELECT job,attempt,status,payload,{jobs.RESEARCH_DAY} AS research_day
+                              FROM daily_runs JOIN jobs ON id=job
                               WHERE fingerprint=? AND snapshot=? ORDER BY attempt DESC LIMIT 1""",
                            (fingerprint, version)).fetchone()
-        attempt = 1
-        payload = dict(name=f"每日研究 · {version}", daily=plan, data=str(data.resolve()),
-                       snapshot=version, trigger="auto" if automatic else "manual")
+        day = scheduled_day or _local_time().date().isoformat()
+        # The database sequence is per snapshot. Only explicit retries belong to the same study.
+        attempt = prior["attempt"] + 1 if prior else 1
+        payload = dict(daily=plan, data=str(data.resolve()), snapshot=version, study_attempt=1,
+                       trigger="auto" if automatic else "manual")
         if retry is not None:
             if not prior or retry != prior["job"] or prior["status"] not in ("failed", "cancelled"):
                 raise jobs.Busy("仅可重试当前计划和快照最近一次失败或取消的研究")
-            attempt = prior["attempt"] + 1
+            day = prior["research_day"]
             saved = json.loads(prior["payload"])
+            payload["study_attempt"] = saved.get("study_attempt", prior["attempt"]) + 1
             if "suggestions" in saved:
                 payload["suggestions"] = saved["suggestions"]
-        elif prior:
+        elif prior and not automatic:
             return dict(id=prior["job"], reused=True)
+        end = periods(plan, data)[-1]["end"]
+        payload.update(research_day=day, market_end=end, name=f"每日研究 · {day}（行情截至 {end}）")
         key = jobs.enqueue(db, payload, limit)
         db.execute("INSERT INTO daily_runs(job,fingerprint,snapshot,attempt) VALUES(?,?,?,?)",
                    (key, fingerprint, version, attempt))
@@ -125,20 +165,24 @@ def _submit(data, limit, *, automatic=False, retry=None, expected=None):
 
 
 def tick(limit):
-    """The updater publishes current.json only after validation, including crash recovery."""
-    with jobs.database() as db:
-        row = db.execute("SELECT baseline FROM daily_plan WHERE enabled=1").fetchone()
-    if not row:
+    """Poll until Shanghai midnight. Never enumerate or replay missed sessions."""
+    today = _scheduled_day()
+    if not today:
         return
+    with jobs.database() as db:
+        if not db.execute("SELECT 1 FROM daily_plan WHERE enabled=1").fetchone():
+            return
+        # Avoid reopening calendars on every poll. Recheck under the enqueue transaction.
+        existing = _existing_study(db, today)
+        if existing:
+            return existing
     with manager.backtest_submission():
         data = snapshot.current()
-        if data.name <= row["baseline"]:
-            return
         pointer = manager.read(snapshot.ROOT / "current.json")
-        if (pointer.get("version") != data.name or not _current_session(pointer.get("target"))
-                or pointer != manager.read(data / "source.json")):
+        if (pointer.get("version") != data.name or pointer != manager.read(data / "source.json")
+                or not _trading_day(data, today, pointer.get("target"))):
             return
-        return _submit(data, limit, automatic=True)
+        return _submit(data, limit, scheduled_day=today)
 
 
 def command(body, pinned, limit):
@@ -189,18 +233,19 @@ def prepare_job(key, payload, progress):
     plan = payload["daily"]
     data = Path(payload["data"])
     ranges = periods(plan, data)
+    if payload.get("market_end", ranges[-1]["end"]) != ranges[-1]["end"]:
+        raise ValueError("行情截止日期已变更，请重新确认")
     if "suggestions" not in payload:
         research, exclude = None, set()
         if plan.get("mode") == "auto":
             progress(None, "汇总样本内历史和市场状态", 0)
             cutoff = ranges[0]["end"]
-            version = payload["snapshot"] if snapshot.dated(payload["snapshot"]) else ranges[-1]["end"]
-            memory, exclude = research_memory.summarize(plan, cutoff, version)
+            memory, exclude = research_memory.summarize(plan, cutoff, payload.get("research_day", ranges[-1]["end"]))
             market = research_memory.market_state(data, cutoff, plan["base"]["template"]["benchmark"])
             research = dict(memory=memory, market=market, horizon=plan["rules"]["horizon"])
         # A queued study can wait for resources past Shanghai midnight.
-        if payload.get("trigger") == "auto" and not _current_session(ranges[-1]["end"]):
-            raise ValueError("已跳过自动研究，行情末日与北京时间当前交易日不符。可手动重试。")
+        if payload.get("trigger") == "auto" and payload.get("research_day", ranges[-1]["end"]) != _scheduled_day():
+            raise ValueError("已跳过自动研究，已超出当日运行时间。可手动重试。")
         progress(None, "AI 自主选题与生成候选" if research else "AI 生成候选", 0)
         suggestions = factor_ai.propose(dict(mode="generate", prompt=plan["prompt"], count=plan["count"]),
                                         expected=plan["provider"], research=research, exclude=exclude)
@@ -284,16 +329,16 @@ def overview(pinned, page=1, view="current", query="", *, job=None):
                             (version, plan["fingerprint"] if plan else "")).fetchone()
         counts = dict(db.execute("""SELECT count(*) AS total, coalesce(sum(archived),0) AS archived,
                                     count(*)-count(reviewed) AS pending FROM daily_history""").fetchone())
-        condition = "job=?" if job is not None else filters[view]
-        args = (job,) if job is not None else ()
-        rows = db.execute(f"""SELECT job,attempt,fingerprint,snapshot,reviewed,archived,created,status,stage,
+        condition = "job=:job" if job is not None else filters[view]
+        rows = db.execute(f"""SELECT job,{jobs.STUDY_DATES},fingerprint,snapshot,reviewed,archived,created,status,stage,
                              progress,error,payload,result FROM daily_history JOIN jobs ON id=job
                              LEFT JOIN screens USING(job) WHERE {condition}
-                             AND (?='' OR instr(snapshot, ?) OR instr(json_extract(payload,'$.daily.prompt'), ?)
-                                  OR instr(json_extract(payload,'$.suggestions.topic'), ?)
-                                  OR EXISTS (SELECT 1 FROM json_each(result) WHERE instr(json_extract(value,'$.title'), ?)))
-                             ORDER BY sequence DESC LIMIT 11 OFFSET ?""",
-                          (*args, query, query, query, query, query, (page - 1) * 10)).fetchall()
+                             AND (:q='' OR instr(snapshot, :q) OR instr(research_day, :q) OR instr(market_end, :q)
+                                  OR instr(json_extract(payload,'$.daily.prompt'), :q)
+                                  OR instr(json_extract(payload,'$.suggestions.topic'), :q)
+                                  OR EXISTS (SELECT 1 FROM json_each(result) WHERE instr(json_extract(value,'$.title'), :q)))
+                             ORDER BY sequence DESC LIMIT 11 OFFSET :offset""",
+                          dict(job=job, q=query, offset=(page - 1) * 10)).fetchall()
     reports = [dict(row) for row in rows[:10]]
     for report in reports:
         report["result"] = json.loads(report["result"] or "[]")

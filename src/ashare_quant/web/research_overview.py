@@ -50,8 +50,8 @@ def _research(jobs_db=None):
             return [], []
         reports = []
         if {"daily_runs", "daily_history"} <= schema:
-            reports = [dict(row, kind="daily") for row in db.execute("""
-                SELECT job,snapshot,attempt,status,created,error,
+            reports = [dict(row, kind="daily") for row in db.execute(f"""
+                SELECT job,snapshot,{jobs.STUDY_DATES},status,created,error,
                        coalesce(json_extract(payload,'$.suggestions.topic'),
                                 json_extract(payload,'$.daily.prompt'),label) AS title
                 FROM daily_history JOIN jobs ON job=id

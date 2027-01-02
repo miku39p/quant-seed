@@ -20,7 +20,8 @@ function setup(data,hash='#research'){
 
 const data={created:100, reviews:[
   {kind:'alert',id:4,account_id:3,title:'跟踪 A',metric:'fees',value:16,threshold:5,day:'2025-02-12',replay:true},
-  {kind:'daily',job:'x',title:'<b>研究</b>',snapshot:'2025-02-10',status:'failed',attempt:2}],
+  {kind:'daily',job:'x',title:'<b>研究</b>',snapshot:'2025-02-10',research_day:'2025-02-12',
+    market_end:'2025-02-07',status:'failed',attempt:2}],
   candidates:[{id:1,source:'ai',lifecycle:'passed',created:'2025-02-01',title:'因子',screen_count:2,job:'abc'}],
   combinations:[{job:'c',snapshot:'2025-02-10',status:'passed',title:'组合',pool_size:3,winners:['动量','价值'],net_return:.01,drawdown:-.04}],
   accounts:[{id:3,job:'c',candidate_id:0,title:'跟踪 A',pending:1,days:1,window:20,day:'2025-02-12'}]};
@@ -37,6 +38,7 @@ test('overview links to exact alerts and daily reports and escapes names',async(
   assert.match(html,/已跟踪/);
   assert.match(html,/待入库/);
   assert.match(html,/&lt;b&gt;研究/);
+  assert.match(html,/研究日期 2025-02-12 · 行情截至 2025-02-07 · 第 2 次/);
   assert.doesNotMatch(html,/<b>研究|undefined|NaN/);
   assert.equal(ctx.groups({...data,accounts:[]}).combinations[0].status,'通过待跟踪');
   assert.match(ctx.groups({...data,combinations:[]}).accounts[0].links,/已移除/);
@@ -79,7 +81,7 @@ test('empty state, stale async response and daily report preview amid many alert
 test('a daily review from the overview stays on the exact report after saving',async()=>{
   const source=(await read('daily')).replace(/^import .*;\n/,'').replace('export function','function');
   const report={job:'r7',title:'低波动',status:'success',created:123,attempt:1,generated:0,
-    items:[],windows:[],attempts:{},reviewed:null,trigger:'auto'};
+    research_day:'2025-02-12',market_end:'2025-02-07',items:[],windows:[],attempts:{},reviewed:null,trigger:'auto'};
   let click;
   const container={isConnected:true,querySelectorAll:()=>[],addEventListener:(_,fn)=>{click=fn;},removeEventListener(){}};
   const ctx=vm.createContext({version:1,dispose:null,URLSearchParams,clearTimeout,esc:String,pill:String,fmt:String,
@@ -96,6 +98,8 @@ test('a daily review from the overview stays on the exact report after saving',a
   ctx.dailyPage(1,container,'r7');
   await new Promise(resolve=>setImmediate(resolve));
   assert.match(container.innerHTML,/标为已复核/);
+  assert.match(container.innerHTML,/研究日期 2025-02-12/);
+  assert.match(container.innerHTML,/行情截至 2025-02-07/);
   await click({target:{closest:()=>({dataset:{action:'review',job:'r7'}})}});
   assert.match(container.innerHTML,/撤销复核/);
   assert.doesNotMatch(container.innerHTML,/编辑计划/);
@@ -172,4 +176,19 @@ test('a direct report skips requests while hidden and handles a missing report w
   assert.match(container.innerHTML,/找不到这份日报/);
   assert.equal(timer,null);
   ctx.dispose();
+});
+
+test('screening cards distinguish a research date from the quote cutoff',async()=>{
+  const source=(await read('screening')).replace(/export \{[^}]+\};?\s*$/, '').replace(/export (async )?function/g, '$1function');
+  const container={isConnected:true};
+  const ctx=vm.createContext({version:1,dispose:null,document:{hidden:false},esc:String,pill:String,fmt:String,
+    opts:{universes:{csi300:'沪深 300'}},notice:assert.fail,api:async()=>[
+      {id:'a',label:'每日研究 · 2025-03-05',research_day:'2025-03-07',market_end:'2025-03-05',status:'success'},
+      {id:'b',label:'手动筛选',status:'success'}
+    ]});
+  vm.runInContext(source,ctx);
+  await ctx.screenList(1,container);
+  assert.match(container.innerHTML,/每日研究 · 2025-03-07/);
+  assert.match(container.innerHTML,/行情截至 2025-03-05/);
+  assert.match(container.innerHTML,/手动筛选/);
 });

@@ -53,26 +53,26 @@ def _family(expression):
     return "其他价格特征"
 
 
-def summarize(plan, cutoff, version):
+def summarize(plan, cutoff, research_day):
     """Only use past daily runs from the same universe and AI endpoint.
 
     Keep a separate local expression set for deduplication. No raw prompts, user
     notes, account parameters, arbitrary errors or validation data enter the request.
     """
     days = plan["memory_days"]
-    start = (date.fromisoformat(version) - timedelta(days=days)).isoformat()
+    start = (date.fromisoformat(research_day) - timedelta(days=days)).isoformat()
     universe = plan["base"]["spec"]["portfolio"]["universe"]
     with jobs.database() as db:
-        rows = db.execute("""
-            SELECT snapshot, json_extract(payload, '$.screen.windows') AS windows,
+        rows = db.execute(f"""
+            SELECT {jobs.RESEARCH_DAY} AS study_date, json_extract(payload, '$.screen.windows') AS windows,
                    json_extract(payload, '$.suggestions.market.label') AS regime, result
             FROM daily_runs JOIN jobs ON job=id JOIN screens USING(job)
-            WHERE snapshot >= ? AND snapshot < ? AND status IN ('success','failed')
+            WHERE study_date >= ? AND study_date < ? AND status IN ('success','failed')
               AND json_extract(payload, '$.screen.case.portfolio.universe')=?
               AND json_extract(payload, '$.daily.provider.mode')=?
               AND json_extract(payload, '$.daily.provider.url') IS ?
-            ORDER BY snapshot DESC, daily_runs.rowid DESC LIMIT ?
-        """, (start, version, universe, plan["provider"]["mode"], plan["provider"].get("url"), MAX_STUDIES)).fetchall()
+            ORDER BY study_date DESC, daily_runs.rowid DESC LIMIT ?
+        """, (start, research_day, universe, plan["provider"]["mode"], plan["provider"].get("url"), MAX_STUDIES)).fetchall()
 
     counts = Counter()
     regimes = {}

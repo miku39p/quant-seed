@@ -15,7 +15,8 @@ const count = (rows,status) => rows.filter(r=>r.status===status).length;
 function review(r) {
   if(r.kind==='daily')return {
     title:r.title, status:'研究日报', href:'#factor/daily/'+r.job,
-    detail:`行情 ${r.snapshot} · 第 ${r.attempt} 次 · ${labels[r.status]}`,
+    detail:[r.research_day && '研究日期 '+r.research_day, r.market_end ? '行情截至 '+r.market_end : '行情版本 '+r.snapshot,
+      r.attempt>1 && '第 '+r.attempt+' 次', labels[r.status]].filter(Boolean).join(' · '),
     extra:r.error||'', action:'复核日报', tone:r.status==='success'?'queued':'failed'
   };
   const format=['fees','execution'].includes(r.metric) ? v=>'¥'+money(v) : pct;

@@ -24,6 +24,14 @@ from ..storage import sqlite_database
 has_pending = has_pending_jobs
 recover_trials = recover_trials
 
+# Older jobs recorded only the snapshot tag. Recover their local submission day
+# and actual quote cutoff without changing historical payloads or archive state.
+RESEARCH_DAY = "coalesce(json_extract(payload,'$.research_day'), date(created,'unixepoch','+8 hours'))"
+STUDY_DATES = f"""{RESEARCH_DAY} AS research_day,
+                  coalesce(json_extract(payload,'$.market_end'),
+                           json_extract(payload,'$.screen.windows[#-1].actual_end')) AS market_end,
+                  coalesce(json_extract(payload,'$.study_attempt'), attempt) AS attempt"""
+
 
 @contextmanager
 def database(timeout=5):

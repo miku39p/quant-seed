@@ -4,6 +4,7 @@ import io
 import json
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import chdir, redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -28,7 +29,7 @@ class DailyTests(unittest.TestCase):
         jobs.initialize()
         self.days, source = fixture()
         self.clock = self.enterContext(patch.object(manager, "clock"))
-        self.clock.return_value = datetime.fromisoformat(self.days[-1] + "T14:00:00+00:00")
+        self.clock.return_value = datetime.fromisoformat(self.days[-1] + "T15:30:00+00:00")
         Path("snapshot/calendars/day_future.txt").write_text("\n".join([*self.days, "2025-03-06", "2025-03-07"]))
         snapshot.ROOT.mkdir(parents=True)
         Path("snapshot").rename(snapshot.current())
@@ -80,14 +81,13 @@ class DailyTests(unittest.TestCase):
         self.request(dict(action="review", job=key, reviewed=False))
         self.assertEqual(len(reports()), 12)
 
-    def test_only_current_shanghai_session_triggers_automatic_study(self):
+    def test_shanghai_window_and_queued_job_crossing_midnight(self):
         self.request(self.plan)
         self.publish()
         close = self.clock.return_value
-        # A later release date, a weekday without new trading data and a weekend
-        # must all leave the queue empty. The UTC date is unchanged at 16:00.
-        for moment in (close + timedelta(hours=2), close + timedelta(days=3),
-                       datetime.fromisoformat("2026-12-15T14:00:00+00:00")):
+        # Before the window, Shanghai midnight, Saturday, and outside calendar coverage.
+        for moment in (close - timedelta(seconds=1), close + timedelta(minutes=30),
+                       close + timedelta(days=3), datetime.fromisoformat("2026-12-15T15:30:00+00:00")):
             self.clock.return_value = moment
             self.assertIsNone(daily.tick(10))
         self.assertEqual(jobs.recent(), [])
@@ -95,7 +95,7 @@ class DailyTests(unittest.TestCase):
         key = daily.tick(10)["id"]
         with jobs.database() as db:
             db.execute("UPDATE jobs SET status='running' WHERE id=?", (key,))
-        self.clock.return_value = close + timedelta(hours=2)
+        self.clock.return_value = close + timedelta(minutes=30)
         with patch.object(factor_ai, "propose") as generate:
             with self.assertRaisesRegex(ValueError, "已跳过自动研究"):
                 jobs.worker(key)
@@ -108,13 +108,91 @@ class DailyTests(unittest.TestCase):
             jobs.worker(retry)
             generate.assert_called_once()
 
+    def test_unchanged_quotes_new_study_each_session_and_no_replay(self):
+        self.publish()
+        config = self.plan | dict(snapshot=snapshot.current().name)
+        self.request(config)
+        first = daily.tick(10)["id"]
+        with jobs.database() as db:
+            db.execute("UPDATE jobs SET status='success' WHERE id=?", (first,))
+        self.clock.return_value += timedelta(days=1)
+        second = daily.tick(10)["id"]
+        self.assertNotEqual(first, second)
+        with jobs.database() as db:
+            db.execute("UPDATE jobs SET status='running' WHERE id=?", (second,))
+        with patch.object(screening, "execute"), patch.object(factor_ai, "propose", wraps=factor_ai.propose) as generate:
+            jobs.worker(second)
+            generate.assert_called_once()
+        report, = self.request(query="?q=2025-03-06")["reports"]
+        self.assertEqual((report["research_day"], report["market_end"], report["attempt"]),
+                         ("2025-03-06", "2025-03-05", 1))
+        self.assertEqual(report["windows"][-1]["actual_end"], "2025-03-05")
+        screen = screening.records(second)
+        self.assertEqual((screen["research_day"], screen["market_end"]), ("2025-03-06", "2025-03-05"))
+        self.assertEqual(len(self.request(query="?q=2025-03-05")["reports"]), 2)
+        jobs.initialize()
+        self.request(config | dict(prompt="换一个方向"))
+        self.assertEqual(daily.tick(10), dict(id=second, reused=True))
+        self.clock.return_value += timedelta(days=1)
+        third = daily.tick(10)["id"]
+        self.assertNotIn(third, (first, second))
+        self.assertEqual(len(jobs.recent()), 3)
+        jobs.cancel(third)
+        state = self.request()
+        self.request(dict(action="retry", job=third, snapshot=state["snapshot"],
+                          fingerprint=state["plan"]["fingerprint"]))
+        self.assertEqual([r["attempt"] for r in self.request()["reports"]], [2, 1, 1, 1])
+
+    def test_simultaneous_submissions_only_create_one_study(self):
+        self.request(self.plan)
+        self.publish()
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results = list(pool.map(daily.tick, [10] * 4))
+        self.assertEqual(len({result["id"] for result in results}), 1)
+        self.assertEqual(sum(not result["reused"] for result in results), 1)
+        self.assertEqual(len(jobs.recent()), 1)
+
+    def test_holiday_and_missing_calendar_never_guess_or_catch_up(self):
+        self.request(self.plan)
+        self.publish()
+        future = snapshot.current() / "calendars/day_future.txt"
+        future.write_text("\n".join([*self.days, "2025-03-07", "2025-03-10"]))
+        self.clock.return_value += timedelta(days=1)
+        self.assertIsNone(daily.tick(10))  # Thursday omitted by the exchange calendar.
+        self.clock.return_value += timedelta(days=4)
+        saved = future.read_text()
+        future.unlink()
+        self.assertIsNone(daily.tick(10))
+        future.write_text(saved)
+        self.assertIn("id", daily.tick(10))
+        report, = self.request()["reports"]
+        self.assertEqual(report["research_day"], "2025-03-10")
+        self.assertEqual(report["market_end"], self.days[-1])
+
+    def test_manual_run_counts_for_today_and_legacy_report_dates(self):
+        self.request(self.plan)
+        self.publish()
+        state = self.request()
+        key = self.request(dict(action="run", snapshot=state["snapshot"],
+                                fingerprint=state["plan"]["fingerprint"]))["id"]
+        self.assertEqual(daily.tick(10), dict(id=key, reused=True))
+        with jobs.database() as db:
+            db.execute("""UPDATE jobs SET created=?, payload=json_set(
+                       json_remove(payload,'$.market_end','$.research_day','$.study_attempt'),
+                       '$.screen.windows',json(?)) WHERE id=?""",
+                       (int(self.clock.return_value.timestamp()), json.dumps([dict(actual_end=self.days[-1])]), key))
+        self.assertEqual(daily.tick(10), dict(id=key, reused=True))
+        with patch("ashare_quant.web.relative.screen_prices"):
+            report, = self.request()["reports"]
+        self.assertEqual((report["research_day"], report["market_end"]), (self.days[-1], self.days[-1]))
+
     def test_weekend_even_with_matching_manifest_date(self):
         self.request(self.plan)
         self.publish()
         info = manager.read(snapshot.ROOT / "current.json") | dict(target="2025-03-08")
         manager.save(snapshot.ROOT / "current.json", info)
         manager.save(snapshot.current() / "source.json", info)
-        self.clock.return_value = datetime.fromisoformat("2025-03-08T14:00:00+00:00")
+        self.clock.return_value = datetime.fromisoformat("2025-03-08T15:30:00+00:00")
         self.assertIsNone(daily.tick(10))
         state = self.request()
         self.assertIn("id", self.request(dict(action="run", snapshot=state["snapshot"],
@@ -207,13 +285,13 @@ class DailyTests(unittest.TestCase):
             db.execute("UPDATE jobs SET status='success',payload=json_set(payload,'$.screen',json(?)) WHERE id=?",
                        (json.dumps(screen), key))
             db.execute("INSERT INTO screens(job,result) VALUES(?,?)", (key, json.dumps(items)))
-        summary, seen = research_memory.summarize(plan, self.days[-16], "2026-12-16")
+        summary, seen = research_memory.summarize(plan, self.days[-16], "2025-03-06")
         self.assertEqual(summary["outcomes"], {"样本内通过": 20, "Rank IC 胜率不足": 1, "计算异常": 1})
         self.assertEqual(len(seen), 22)
         self.assertEqual(len(summary["examples"]), research_memory.MAX_EXAMPLES)
         self.assertNotIn("private", str(summary))
         self.assertNotIn("样本外", str(summary))
-        for cutoff, version in ((self.days[-17], "2026-12-16"), (self.days[-16], "2027-02-01")):
+        for cutoff, version in ((self.days[-17], "2025-03-06"), (self.days[-16], "2027-02-01")):
             self.assertEqual(research_memory.summarize(plan, cutoff, version)[0]["total"], 0)
 
     def test_interrupted_job_reuses_saved_ai_result(self):

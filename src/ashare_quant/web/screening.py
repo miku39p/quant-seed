@@ -41,7 +41,8 @@ __all__ = [
 
 def records(job=None):
     with jobs.database() as db:
-        query = """SELECT id,created,label,status,stage,progress,error,seconds,
+        query = f"""SELECT id,created,label,status,stage,progress,error,seconds,
+                   CASE WHEN json_type(payload,'$.daily')='object' THEN {jobs.RESEARCH_DAY} END AS research_day,
                    json_extract(payload,'$.screen') AS plan,result FROM jobs JOIN screens ON job=id"""
         if job is not None:
             row = db.execute(query + " WHERE id=?", (job,)).fetchone()
@@ -54,6 +55,8 @@ def records(job=None):
 def _record(row, full):
     data = dict(row)
     plan = json.loads(data.pop("plan"))
+    if data["research_day"]:
+        data["market_end"] = plan["windows"][-1]["actual_end"]
     items = json.loads(data.pop("result") or "[]")
     data.update(total=len(plan["items"]), passed=sum(t["status"] == "passed" for t in items),
                 rejected=sum(t["status"] == "rejected" for t in items),

@@ -49,7 +49,8 @@ function planForm(state, sources) {
       <label class="check list"><input type="checkbox" name="neighbors" ${rules?.neighbors ? 'checked' : ''}>加测相邻持股数</label>
     </details>
     ${pinned ? '<p>固定行情模式仅支持手动运行。</p>' : `<label class="check list"><input name="enabled" type="checkbox"
-       ${enabled || !plan ? 'checked' : ''}>仅在交易日收到当天新行情后自动运行</label>`}
+       ${enabled || !plan ? 'checked' : ''}>每个交易日 23:30（北京时间）自动研究一次</label>
+       <p>使用最新可用行情。即使行情未更新，也会研究新的因子。错过的日期不补跑。</p>`}
     <div class="tools"><button type="submit" class="primary">保存计划</button>
       <button type="button" data-action="close">取消</button></div>
   </form>`;
@@ -89,9 +90,9 @@ function reportCard(report, retryable, expanded) {
   const busy = active(report);
   const review = report.reviewed ? '已复核' : report.review ? `${report.review} 个待复核` : '';
   return `<section class="dailyReport">
-    <div class="row"><h3>行情 ${esc(report.snapshot)}${report.attempt > 1 ? ' · 第 ' + report.attempt + ' 次' : ''}</h3>
+    <div class="row"><h3>研究日期 ${esc(report.research_day)}${report.attempt > 1 ? ' · 第 ' + report.attempt + ' 次' : ''}</h3>
       <div class="tools"><b>${review}</b>${pill(report.status)}</div></div>
-    <p>${fmt(report.created * 1000)} · ${report.trigger === 'auto' ? '自动' : '手动'} · ${report.demo ? '本地演示' : esc(report.model)} · ${esc(report.prompt)}</p>
+    <p>${report.market_end ? '行情截至 ' + esc(report.market_end) : '行情版本 ' + esc(report.snapshot)} · ${fmt(report.created * 1000)} · ${report.trigger === 'auto' ? '自动' : '手动'} · ${report.demo ? '本地演示' : esc(report.model)} · ${esc(report.prompt)}</p>
     ${memorySummary(report)}
     ${busy ? `<progress max="100" value="${report.progress}"></progress><p>${esc(report.stage)}</p>` : ''}
     ${report.error ? `<p class="error">${esc(report.error)}</p>` : ''}
@@ -169,7 +170,7 @@ export function dailyPage(current, container, job = null) {
           <p>${esc(plan.base.name)} · ${esc(plan.provider.model)} · 每次 ${plan.count} 个候选 · 样本内 ${plan.train_days} 日 · 样本外 ${plan.holdout_days} 日</p>` : ''}
         ${pinned ? '<p>当前为固定行情模式。</p>' :
           `<p>${market.enabled ? '每日 ' + esc(market.time) + ' 检查行情更新' : '行情自动更新已关闭，可在数据管理开启'} · <a href="#data">数据管理 →</a></p>`}
-        ${automatic ? '<p>仅在交易日收到当天新行情后自动研究。按北京时间判断，休市或跨日补发时跳过。</p>' : ''}
+        ${automatic ? '<p>每个交易日 23:30（北京时间）使用最新可用行情研究一次。行情未更新也会运行，休市日跳过，不补跑。当天已手动运行则跳过自动研究。</p>' : ''}
         ${changed ? '<p class="error">AI 配置已变更，请编辑计划并重新确认模型。</p>' : ''}
         <div id="dailyControls" class="tools">
           <button data-action="edit" class="${plan ? 'subtle' : 'primary'}">${plan ? '编辑计划' : '设置研究计划'}</button>
@@ -185,7 +186,7 @@ export function dailyPage(current, container, job = null) {
               ${option('reviewed', '已复核', view)}
               ${option('archive', '已归档（' + counts.archived + '）', view)}
             </select>
-            <input name="query" type="search" maxlength="100" aria-label="搜索日报" placeholder="行情日期、研究方向或候选名称" value="${esc(query)}">
+            <input name="query" type="search" maxlength="100" aria-label="搜索日报" placeholder="研究日期、行情日期、方向或候选名称" value="${esc(query)}">
             <button>搜索</button>
           </form>
           <p>复核满 90 天的日报自动归档，可随时恢复。仅在归档日报中淘汰或失败的无备注候选会同步收起。</p>
@@ -213,7 +214,7 @@ export function dailyPage(current, container, job = null) {
       if (typeof isAbortError === 'function' && isAbortError(error)) return;
       if (mounted()) {
         if (!state) {
-          const nav = focusJob ? '<div class="row"><a href="#research">← 研究总览</a><a href="#factor/daily">全部日报 →</a></div>' : '';
+          const nav = job ? '<div class="row"><a href="#research">← 研究总览</a><a href="#factor/daily">全部日报 →</a></div>' : '';
           container.innerHTML = `${nav}<section class="error" role="alert">${esc(error.message)}</section>`;
         }
         notice(error.message);

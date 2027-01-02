@@ -3,6 +3,7 @@ const pending = task => ['queued','running','cancelling'].includes(task.status);
 const endpoint = 'factor/screens';
 const back = '<a class="back" href="#factor/screen">← 返回自动筛选</a>';
 const counts = t => `共 ${t.total} 个 · 通过 ${t.passed} · 淘汰 ${t.rejected} · 失败 ${t.failed}`;
+const screenTitle = t => t.research_day ? '每日研究 · ' + t.research_day : t.label;
 const periodLabel = (p,i) => `第 ${i+1} 段 · ${esc(p.actual_start)} 至 ${esc(p.actual_end)}`;
 
 function watch(current, path, render, onInitialError){
@@ -37,7 +38,8 @@ export function screenList(current,container){
   return watch(current,endpoint,records=>{
     container.innerHTML=records.length?`<div class="deck">${records.map(t=>`
       <a class="card screenCard" href="#factor/screen/${encodeURIComponent(t.id)}">
-        <div class="row"><h3>${esc(t.label)}</h3>${pill(t.status)}</div>
+        <div class="row"><h3>${esc(screenTitle(t))}</h3>${pill(t.status)}</div>
+        ${t.market_end ? `<p>行情截至 ${esc(t.market_end)}</p>` : ''}
         <p>${fmt(t.created*1000)} · ${esc(opts.universes[t.universe])} · ${t.holdout?'含样本外验证':'仅样本内'}</p>
         ${pending(t)?`<progress max="100" value="${t.progress}"></progress><p>${esc(t.stage)}</p>`:''}
         <div class="row list"><b>${counts(t)}</b><span>详情 →</span></div>
@@ -366,7 +368,8 @@ function detail(task,current){
   const items=task.items.length?task.items:p.items.map(item=>({...item,status:'pending',stage:'未执行'}));
   items.sort((a,b)=>ordered.indexOf(a.status)-ordered.indexOf(b.status));
   page.innerHTML=`${back}<section class="hero">
-    <div class="row"><h1>${esc(task.label)}</h1>${pill(task.status)}</div>
+    <div class="row"><h1>${esc(screenTitle(task))}</h1>${pill(task.status)}</div>
+    ${task.market_end ? `<p>行情截至 ${esc(task.market_end)}</p>` : ''}
     <p>${esc(opts.universes[task.universe])} · ${esc(p.source_name)} · ${task.holdout?'含样本外验证':'仅样本内'}</p>
     <h3 class="title">${counts(task)}</h3>
     ${pending(task)?`<progress max="100" value="${task.progress}"></progress><p>${esc(task.stage)} · ${task.progress}%</p>`:''}
@@ -379,7 +382,7 @@ function detail(task,current){
       ${items.map(t=>candidate(t,p,task)).join('')}
     </section>
     <section><details data-key="settings"><summary>研究设置与筛选规则</summary>
-      <p>行情 ${esc(p.snapshot)} · ${fmt(task.created*1000)}</p>
+      <p>行情版本 ${esc(p.snapshot)} · ${fmt(task.created*1000)}</p>
       ${sourceInfo(p.case,{...p.trading,...p},p.counts[0])}
       ${p.windows.map((w,i)=>`<p>${periodLabel(w,i)} · ${w.signal_end?'单因子信号截至 '+esc(w.signal_end):'样本外验证'}</p>`).join('')}
       ${fields.map(([k,label])=>`<p>${label}　${num(p.rules[k]*scale(k))}</p>`).join('')}
